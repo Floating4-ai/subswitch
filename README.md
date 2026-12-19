@@ -36,6 +36,8 @@ Zero-dependency (**Node >= 20**, **no `node_modules/`**) OpenAI-compatible LLM f
 - **Zero telemetry** — no phone-home tracking. An optional update checker is **off by default**.
 - **Optional Ollama** — local Ollama is never required. Keep embeddings pointed directly at Ollama or your client app's local embedder (split-brain).
 
+DISCORD HELP AND DISCUSSION: https://discord.gg/ESSvUSUjd
+
 ## Quick Start
 
 ### Option 1: Docker Compose (Recommended)
