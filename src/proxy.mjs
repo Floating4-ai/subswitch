@@ -17,7 +17,7 @@ import {
 } from './config.mjs';
 import { LANE_TEMPLATES } from './templates.mjs';
 
-const APP_VERSION = '2.1.2';
+const APP_VERSION = '2.2.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -725,7 +725,35 @@ export function createSwitchProxy({
     return 'priority';
   }
 
-  function selectLaneAndTask(req, pathLaneId, bodyModel = '') {
+  function matchTaskRule(payload) {
+    const rules = Array.isArray(config.taskRules) ? config.taskRules : [];
+    if (!rules.length || !payload || typeof payload !== 'object') return null;
+    let msgText = null;
+    let toolText = null;
+    const getMsgText = () => {
+      if (msgText !== null) return msgText;
+      const msgs = Array.isArray(payload.messages) ? payload.messages : [];
+      msgText = msgs.map((m) => (typeof m?.content === 'string' ? m.content : '')).join('\n').toLowerCase();
+      return msgText;
+    };
+    const getToolText = () => {
+      if (toolText !== null) return toolText;
+      const tools = Array.isArray(payload.tools) ? payload.tools : [];
+      toolText = tools.map((t) => String(t?.function?.name || t?.name || '')).join('\n').toLowerCase();
+      return toolText;
+    };
+    for (const r of rules) {
+      if (!r || r.enabled === false || !r.pattern) continue;
+      const needle = r.pattern.toLowerCase();
+      const field = r.matchField || 'messages';
+      const hitMsg = (field === 'messages' || field === 'any') && getMsgText().includes(needle);
+      const hitTool = (field === 'tools' || field === 'any') && getToolText().includes(needle);
+      if (hitMsg || hitTool) return r;
+    }
+    return null;
+  }
+
+  function selectLaneAndTask(req, pathLaneId, bodyModel = '', payload = null) {
     const rawHeader = String(req?.headers?.['x-switch-lane'] || '').trim();
     const rawModel = String(bodyModel || '').trim();
     const candidates = [pathLaneId, rawHeader, rawModel].map((s) => String(s || '').trim()).filter(Boolean);
@@ -735,6 +763,17 @@ export function createSwitchProxy({
       if (byId) return { lane: byId, taskHint: candidate };
       const byAlias = config.lanes.find((l) => (l.aliases || []).some((a) => a.toLowerCase() === lower));
       if (byAlias) return { lane: byAlias, taskHint: candidate };
+    }
+    const matched = matchTaskRule(payload);
+    if (matched) {
+      let lane = getDefaultLane();
+      if (matched.lane) {
+        const lower = matched.lane.toLowerCase();
+        lane = config.lanes.find((l) => l.id.toLowerCase() === lower)
+          || config.lanes.find((l) => (l.aliases || []).some((a) => a.toLowerCase() === lower))
+          || lane;
+      }
+      return { lane, taskHint: matched.label || matched.pattern };
     }
     return { lane: getDefaultLane(), taskHint: rawHeader || '' };
   }
@@ -1252,7 +1291,7 @@ export function createSwitchProxy({
       return;
     }
 
-    const { lane, taskHint } = selectLaneAndTask(req, pathLaneId, payload?.model || '');
+    const { lane, taskHint } = selectLaneAndTask(req, pathLaneId, payload?.model || '', payload);
     const result = await executeLaneRequest(lane, taskHint, payload, req.headers.authorization || '');
 
     if (!result.upstreamRes) {
@@ -1316,7 +1355,7 @@ export function createSwitchProxy({
         if (sseBuffer) res.write(sseBuffer);
       } finally {
         if (ev) {
-          ev.inspect = { laneId: lane.id, laneLabel: lane.label, model: target.model, status: upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload };
+          ev.inspect = { laneId: lane.id, laneLabel: lane.label, taskHint: taskHint || '', model: target.model, status: upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload };
           if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
         }
         res.end();
@@ -1341,7 +1380,7 @@ export function createSwitchProxy({
     } catch {}
     const finalText = sanitizeJsonResponse(normalizedText, { doStripThought, doSpokenCleanup });
     if (ev) {
-      ev.inspect = { laneId: lane.id, laneLabel: lane.label, model: target.model, status: upstreamRes.status, ms, tokens: msgTokens, request: requestPreview, response: buildResponsePreview(finalText), rawPayload };
+      ev.inspect = { laneId: lane.id, laneLabel: lane.label, taskHint: taskHint || '', model: target.model, status: upstreamRes.status, ms, tokens: msgTokens, request: requestPreview, response: buildResponsePreview(finalText), rawPayload };
       if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
     }
     res.end(finalText);
@@ -1364,6 +1403,7 @@ export function createSwitchProxy({
       localFallback: body.localFallback ?? config.localFallback,
       alerts: body.alerts ?? config.alerts,
       lanes: Array.isArray(body.lanes) ? body.lanes : config.lanes,
+      taskRules: Array.isArray(body.taskRules) ? body.taskRules : config.taskRules,
     });
 
     const secretUpdates = {};
@@ -1881,7 +1921,7 @@ const DASHBOARD_HTML = `<!doctype html>
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v2.1.2</span>
+          <span id="app-version" class="badge">v2.2.0</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -1980,6 +2020,7 @@ const DASHBOARD_HTML = `<!doctype html>
         <button type="button" class="tab-btn active" onclick="switchConfigTab('lanes', this)">Lanes &amp; Discovery</button>
         <button type="button" class="tab-btn" onclick="switchConfigTab('providers', this)">Providers &amp; Keys</button>
         <button type="button" class="tab-btn" onclick="switchConfigTab('alerts', this)">Alerts (SMTP)</button>
+        <button type="button" class="tab-btn" onclick="switchConfigTab('rules', this)">Task Rules</button>
         <button type="button" class="tab-btn" onclick="switchConfigTab('defaults', this)">Defaults &amp; Auth</button>
       </div>
 
@@ -2035,6 +2076,14 @@ const DASHBOARD_HTML = `<!doctype html>
         <div class="row"><button type="button" class="secondary" onclick="sendTestEmail()">Send Test Email</button><span class="sub" id="test-email-msg"></span></div>
       </div>
 
+      <div id="tab-rules" class="form-grid" style="display:none;">
+        <div class="row" style="justify-content:space-between;">
+          <span class="sub">Optional fallback rules (case-insensitive substring) for apps that cannot send <code>x-switch-lane</code>. Stored only in your local <code>data/config.json</code>.</span>
+          <button type="button" class="secondary" onclick="addTaskRule()">+ Add Rule</button>
+        </div>
+        <div id="rules-editor-list" class="form-grid"></div>
+      </div>
+
       <div id="tab-defaults" class="form-grid" style="display:none;">
         <div class="grid">
           <div><label>Default 429 Cooldown (seconds)</label><input id="def-cooldown" type="number" min="1" /></div>
@@ -2079,6 +2128,7 @@ const DASHBOARD_HTML = `<!doctype html>
     let lastHealth = null;
     let draftLanes = [];
     let draftProviders = [];
+    let draftTaskRules = [];
     let eventFilter = 'all';
     let currentInspectEv = null;
     let modalOpen = false;
@@ -2113,7 +2163,7 @@ const DASHBOARD_HTML = `<!doctype html>
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.1.2');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.2.0');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';
@@ -2267,7 +2317,8 @@ const DASHBOARD_HTML = `<!doctype html>
       if (!ev || !ev.inspect) return;
       currentInspectEv = ev;
       const ins = ev.inspect;
-      document.getElementById('inspect-meta').textContent = (ins.laneLabel || ins.laneId || '') + ' · ' + (ins.model || '-') + ' · HTTP ' + (ins.status || 200) + ' · ' + (ins.ms != null ? ins.ms + 'ms' : '-');
+      const hintTxt = ins.taskHint && ins.taskHint.toLowerCase() !== String(ins.laneId || '').toLowerCase() ? ' · ' + ins.taskHint : '';
+      document.getElementById('inspect-meta').textContent = (ins.laneLabel || ins.laneId || '') + hintTxt + ' · ' + (ins.model || '-') + ' · HTTP ' + (ins.status || 200) + ' · ' + (ins.ms != null ? ins.ms + 'ms' : '-');
       document.getElementById('inspect-req').textContent = ins.request || '(empty)';
       document.getElementById('inspect-res').textContent = ins.response || '(empty)';
       document.getElementById('save-preset-row').style.display = ins.rawPayload ? 'flex' : 'none';
@@ -2290,7 +2341,7 @@ const DASHBOARD_HTML = `<!doctype html>
     }
 
     function switchConfigTab(tab, btn) {
-      ['lanes','providers','alerts','defaults'].forEach(t => { document.getElementById('tab-' + t).style.display = t === tab ? 'grid' : 'none'; });
+      ['lanes','providers','alerts','rules','defaults'].forEach(t => { document.getElementById('tab-' + t).style.display = t === tab ? 'grid' : 'none'; });
       document.querySelectorAll('#config-backdrop .tab-btn').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
     }
@@ -2300,6 +2351,7 @@ const DASHBOARD_HTML = `<!doctype html>
       modalOpen = true;
       draftLanes = JSON.parse(JSON.stringify(lastHealth.config.lanes || []));
       draftProviders = JSON.parse(JSON.stringify(lastHealth.providers || []));
+      draftTaskRules = JSON.parse(JSON.stringify(lastHealth.config.taskRules || []));
       document.getElementById('save-msg').textContent = '';
       document.getElementById('lf-enabled').checked = Boolean(lastHealth.config.localFallback?.enabled);
       document.getElementById('lf-url').value = lastHealth.config.localFallback?.baseUrl || '';
@@ -2326,6 +2378,7 @@ const DASHBOARD_HTML = `<!doctype html>
       aAuth.textContent = lastHealth.system.auth.adminPasswordSet ? 'Enabled' : 'Off';
       renderLanesEditor();
       renderProvidersEditor();
+      renderTaskRulesEditor();
       syncDiscoverSelects();
       document.getElementById('config-backdrop').style.display = 'flex';
     }
@@ -2391,7 +2444,40 @@ const DASHBOARD_HTML = `<!doctype html>
       renderLanesEditor(); syncDiscoverSelects();
     }
 
-    function renderProvidersEditor() {
+    function renderTaskRulesEditor() {
+      const el = document.getElementById('rules-editor-list');
+      if (!el) return;
+      if (!draftTaskRules.length) {
+        el.innerHTML = '<div class="sub">No rules configured. Explicit URL path, <code>x-switch-lane</code> header, and <code>model</code> routing still apply.</div>';
+        return;
+      }
+      const laneOpts = '<option value="">(keep default lane, label only)</option>' + draftLanes.map(l => '<option value="' + esc(l.id) + '">' + esc(l.label) + '</option>').join('');
+      el.innerHTML = draftTaskRules.map((r, i) => '<div class="lane-editor">'
+        + '<div class="row" style="justify-content:space-between;">'
+        + '<label style="display:flex;align-items:center;gap:6px;margin:0;"><input type="checkbox" style="width:auto;" ' + (r.enabled !== false ? 'checked' : '') + ' onchange="draftTaskRules[' + i + '].enabled=this.checked" /> Rule #' + (i + 1) + '</label>'
+        + '<button type="button" class="mini" onclick="removeTaskRule(' + i + ')">Remove</button>'
+        + '</div>'
+        + '<div class="grid">'
+        + '<div><label>Match text (substring)</label><input value="' + esc(r.pattern || '') + '" oninput="draftTaskRules[' + i + '].pattern=this.value" placeholder="e.g. classify mood" /></div>'
+        + '<div><label>Match field</label><select onchange="draftTaskRules[' + i + '].matchField=this.value">'
+        + '<option value="messages" ' + ((r.matchField||'messages')==='messages'?'selected':'') + '>Messages</option>'
+        + '<option value="tools" ' + (r.matchField==='tools'?'selected':'') + '>Tool names</option>'
+        + '<option value="any" ' + (r.matchField==='any'?'selected':'') + '>Messages + Tools</option>'
+        + '</select></div>'
+        + '<div><label>Route to lane</label><select data-r="' + i + '" onchange="draftTaskRules[' + i + '].lane=this.value">' + laneOpts.replace('value="' + esc(r.lane || '') + '"', 'value="' + esc(r.lane || '') + '" selected') + '</select></div>'
+        + '<div><label>Display label</label><input value="' + esc(r.label || '') + '" oninput="draftTaskRules[' + i + '].label=this.value" placeholder="e.g. tagging" /></div>'
+        + '</div></div>').join('');
+    }
+    function addTaskRule() {
+      draftTaskRules.push({ id: 'rule-' + (draftTaskRules.length + 1), pattern: '', lane: '', label: '', matchField: 'messages', enabled: true });
+      renderTaskRulesEditor();
+    }
+    function removeTaskRule(idx) {
+      draftTaskRules.splice(idx, 1);
+      renderTaskRulesEditor();
+    }
+
+        function renderProvidersEditor() {
       document.getElementById('providers-editor-list').innerHTML = draftProviders.map((p, i) => {
         const pc = (p.color && p.color !== '#9aa4b2') ? p.color : genProvColor(p.id);
         return '<div class="lane-editor" style="border-left:3px solid ' + esc(pc) + ';">'
@@ -2457,6 +2543,7 @@ const DASHBOARD_HTML = `<!doctype html>
           providers: draftProviders,
           providerSecrets, providerAccounts,
           lanes: draftLanes,
+          taskRules: draftTaskRules,
           localFallback: { enabled: document.getElementById('lf-enabled').checked, baseUrl: document.getElementById('lf-url').value, model: document.getElementById('lf-model').value },
           alerts: {
             enabled: document.getElementById('alerts-enabled').checked,

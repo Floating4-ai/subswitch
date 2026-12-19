@@ -141,6 +141,24 @@ function splitCsv(val) {
     .filter(Boolean);
 }
 
+export function normalizeTaskRule(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const pattern = String(raw.pattern || '').trim();
+  if (!pattern) return null;
+  const id = normalizeSlug(raw.id || raw.label || `rule-${idx + 1}`, `rule-${idx + 1}`);
+  const matchField = ['messages', 'tools', 'any'].includes(String(raw.matchField || '').trim())
+    ? String(raw.matchField).trim()
+    : 'messages';
+  return {
+    id,
+    pattern,
+    lane: String(raw.lane || '').trim(),
+    label: String(raw.label || '').trim(),
+    matchField,
+    enabled: raw.enabled !== false,
+  };
+}
+
 export function normalizeTestPreset(p, idx = 0) {
   if (!p || typeof p !== 'object') return null;
   const id = normalizeSlug(p.id || p.label || `preset-${idx + 1}`, `preset-${idx + 1}`);
@@ -279,6 +297,9 @@ export function normalizeConfig(raw = {}) {
     }
   }
 
+  const taskRules = Array.isArray(raw.taskRules)
+    ? raw.taskRules.map((r, i) => normalizeTaskRule(r, i)).filter(Boolean)
+    : [];
   const lf = raw.localFallback && typeof raw.localFallback === 'object' ? raw.localFallback : {};
   const al = raw.alerts && typeof raw.alerts === 'object' ? raw.alerts : {};
 
@@ -307,6 +328,7 @@ export function normalizeConfig(raw = {}) {
       criticalDebounceMin: Number.isFinite(Number(al.criticalDebounceMin)) ? Math.max(1, Math.round(Number(al.criticalDebounceMin))) : 30,
     },
     lanes,
+    taskRules,
   };
 }
 
@@ -327,6 +349,7 @@ export function buildDefaultConfig() {
       dailyHour: 8,
       criticalDebounceMin: 30,
     },
+    taskRules: [],
     lanes: [
       {
         id: 'default',

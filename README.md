@@ -29,7 +29,8 @@ Zero-dependency (**Node >= 20**, **no `node_modules/`**) OpenAI-compatible LLM f
   1. URL path: `/v1/lanes/<id>/chat/completions`
   2. Header: `x-switch-lane: <id>`
   3. Request body fallback: `"model": "<lane-id-or-alias>"`
-  4. Default lane on plain `/v1/chat/completions`
+  4. Optional fallback **`taskRules`** in your local `data/config.json` (empty by default — case-insensitive substring rules for apps that cannot send custom headers)
+  5. Default lane on plain `/v1/chat/completions`
 - **Global cooldowns** — tracks `429` / quota cooldowns across lanes by `baseUrl|model` and persists them across restarts.
 - **Per-lane policies** — Priority, Round-Robin, or Auto stress rotation; `503 + Retry-After` or optional local Ollama fallback; custom timeouts and output cleanup.
 - **Live dashboard** — provider color coding, grouped lane headers, **Connect an App** copy-card, Call Inspector with **Save as Test Preset**, built-in protocol diagnostics, model discovery, and optional SMTP alerts.
