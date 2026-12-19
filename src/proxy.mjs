@@ -17,7 +17,7 @@ import {
 } from './config.mjs';
 import { LANE_TEMPLATES } from './templates.mjs';
 
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.1.2';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -1137,14 +1137,17 @@ export function createSwitchProxy({
           maybeSendCriticalAlert(`ollama_fallback:${lane.id}`, `Local fallback used (${lane.label})`, `Cloud targets were unavailable for "${lane.label}"; served by local Ollama (${target.model}).`, skippedReasons);
         }
 
+        const laneTag = taskHint && taskHint.toLowerCase() !== lane.id.toLowerCase()
+          ? `${lane.label} · ${taskHint}`
+          : lane.label;
         let ev;
         if (i > 0) {
           ls.failovers += 1;
           digestState.failovers += 1;
           lastSwapAt = new Date(now()).toISOString();
-          ev = recordEvent('failover', `[${lane.label}] failover to ${target.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: target.model, ms, lane: lane.id, taskHint });
+          ev = recordEvent('failover', `[${laneTag}] failover to ${target.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: target.model, ms, lane: lane.id, taskHint });
         } else {
-          ev = recordEvent('success', `[${lane.label}] → ${target.model} (${ms}ms, ${transport})`, { model: target.model, ms, lane: lane.id, taskHint });
+          ev = recordEvent('success', `[${laneTag}] → ${target.model} (${ms}ms, ${transport})`, { model: target.model, ms, lane: lane.id, taskHint });
         }
 
         const resHeaders = {
@@ -1878,7 +1881,7 @@ const DASHBOARD_HTML = `<!doctype html>
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v2.1.1</span>
+          <span id="app-version" class="badge">v2.1.2</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -2110,7 +2113,7 @@ const DASHBOARD_HTML = `<!doctype html>
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.1.1');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.1.2');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';
