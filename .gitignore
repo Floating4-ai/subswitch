@@ -1,0 +1,15 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Local runtime state / user data
+data/
+
+# Dependencies (just in case)
+node_modules/
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+*.log
