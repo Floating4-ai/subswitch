@@ -17,7 +17,7 @@ import {
 } from './config.mjs';
 import { LANE_TEMPLATES } from './templates.mjs';
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -1790,7 +1790,7 @@ const DASHBOARD_HTML = `<!doctype html>
     :root { --bg:#0f1115; --card:#171a21; --border:#262b36; --text:#e6e9ef; --muted:#9aa4b2; --accent:#e04f44; --green:#34d399; --amber:#fbbf24; --red:#f87171; --blue:#60a5fa; }
     * { box-sizing: border-box; }
     body { margin:0; font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:20px; line-height:1.45; }
-    .container { max-width:1060px; margin:0 auto; display:grid; gap:14px; }
+    .container { max-width:1160px; margin:0 auto; display:grid; gap:14px; }
     header { display:flex; flex-wrap:nowrap; justify-content:space-between; align-items:flex-start; gap:16px; border-bottom:1px solid var(--border); padding-bottom:14px; }
     header > div:first-child { min-width:0; flex:1 1 auto; }
     .header-right { display:flex; flex-direction:column; align-items:flex-end; gap:10px; flex:0 0 auto; max-width:48%; }
@@ -1814,6 +1814,8 @@ const DASHBOARD_HTML = `<!doctype html>
     .kpi-grid { display:grid; grid-template-columns:1.45fr 1.45fr 1fr 1fr 1fr; gap:10px; }
     @media (max-width:780px) { .kpi-grid { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); } }
     .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; }
+    .connect-grid { display:grid; grid-template-columns:1.8fr 1fr 1fr; gap:10px; }
+    @media (max-width:780px) { .connect-grid { grid-template-columns:1fr; } }
     .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px 16px; }
     .stat-label { color:var(--muted); font-size:0.74rem; text-transform:uppercase; letter-spacing:0.05em; }
     .stat-value { font-size:1.2rem; font-weight:700; margin-top:4px; word-break:break-word; }
@@ -1876,7 +1878,7 @@ const DASHBOARD_HTML = `<!doctype html>
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v2.1.0</span>
+          <span id="app-version" class="badge">v2.1.1</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -2108,7 +2110,7 @@ const DASHBOARD_HTML = `<!doctype html>
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.1.0');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.1.1');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';
@@ -2160,7 +2162,7 @@ const DASHBOARD_HTML = `<!doctype html>
           rows.push('<tr>'
             + '<td style="border-left:3px solid ' + esc(l.color) + '66;"><span class="prov-pill" style="color:' + esc(pColor) + ';border-color:' + esc(pColor) + '55;background:' + esc(pColor) + '1a;">' + esc(t.provider) + '</span></td>'
             + '<td style="color:var(--muted);">#' + t.priority + '</td>'
-            + '<td><code style="color:' + esc(pColor) + ';border:1px solid ' + esc(pColor) + '44;">' + esc(t.model) + '</code></td>'
+            + '<td><code style="white-space:nowrap;color:' + esc(pColor) + ';border:1px solid ' + esc(pColor) + '44;">' + esc(t.model) + '</code></td>'
             + '<td><span class="badge"><span class="dot ' + dotCls + '"></span>' + stTxt + '</span>' + dem + '</td>'
             + '<td>' + (t.status === 'cooldown' ? fmtUptime(t.cooldownRemainingSeconds) : '-') + '</td>'
             + '<td>' + t.hits + '</td><td>' + t.errors + '</td>'
@@ -2174,7 +2176,7 @@ const DASHBOARD_HTML = `<!doctype html>
         const lf = data.localFallbackState;
         rows.push('<tr style="background:#12151b;"><td colspan="10" style="padding:7px 8px;border-left:3px solid var(--green);"><span class="tag recovery">Local Fallback</span> <span class="sub" style="font-size:0.76rem;margin-left:6px;">Used when cloud models are exhausted</span></td></tr>');
         const olColor = providerColor('ollama');
-        rows.push('<tr><td style="border-left:3px solid rgba(52,211,153,0.4);"><span class="prov-pill" style="color:' + esc(olColor) + ';border-color:' + esc(olColor) + '55;background:' + esc(olColor) + '1a;">ollama</span></td><td style="color:var(--muted);">FB</td><td><code style="color:' + esc(olColor) + ';border:1px solid ' + esc(olColor) + '44;">' + esc(lf.model) + '</code></td><td><span class="badge"><span class="dot"></span>' + esc(lf.status) + '</span></td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td><button type="button" class="mini" data-m="' + esc(lf.model) + '" onclick="toggleBypass(this.dataset.m)">' + (lf.status === 'bypassed' ? 'Enable' : 'Bypass') + '</button></td></tr>');
+        rows.push('<tr><td style="border-left:3px solid rgba(52,211,153,0.4);"><span class="prov-pill" style="color:' + esc(olColor) + ';border-color:' + esc(olColor) + '55;background:' + esc(olColor) + '1a;">ollama</span></td><td style="color:var(--muted);">FB</td><td><code style="white-space:nowrap;color:' + esc(olColor) + ';border:1px solid ' + esc(olColor) + '44;">' + esc(lf.model) + '</code></td><td><span class="badge"><span class="dot"></span>' + esc(lf.status) + '</span></td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td><button type="button" class="mini" data-m="' + esc(lf.model) + '" onclick="toggleBypass(this.dataset.m)">' + (lf.status === 'bypassed' ? 'Enable' : 'Bypass') + '</button></td></tr>');
       }
       document.getElementById('targets-body').innerHTML = rows.join('');
 
@@ -2249,7 +2251,7 @@ const DASHBOARD_HTML = `<!doctype html>
       ).join('');
       document.getElementById('connect-body').innerHTML =
         '<div class="sub">' + esc(tpl.description) + ' · Strategy: <code>' + esc(tpl.strategy) + '</code> · Timeout: <code>' + Math.round((tpl.timeoutMs||45000)/1000) + 's</code> · Exhausted: <code>' + esc(tpl.onExhausted) + '</code></div>'
-        + '<div class="grid">'
+        + '<div class="connect-grid">'
         + '<div><label>Base URL</label><div class="row" style="flex-wrap:nowrap;"><input readonly value="' + esc(base) + '" /><button type="button" class="mini" data-v="' + esc(base) + '" onclick="copyField(this.dataset.v,this)">Copy</button></div></div>'
         + '<div><label>API Key</label><div class="row" style="flex-wrap:nowrap;"><input readonly value="' + esc(apiKeyLabel) + '" /><button type="button" class="mini" data-v="' + esc(apiKeyLabel) + '" onclick="copyField(this.dataset.v,this)">Copy</button></div></div>'
         + '<div><label>Model ID (lane)</label><div class="row" style="flex-wrap:nowrap;"><input readonly value="' + esc(modelId) + '" /><button type="button" class="mini" data-v="' + esc(modelId) + '" onclick="copyField(this.dataset.v,this)">Copy</button></div></div>'
