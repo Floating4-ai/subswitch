@@ -1,0 +1,552 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const BUILTIN_PROVIDERS = [
+  {
+    id: 'gemini',
+    label: 'Gemini',
+    type: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiKeyEnv: 'GOOGLE_GENERATIVE_AI_API_KEY',
+    color: '#60a5fa',
+    quirks: {},
+  },
+  {
+    id: 'groq',
+    label: 'Groq',
+    type: 'openai',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    apiKeyEnv: 'GROQ_API_KEY',
+    color: '#fb923c',
+    quirks: { dropResponseFormatWithTools: true },
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    type: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKeyEnv: 'OPENAI_API_KEY',
+    color: '#34d399',
+    quirks: {},
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    type: 'openai',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiKeyEnv: 'OPENROUTER_API_KEY',
+    color: '#c084fc',
+    quirks: {},
+  },
+  {
+    id: 'cloudflare',
+    label: 'Cloudflare',
+    type: 'cloudflare',
+    baseUrl: '',
+    apiKeyEnv: 'CLOUDFLARE_API_TOKEN',
+    accountIdEnv: 'CLOUDFLARE_ACCOUNT_ID',
+    color: '#f59e0b',
+    quirks: {},
+  },
+];
+
+export function readEnvFile(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return {};
+  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+  const result = {};
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    result[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+  }
+  return result;
+}
+
+export function writeEnvFile(filePath, updates) {
+  const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8').split(/\r?\n/) : [];
+  const seen = new Set();
+  const out = [];
+  for (const line of existing) {
+    const trimmed = line.trim();
+    const eq = trimmed.indexOf('=');
+    if (!trimmed || trimmed.startsWith('#') || eq === -1) {
+      out.push(line);
+      continue;
+    }
+    const key = trimmed.slice(0, eq).trim();
+    if (Object.hasOwn(updates, key)) {
+      out.push(`${key}=${updates[key]}`);
+      seen.add(key);
+    } else {
+      out.push(line);
+    }
+  }
+  for (const [key, val] of Object.entries(updates)) {
+    if (!seen.has(key)) out.push(`${key}=${val}`);
+  }
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${out.join('\n').replace(/\n+$/, '')}\n`, 'utf8');
+}
+
+export function readJsonFile(filePath, fallback = null) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return fallback;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeJsonFile(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
+
+export function normalizeSlug(value, fallback = 'lane') {
+  const s = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return s || fallback;
+}
+
+export function normalizeOllamaBaseUrl(url) {
+  const clean = String(url || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  if (clean.endsWith('/v1') || clean.includes('/v1/')) return clean;
+  return `${clean}/v1`;
+}
+
+function normalizeStrategy(val) {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'priority') return 'priority';
+  if (s === 'round_robin') return 'round_robin';
+  return 'auto';
+}
+
+function normalizeOnExhausted(val) {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'return_503' || s === '503') return 'return_503';
+  return 'fallback_local';
+}
+
+function splitCsv(val) {
+  if (Array.isArray(val)) return val.map((s) => String(s || '').trim()).filter(Boolean);
+  return String(val || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function normalizeTestPreset(p, idx = 0) {
+  if (!p || typeof p !== 'object') return null;
+  const id = normalizeSlug(p.id || p.label || `preset-${idx + 1}`, `preset-${idx + 1}`);
+  const label = String(p.label || id).trim();
+  const payload = p.payload && typeof p.payload === 'object' ? p.payload : null;
+  if (!payload) return null;
+  return { id, label, payload };
+}
+
+export const PROVIDER_COLOR_PALETTE = [
+  '#2dd4bf',
+  '#f472b6',
+  '#a78bfa',
+  '#38bdf8',
+  '#4ade80',
+  '#fbbf24',
+  '#f87171',
+  '#818cf8',
+];
+
+export function generateProviderColor(id) {
+  const s = String(id || '').trim().toLowerCase();
+  let hash = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    hash = ((hash << 5) - hash) + s.charCodeAt(i);
+    hash |= 0;
+  }
+  return PROVIDER_COLOR_PALETTE[Math.abs(hash) % PROVIDER_COLOR_PALETTE.length];
+}
+
+export function normalizeProvider(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = normalizeSlug(raw.id || raw.label, '');
+  if (!id) return null;
+  const builtin = BUILTIN_PROVIDERS.find((b) => b.id === id);
+  const type = raw.type || builtin?.type || 'openai';
+  const rawColor = String(raw.color || '').trim();
+  const color = (rawColor && rawColor !== '#9aa4b2')
+    ? rawColor
+    : (builtin?.color || generateProviderColor(id));
+  return {
+    id,
+    label: String(raw.label || builtin?.label || id).trim(),
+    type: ['gemini', 'cloudflare', 'openai'].includes(type) ? type : 'openai',
+    baseUrl: String(raw.baseUrl ?? builtin?.baseUrl ?? '').trim().replace(/\/+$/, ''),
+    apiKeyEnv: String(raw.apiKeyEnv ?? builtin?.apiKeyEnv ?? `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`).trim(),
+    accountIdEnv: raw.accountIdEnv || builtin?.accountIdEnv || '',
+    color,
+    quirks: {
+      dropResponseFormatWithTools: Boolean(raw.quirks?.dropResponseFormatWithTools ?? builtin?.quirks?.dropResponseFormatWithTools),
+    },
+  };
+}
+
+export function normalizeLane(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = normalizeSlug(raw.id || raw.label || `lane-${idx + 1}`, `lane-${idx + 1}`);
+  const label = String(raw.label || id).trim();
+  const models = splitCsv(raw.models);
+  const aliases = splitCsv(raw.aliases).filter((a) => a.toLowerCase() !== id.toLowerCase());
+  const f = raw.features && typeof raw.features === 'object' ? raw.features : {};
+  const taskOverrides = {};
+  if (raw.taskOverrides && typeof raw.taskOverrides === 'object') {
+    for (const [k, v] of Object.entries(raw.taskOverrides)) {
+      const mk = String(k || '').trim();
+      const mv = String(v || '').trim();
+      if (mk && mv) taskOverrides[mk] = mv;
+    }
+  }
+  const testPresets = Array.isArray(raw.testPresets)
+    ? raw.testPresets.map((p, i) => normalizeTestPreset(p, i)).filter(Boolean)
+    : [];
+
+  return {
+    id,
+    label,
+    color: String(raw.color || '#60a5fa').trim(),
+    isDefault: Boolean(raw.isDefault),
+    aliases,
+    models,
+    strategy: normalizeStrategy(raw.strategy),
+    onExhausted: normalizeOnExhausted(raw.onExhausted),
+    timeoutMs: Number.isFinite(Number(raw.timeoutMs)) && Number(raw.timeoutMs) >= 1000 ? Number(raw.timeoutMs) : 120_000,
+    judgeModel: String(raw.judgeModel || '').trim(),
+    features: {
+      stripThoughtTags: f.stripThoughtTags !== false,
+      spokenCleanup: Boolean(f.spokenCleanup),
+      stripCloudflareResponseFormat: Boolean(f.stripCloudflareResponseFormat),
+      normalizeResponseModel: Boolean(f.normalizeResponseModel),
+      pinToolCallModel: Boolean(f.pinToolCallModel),
+      enableAsyncJudge: Boolean(f.enableAsyncJudge),
+    },
+    taskOverrides,
+    testPresets,
+  };
+}
+
+export function normalizeConfig(raw = {}) {
+  const seenProv = new Set();
+  const providers = [];
+  for (const p of [...(Array.isArray(raw.providers) ? raw.providers : []), ...BUILTIN_PROVIDERS]) {
+    const norm = normalizeProvider(p);
+    if (!norm || seenProv.has(norm.id)) continue;
+    seenProv.add(norm.id);
+    providers.push(norm);
+  }
+
+  const seenLane = new Set();
+  const lanes = [];
+  const rawLanes = Array.isArray(raw.lanes) ? raw.lanes : [];
+  for (let i = 0; i < rawLanes.length; i += 1) {
+    const norm = normalizeLane(rawLanes[i], i);
+    if (!norm || seenLane.has(norm.id)) continue;
+    seenLane.add(norm.id);
+    lanes.push(norm);
+  }
+  if (lanes.length === 0) {
+    lanes.push(normalizeLane({
+      id: 'default',
+      label: 'Default',
+      color: '#60a5fa',
+      isDefault: true,
+      models: ['gemini-3.1-flash-lite'],
+      strategy: 'auto',
+      onExhausted: 'fallback_local',
+      timeoutMs: 120_000,
+    }));
+  }
+  const hasDefault = lanes.some((l) => l.isDefault);
+  if (!hasDefault) lanes[0].isDefault = true;
+  let defaultSeen = false;
+  for (const l of lanes) {
+    if (l.isDefault) {
+      if (defaultSeen) l.isDefault = false;
+      defaultSeen = true;
+    }
+  }
+
+  const lf = raw.localFallback && typeof raw.localFallback === 'object' ? raw.localFallback : {};
+  const al = raw.alerts && typeof raw.alerts === 'object' ? raw.alerts : {};
+
+  return {
+    schemaVersion: 2,
+    defaultCooldownMs: Number.isFinite(Number(raw.defaultCooldownMs)) && Number(raw.defaultCooldownMs) >= 1000
+      ? Number(raw.defaultCooldownMs)
+      : 60_000,
+    maxEvents: Number.isFinite(Number(raw.maxEvents)) && Number(raw.maxEvents) >= 20
+      ? Math.min(500, Math.round(Number(raw.maxEvents)))
+      : 80,
+    providers,
+    localFallback: {
+      enabled: lf.enabled !== false,
+      baseUrl: normalizeOllamaBaseUrl(lf.baseUrl || ''),
+      model: String(lf.model || '').trim(),
+    },
+    alerts: {
+      enabled: Boolean(al.enabled),
+      smtpHost: String(al.smtpHost || '').trim(),
+      smtpPort: Number.isFinite(Number(al.smtpPort)) && Number(al.smtpPort) > 0 ? Number(al.smtpPort) : 587,
+      smtpUser: String(al.smtpUser || '').trim(),
+      from: String(al.from || '').trim(),
+      to: String(al.to || '').trim(),
+      dailyHour: Number.isFinite(Number(al.dailyHour)) ? Math.min(23, Math.max(0, Math.round(Number(al.dailyHour)))) : 8,
+      criticalDebounceMin: Number.isFinite(Number(al.criticalDebounceMin)) ? Math.max(1, Math.round(Number(al.criticalDebounceMin))) : 30,
+    },
+    lanes,
+  };
+}
+
+export function buildDefaultConfig() {
+  return normalizeConfig({
+    schemaVersion: 2,
+    defaultCooldownMs: 60_000,
+    maxEvents: 80,
+    providers: BUILTIN_PROVIDERS,
+    localFallback: { enabled: false, baseUrl: '', model: '' },
+    alerts: {
+      enabled: false,
+      smtpHost: '',
+      smtpPort: 587,
+      smtpUser: '',
+      from: '',
+      to: '',
+      dailyHour: 8,
+      criticalDebounceMin: 30,
+    },
+    lanes: [
+      {
+        id: 'default',
+        label: 'Default',
+        color: '#60a5fa',
+        isDefault: true,
+        aliases: [],
+        models: ['gemini-3.1-flash-lite'],
+        strategy: 'auto',
+        onExhausted: 'fallback_local',
+        timeoutMs: 120_000,
+        features: {
+          stripThoughtTags: true,
+          spokenCleanup: false,
+          stripCloudflareResponseFormat: false,
+          normalizeResponseModel: false,
+          pinToolCallModel: true,
+          enableAsyncJudge: false,
+        },
+        taskOverrides: {},
+        testPresets: [],
+      },
+    ],
+  });
+}
+
+export function hasLegacyEnv(env = {}) {
+  return Boolean(
+    env.GEMINI_MODELS ||
+    env.TAGGING_MODELS ||
+    env.MUSIC_WATCH_MODELS ||
+    env.CALL_ROUTING_JSON ||
+    env.ROUTING_STRATEGY ||
+    env.OLLAMA_BASE_URL ||
+    env.SMTP_HOST ||
+    env.ALERT_EMAIL_TO
+  );
+}
+
+export function migrateLegacyEnvToConfig(env = {}) {
+  const get = (k, fallback = '') => (env[k] !== undefined && env[k] !== '' ? env[k] : fallback);
+  const requestTimeoutMs = Number(get('REQUEST_TIMEOUT_MS', 120_000)) || 120_000;
+  const defaultCooldownMs = Number(get('DEFAULT_COOLDOWN_MS', 60_000)) || 60_000;
+
+  let callRouting = {};
+  const rawCr = get('CALL_ROUTING_JSON', '');
+  if (rawCr.trim()) {
+    try { callRouting = JSON.parse(rawCr); } catch {}
+  }
+
+  const liveModels = splitCsv(get('GEMINI_MODELS', 'gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash'));
+  const tagModels = splitCsv(get('TAGGING_MODELS', 'gemma-4-26b-a4b-it,gemma-4-31b-it'));
+  const mwModels = splitCsv(get('MUSIC_WATCH_MODELS', 'gemini-3.8-flash,gemma-4-31b-it,gemini-3.5-flash-lite,gemini-3.1-flash-lite,cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast'));
+
+  const smtpPass = get('SMTP_PASS', '');
+  const alertsEnabledRaw = env.ALERTS_ENABLED;
+  const alertsEnabled = alertsEnabledRaw !== undefined ? alertsEnabledRaw !== 'false' : Boolean(smtpPass);
+
+  const livePresets = [
+    {
+      id: 'shortlist',
+      label: 'djShortlistPick (JSON)',
+      payload: {
+        messages: [
+          { role: 'system', content: 'You are selecting the best candidate from a JSON shortlist. Reply in JSON.' },
+          { role: 'user', content: 'Candidates: [{"id":"1","artist":"Khruangbin","title":"White Gloves"},{"id":"2","artist":"Four Tet","title":"Two Thousand and Seventeen"}]. Pick the best ID.' },
+        ],
+        response_format: { type: 'json_object' },
+      },
+    },
+    {
+      id: 'tools',
+      label: 'djAgentPick (Tools)',
+      payload: {
+        messages: [
+          { role: 'system', content: 'Call searchLibrary to find a chill track.' },
+          { role: 'user', content: 'Pick a chill morning track.' },
+        ],
+        tools: [{
+          type: 'function',
+          function: {
+            name: 'searchLibrary',
+            description: 'Search the music library by query',
+            parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+          },
+        }],
+        tool_choice: 'auto',
+      },
+    },
+    {
+      id: 'intro',
+      label: 'generateIntro (Spoken)',
+      payload: {
+        messages: [
+          { role: 'system', content: 'Output ONLY 1 short spoken sentence introducing the next track.' },
+          { role: 'user', content: 'Introduce "White Gloves" by Khruangbin.' },
+        ],
+        temperature: 0.7,
+      },
+    },
+  ];
+
+  const taggingPresets = [
+    {
+      id: 'tagging',
+      label: 'libraryTagging (Mood/Energy JSON)',
+      payload: {
+        messages: [
+          { role: 'system', content: 'Classify track moods and energy (low/medium/high). Reply in JSON.' },
+          { role: 'user', content: 'Track: "White Gloves" by Khruangbin, 92 BPM.' },
+        ],
+        response_format: { type: 'json_object' },
+      },
+    },
+  ];
+
+  const lanes = [
+    {
+      id: 'live-dj',
+      label: 'Live DJ',
+      color: '#60a5fa',
+      isDefault: true,
+      aliases: ['djShortlistPick', 'djAgentPick', 'djAgentSegment', 'generateIntro', 'generateStationId', 'generateHourlyTime'],
+      models: liveModels,
+      strategy: get('ROUTING_STRATEGY', 'auto'),
+      onExhausted: 'fallback_local',
+      timeoutMs: requestTimeoutMs,
+      judgeModel: get('JUDGE_MODEL', ''),
+      features: {
+        stripThoughtTags: true,
+        spokenCleanup: get('TTS_CLEAN', 'true') !== 'false',
+        stripCloudflareResponseFormat: false,
+        normalizeResponseModel: false,
+        pinToolCallModel: true,
+        enableAsyncJudge: get('COOLDOWN_JUDGE_ENABLED', 'true') !== 'false',
+      },
+      taskOverrides: callRouting,
+      testPresets: livePresets,
+    },
+    {
+      id: 'mood-tagging',
+      label: 'Mood Tagging',
+      color: '#9aa4b2',
+      isDefault: false,
+      aliases: ['libraryTagging'],
+      models: tagModels,
+      strategy: 'priority',
+      onExhausted: 'fallback_local',
+      timeoutMs: requestTimeoutMs,
+      judgeModel: '',
+      features: {
+        stripThoughtTags: true,
+        spokenCleanup: false,
+        stripCloudflareResponseFormat: false,
+        normalizeResponseModel: false,
+        pinToolCallModel: false,
+        enableAsyncJudge: false,
+      },
+      taskOverrides: {},
+      testPresets: taggingPresets,
+    },
+  ];
+
+  if (mwModels.length > 0) {
+    lanes.push({
+      id: 'music-watch',
+      label: 'MusicWatch',
+      color: '#2dd4bf',
+      isDefault: false,
+      aliases: ['musicWatch'],
+      models: mwModels,
+      strategy: 'priority',
+      onExhausted: 'return_503',
+      timeoutMs: Math.max(requestTimeoutMs, 180_000),
+      judgeModel: '',
+      features: {
+        stripThoughtTags: true,
+        spokenCleanup: false,
+        stripCloudflareResponseFormat: true,
+        normalizeResponseModel: true,
+        pinToolCallModel: false,
+        enableAsyncJudge: false,
+      },
+      taskOverrides: {},
+      testPresets: [],
+    });
+  }
+
+  return normalizeConfig({
+    schemaVersion: 2,
+    defaultCooldownMs,
+    maxEvents: 80,
+    providers: BUILTIN_PROVIDERS,
+    localFallback: {
+      enabled: Boolean(get('OLLAMA_BASE_URL', '') && get('OLLAMA_MODEL', '')),
+      baseUrl: get('OLLAMA_BASE_URL', ''),
+      model: get('OLLAMA_MODEL', ''),
+    },
+    alerts: {
+      enabled: alertsEnabled,
+      smtpHost: get('SMTP_HOST', ''),
+      smtpPort: Number(get('SMTP_PORT', 587)) || 587,
+      smtpUser: get('SMTP_USER', ''),
+      from: get('ALERT_EMAIL_FROM', get('SMTP_USER', '')),
+      to: get('ALERT_EMAIL_TO', ''),
+      dailyHour: Number(get('ALERT_DAILY_HOUR', 8)),
+      criticalDebounceMin: Number(get('ALERT_CRITICAL_DEBOUNCE_MIN', 30)),
+    },
+    lanes,
+  });
+}
+
+export function loadOrMigrateConfig({ configFilePath, fileEnv }) {
+  const existing = readJsonFile(configFilePath, null);
+  if (existing && typeof existing === 'object' && Array.isArray(existing.lanes)) {
+    return { config: normalizeConfig(existing), migrated: false, created: false };
+  }
+  const mergedEnv = { ...process.env, ...fileEnv };
+  const isLegacy = hasLegacyEnv(mergedEnv);
+  const config = isLegacy ? migrateLegacyEnvToConfig(mergedEnv) : buildDefaultConfig();
+  writeJsonFile(configFilePath, config);
+  return { config, migrated: isLegacy, created: !isLegacy };
+}

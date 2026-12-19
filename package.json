@@ -1,0 +1,19 @@
+{
+  "name": "subswitch",
+  "version": "2.1.0",
+  "description": "Zero-dependency OpenAI-compatible multi-app LLM failover proxy and routing switchboard",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/server.mjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Floating4-ai/subswitch"
+  },
+  "homepage": "https://github.com/Floating4-ai/subswitch",
+  "scripts": {
+    "start": "node src/server.mjs"
+  }
+}

@@ -1,0 +1,2533 @@
+import http from 'node:http';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import {
+  sendSmtpEmail,
+  renderCriticalEmail,
+  renderDailyDigestEmail,
+  renderTestEmail,
+} from './alerts.mjs';
+import {
+  normalizeConfig,
+  normalizeLane,
+  normalizeProvider,
+  normalizeSlug,
+  normalizeOllamaBaseUrl,
+  normalizeTestPreset,
+} from './config.mjs';
+import { LANE_TEMPLATES } from './templates.mjs';
+
+const APP_VERSION = '2.1.0';
+
+const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
+  'model',
+  'messages',
+  'temperature',
+  'top_p',
+  'n',
+  'stream',
+  'stream_options',
+  'stop',
+  'max_tokens',
+  'max_completion_tokens',
+  'presence_penalty',
+  'frequency_penalty',
+  'logit_bias',
+  'user',
+  'tools',
+  'tool_choice',
+  'parallel_tool_calls',
+  'response_format',
+  'reasoning_effort',
+]);
+
+const BUILTIN_TEST_PRESETS = {
+  __simple: {
+    id: '__simple',
+    label: 'Simple Chat',
+    payload: {
+      messages: [{ role: 'user', content: 'Reply with OK and your model name.' }],
+    },
+  },
+  __json: {
+    id: '__json',
+    label: 'JSON Mode',
+    payload: {
+      messages: [
+        { role: 'system', content: 'Return ONLY a valid JSON object with keys "status" (string) and "ok" (boolean).' },
+        { role: 'user', content: 'Confirm JSON output works.' },
+      ],
+      response_format: { type: 'json_object' },
+    },
+  },
+  __tools: {
+    id: '__tools',
+    label: 'Tool Calling',
+    payload: {
+      messages: [
+        { role: 'system', content: 'Call getStatus with target="switch" when asked to check status.' },
+        { role: 'user', content: 'Check the status of switch.' },
+      ],
+      tools: [
+        {
+          type: 'function',
+          function: {
+            name: 'getStatus',
+            description: 'Return current system status for a target name.',
+            parameters: {
+              type: 'object',
+              properties: { target: { type: 'string' } },
+              required: ['target'],
+            },
+          },
+        },
+      ],
+      tool_choice: 'auto',
+    },
+  },
+};
+
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function maskSecret(val) {
+  const s = String(val || '');
+  if (!s) return '';
+  if (s.length <= 8) return '••••';
+  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+}
+
+function formatDurationSeconds(totalSecs) {
+  const s = Math.max(0, Math.round(totalSecs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${rem}s`;
+  return `${rem}s`;
+}
+
+function truncateText(str, maxLen = 1800) {
+  if (typeof str !== 'string') return '';
+  return str.length > maxLen ? `${str.slice(0, maxLen)}\n… [truncated]` : str;
+}
+
+function buildRequestPreview(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const parts = [];
+  const msgs = Array.isArray(payload.messages) ? payload.messages : [];
+  for (const m of msgs) {
+    if (!m || typeof m !== 'object') continue;
+    let contentStr = '';
+    if (typeof m.content === 'string') contentStr = m.content;
+    else if (m.content != null) contentStr = JSON.stringify(m.content);
+    if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      contentStr += `${contentStr ? '\n' : ''}[tool_calls: ${m.tool_calls.map((tc) => tc?.function?.name || tc?.id || 'call').join(', ')}]`;
+    }
+    parts.push(`[${m.role || 'msg'}] ${contentStr}`);
+  }
+  if (Array.isArray(payload.tools) && payload.tools.length) {
+    parts.push(`[tools] ${payload.tools.map((t) => t?.function?.name || t?.name || 'tool').join(', ')}`);
+  }
+  return truncateText(parts.join('\n\n'), 1800);
+}
+
+function buildResponsePreview(rawText) {
+  if (typeof rawText !== 'string' || !rawText) return '';
+  try {
+    const parsed = JSON.parse(rawText);
+    const msg = parsed?.choices?.[0]?.message;
+    if (msg) {
+      const out = [];
+      if (typeof msg.content === 'string' && msg.content) out.push(msg.content);
+      if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
+        out.push(`[tool_calls] ${JSON.stringify(msg.tool_calls, null, 2)}`);
+      }
+      if (out.length) return truncateText(out.join('\n\n'), 1800);
+    }
+  } catch {}
+  return truncateText(rawText, 1800);
+}
+
+function extractTokens(obj) {
+  if (!obj || !obj.usage) return 0;
+  if (Number.isFinite(obj.usage.total_tokens)) return obj.usage.total_tokens;
+  return (Number(obj.usage.prompt_tokens) || 0) + (Number(obj.usage.completion_tokens) || 0);
+}
+
+function stripThoughtTags(text) {
+  if (typeof text !== 'string' || !text.includes('<thought>')) return text;
+  return text.replace(/<thought>[\s\S]*?<\/thought>\s*/g, '');
+}
+
+function cleanSpokenText(text) {
+  if (typeof text !== 'string') return text;
+  let out = stripThoughtTags(text).trim();
+  out = out.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1');
+  out = out.replace(/^\*[^*\n]{1,40}\*\s*/g, '');
+  if ((out.startsWith('"') && out.endsWith('"')) || (out.startsWith('“') && out.endsWith('”'))) {
+    out = out.slice(1, -1).trim();
+  }
+  return out;
+}
+
+function sanitizeJsonResponse(rawText, { doStripThought = true, doSpokenCleanup = false } = {}) {
+  if (typeof rawText !== 'string') return rawText;
+  if ((!doStripThought || !rawText.includes('<thought>')) && !doSpokenCleanup) return rawText;
+  try {
+    const parsed = JSON.parse(rawText);
+    if (!parsed || !Array.isArray(parsed.choices)) return rawText;
+    let changed = false;
+    for (const choice of parsed.choices) {
+      const msg = choice?.message;
+      if (!msg || typeof msg.content !== 'string') continue;
+      const hasToolCalls = Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
+      let next = msg.content;
+      if (doStripThought && next.includes('<thought>')) next = stripThoughtTags(next);
+      if (doSpokenCleanup && !hasToolCalls) next = cleanSpokenText(next);
+      if (next !== msg.content) {
+        msg.content = next;
+        changed = true;
+      }
+    }
+    return changed ? JSON.stringify(parsed) : rawText;
+  } catch {
+    return rawText;
+  }
+}
+
+/** Parse upstream Retry-After header or JSON retryDelay into milliseconds. */
+export function parseRetryAfterMs(retryAfterHeader, fallbackMs, bodyText = '') {
+  if (retryAfterHeader) {
+    const seconds = Number(retryAfterHeader);
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.max(1000, Math.ceil(seconds * 1000));
+    const dateMs = Date.parse(retryAfterHeader);
+    if (Number.isFinite(dateMs)) {
+      const delta = dateMs - Date.now();
+      return delta > 0 ? delta : fallbackMs;
+    }
+  }
+  if (bodyText) {
+    try {
+      const parsed = JSON.parse(bodyText);
+      const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+      const details = Array.isArray(errObj?.details) ? errObj.details : [];
+      for (const d of details) {
+        if (typeof d?.retryDelay === 'string') {
+          const m = d.retryDelay.match(/^(\d+(?:\.\d+)?)s$/);
+          if (m) return Math.max(1000, Math.ceil(Number(m[1]) * 1000));
+        }
+      }
+    } catch {}
+  }
+  return fallbackMs;
+}
+
+/** Return true when an upstream HTTP status/body indicates rate limiting or quota exhaustion. */
+export function isRateLimitResponse(status, bodyText = '') {
+  if (status === 429) return true;
+  if (status === 403 || status === 503) {
+    const lower = bodyText.toLowerCase();
+    return (
+      lower.includes('resource_exhausted') ||
+      lower.includes('rate_limit') ||
+      lower.includes('rate limit') ||
+      lower.includes('quota') ||
+      lower.includes('too many requests')
+    );
+  }
+  return false;
+}
+
+function safeEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/** Create the OpenAI-compatible failover proxy HTTP server and embedded dashboard. */
+export function createSwitchProxy({
+  initialConfig,
+  initialSecrets = {},
+  initialEvents = [],
+  initialCooldowns = {},
+  proxyApiKey = '',
+  adminPassword = '',
+  port = 8787,
+  updateChecker = null,
+  onSaveConfig = null,
+  onSaveSecrets = null,
+  onEventsChange = null,
+  onCooldownsChange = null,
+  fetchImpl = fetch,
+  now = () => Date.now(),
+  logger = console,
+}) {
+  let config = normalizeConfig(initialConfig);
+  const secrets = { ...initialSecrets };
+  let activeProxyKey = String(proxyApiKey || secrets.PROXY_API_KEY || '').trim();
+  let activeAdminPass = String(adminPassword || secrets.ADMIN_PASSWORD || '').trim();
+
+  const startedAt = now();
+  const cooldownUntil = new Map();
+  const bypassedModels = new Set();
+  const toolCallExtraContentCache = new Map();
+  const toolCallModelCache = new Map();
+  const judgePenalties = new Map();
+  const cooldownHistory = new Map();
+  const stressRoundRobinLanes = new Set();
+  const rrCursors = new Map();
+  const laneStats = new Map();
+  const laneModelStats = new Map();
+  const recentEvents = Array.isArray(initialEvents) ? initialEvents.slice(0, config.maxEvents) : [];
+
+  const initNow = now();
+  if (initialCooldowns && typeof initialCooldowns === 'object' && !Array.isArray(initialCooldowns)) {
+    for (const [key, until] of Object.entries(initialCooldowns)) {
+      if (typeof key === 'string' && Number.isFinite(until) && until > initNow) {
+        cooldownUntil.set(key, until);
+      }
+    }
+  }
+
+  let lastJudgeAt = 0;
+  let judgeInFlight = false;
+  let lastJudgeModel = null;
+  let lastJudgeSummary = null;
+  let lastActiveModel = '';
+  let lastRequestAt = null;
+  let lastSwapAt = null;
+
+  const alertDebounce = new Map();
+  let lastAlertSentAt = null;
+  let lastAlertError = null;
+  let lastDigestDate = '';
+  let lastDigestSentAt = null;
+  let alertsSentCount = 0;
+  let digestState = {
+    requests: 0,
+    successes: 0,
+    failures: 0,
+    rateLimits: 0,
+    failovers: 0,
+    tokens: 0,
+    warnings: [],
+    modelErrors: new Map(),
+  };
+
+  function getLaneStats(laneId) {
+    let s = laneStats.get(laneId);
+    if (!s) {
+      s = { totalRequests: 0, successfulRequests: 0, failedRequests: 0, failovers: 0, rateLimitsHit: 0, totalTokens: 0, lastActiveModel: '' };
+      laneStats.set(laneId, s);
+    }
+    return s;
+  }
+
+  function getLaneModelStats(laneId) {
+    let m = laneModelStats.get(laneId);
+    if (!m) {
+      m = new Map();
+      laneModelStats.set(laneId, m);
+    }
+    return m;
+  }
+
+  function getDefaultLane() {
+    return config.lanes.find((l) => l.isDefault) || config.lanes[0];
+  }
+
+  function getProvider(providerId) {
+    return config.providers.find((p) => p.id === providerId) || null;
+  }
+
+  function getProviderBaseUrl(prov) {
+    if (!prov) return '';
+    if (prov.type === 'cloudflare') {
+      const cfId = String(secrets[prov.accountIdEnv || 'CLOUDFLARE_ACCOUNT_ID'] || '').trim();
+      return cfId ? `https://api.cloudflare.com/client/v4/accounts/${cfId}/ai/v1` : '';
+    }
+    return String(prov.baseUrl || '').replace(/\/+$/, '');
+  }
+
+  function getProviderApiKey(prov) {
+    if (!prov) return '';
+    return String(secrets[prov.apiKeyEnv] || '').trim();
+  }
+
+  function resolveModelSpec(rawModel) {
+    const spec = String(rawModel || '').trim();
+    for (const prov of config.providers) {
+      const prefix = `${prov.id}:`;
+      if (spec.toLowerCase().startsWith(prefix)) {
+        const upstreamModel = spec.slice(prefix.length).trim();
+        return {
+          provider: prov.id,
+          providerType: prov.type,
+          providerLabel: prov.label,
+          model: prov.id === 'gemini' ? upstreamModel : `${prov.id}:${upstreamModel}`,
+          upstreamModel,
+          baseUrl: getProviderBaseUrl(prov),
+          apiKey: getProviderApiKey(prov),
+          quirks: prov.quirks || {},
+          cooldownMs: config.defaultCooldownMs,
+        };
+      }
+    }
+    const defaultProv = getProvider('gemini') || config.providers[0];
+    return {
+      provider: defaultProv ? defaultProv.id : 'gemini',
+      providerType: defaultProv ? defaultProv.type : 'gemini',
+      providerLabel: defaultProv ? defaultProv.label : 'Gemini',
+      model: spec,
+      upstreamModel: spec,
+      baseUrl: getProviderBaseUrl(defaultProv),
+      apiKey: getProviderApiKey(defaultProv),
+      quirks: defaultProv?.quirks || {},
+      cooldownMs: config.defaultCooldownMs,
+    };
+  }
+
+  function resolveLaneTargets(lane) {
+    return (lane.models || []).map((m, idx) => ({
+      id: `${lane.id}:${m}#${idx}`,
+      ...resolveModelSpec(m),
+    }));
+  }
+
+  function getLocalFallbackTarget() {
+    const lf = config.localFallback;
+    if (!lf || !lf.enabled || !lf.baseUrl || !lf.model) return null;
+    return {
+      id: `ollama:${lf.model}`,
+      provider: 'ollama',
+      providerType: 'openai',
+      providerLabel: 'Ollama',
+      model: lf.model,
+      upstreamModel: lf.model,
+      baseUrl: normalizeOllamaBaseUrl(lf.baseUrl),
+      apiKey: 'ollama',
+      quirks: {},
+      cooldownMs: config.defaultCooldownMs,
+      isLocalFallback: true,
+    };
+  }
+
+  function cooldownKey(target) {
+    return `${target.baseUrl}|${target.model}`;
+  }
+
+  function persistCooldowns() {
+    if (!onCooldownsChange) return;
+    const cur = now();
+    const active = {};
+    for (const [key, until] of cooldownUntil.entries()) {
+      if (Number.isFinite(until) && until > cur) active[key] = until;
+    }
+    try { onCooldownsChange(active); } catch {}
+  }
+
+  function recordEvent(type, message, details = {}) {
+    const ev = {
+      id: `${now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date(now()).toISOString(),
+      type,
+      message,
+      ...details,
+    };
+    recentEvents.unshift(ev);
+    if (recentEvents.length > config.maxEvents) recentEvents.length = config.maxEvents;
+    if (onEventsChange) {
+      try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
+    }
+    return ev;
+  }
+
+  function recordModelHit(laneId, model, ms) {
+    const map = getLaneModelStats(laneId);
+    const cur = map.get(model) || { hits: 0, errors: 0, totalMs: 0, tokens: 0 };
+    cur.hits += 1;
+    cur.totalMs += ms;
+    map.set(model, cur);
+  }
+
+  function recordModelError(laneId, model) {
+    const map = getLaneModelStats(laneId);
+    const cur = map.get(model) || { hits: 0, errors: 0, totalMs: 0, tokens: 0 };
+    cur.errors += 1;
+    map.set(model, cur);
+    digestState.modelErrors.set(model, (digestState.modelErrors.get(model) || 0) + 1);
+  }
+
+  function recordModelTokens(laneId, model, tokens) {
+    const t = Number(tokens || 0);
+    if (!Number.isFinite(t) || t <= 0) return;
+    getLaneStats(laneId).totalTokens += t;
+    digestState.tokens += t;
+    const map = getLaneModelStats(laneId);
+    const cur = map.get(model) || { hits: 0, errors: 0, totalMs: 0, tokens: 0 };
+    cur.tokens += t;
+    map.set(model, cur);
+  }
+
+  function aggregateStats() {
+    const out = { totalRequests: 0, successfulRequests: 0, failedRequests: 0, failovers: 0, rateLimitsHit: 0, totalTokens: 0 };
+    for (const s of laneStats.values()) {
+      out.totalRequests += s.totalRequests;
+      out.successfulRequests += s.successfulRequests;
+      out.failedRequests += s.failedRequests;
+      out.failovers += s.failovers;
+      out.rateLimitsHit += s.rateLimitsHit;
+      out.totalTokens += s.totalTokens;
+    }
+    out.successRate = out.totalRequests > 0
+      ? Math.round((out.successfulRequests / out.totalRequests) * 1000) / 10
+      : 100;
+    return out;
+  }
+
+  function isSmtpConfigured() {
+    return Boolean(
+      config.alerts.enabled &&
+      config.alerts.smtpHost &&
+      config.alerts.smtpUser &&
+      secrets.SMTP_PASS &&
+      config.alerts.to
+    );
+  }
+
+  function formatDigestTokens(n) {
+    const v = Number(n || 0);
+    if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+    if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
+    return String(v);
+  }
+
+  function recordDigestWarning(kind, message) {
+    digestState.warnings.unshift({
+      time: new Date(now()).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      kind,
+      message: String(message || '').slice(0, 220),
+    });
+    if (digestState.warnings.length > 50) digestState.warnings.length = 50;
+  }
+
+  function buildAlertSnapshot(currentTime = now()) {
+    const defLane = getDefaultLane();
+    const targets = resolveLaneTargets(defLane);
+    const readyDefault = targets.filter((t) => !bypassedModels.has(t.model) && (cooldownUntil.get(cooldownKey(t)) || 0) <= currentTime).length;
+    const eff = getEffectiveStrategy(defLane, currentTime);
+    const agg = aggregateStats();
+    return {
+      readyDefault,
+      isRoundRobin: eff === 'round_robin',
+      routingLabel: eff === 'round_robin'
+        ? (defLane.strategy === 'auto' ? 'Round-Robin (Auto · Stressed)' : 'Round-Robin')
+        : (defLane.strategy === 'auto' ? 'Priority (Auto)' : 'Priority'),
+      successRate: agg.successRate,
+      activeModel: lastActiveModel || targets[0]?.model || '-',
+      uptimeLabel: formatDurationSeconds((currentTime - startedAt) / 1000),
+    };
+  }
+
+  function maybeSendCriticalAlert(key, title, summary, details = []) {
+    if (!isSmtpConfigured()) return;
+    const currentTime = now();
+    const debounceMs = Math.max(1, config.alerts.criticalDebounceMin || 30) * 60_000;
+    const prev = alertDebounce.get(key) || 0;
+    if (currentTime - prev < debounceMs) return;
+    alertDebounce.set(key, currentTime);
+    const rendered = renderCriticalEmail({ title, summary, details, snapshot: buildAlertSnapshot(currentTime), version: APP_VERSION });
+    void sendSmtpEmail({
+      host: config.alerts.smtpHost,
+      port: config.alerts.smtpPort,
+      user: config.alerts.smtpUser,
+      pass: secrets.SMTP_PASS,
+      from: config.alerts.from || config.alerts.smtpUser,
+      to: config.alerts.to,
+      ...rendered,
+    }).then(() => {
+      lastAlertSentAt = new Date(now()).toISOString();
+      lastAlertError = null;
+      alertsSentCount += 1;
+      recordEvent('config', `Critical alert emailed to ${config.alerts.to}: ${title}`);
+    }).catch((err) => {
+      lastAlertError = err.message;
+      logger.warn(`[subswitch] Critical email alert failed: ${err.message}`);
+    });
+  }
+
+  function maybeSendDailyDigest() {
+    if (!isSmtpConfigured()) return;
+    const currentTime = now();
+    const d = new Date(currentTime);
+    const todayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (d.getHours() < (config.alerts.dailyHour ?? 8) || lastDigestDate === todayKey) return;
+    lastDigestDate = todayKey;
+    const topErrors = Array.from(digestState.modelErrors.entries())
+      .map(([model, count]) => ({ model, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+    const rendered = renderDailyDigestEmail({
+      dateLabel: todayKey,
+      digest: {
+        requests: digestState.requests,
+        successes: digestState.successes,
+        failures: digestState.failures,
+        rateLimits: digestState.rateLimits,
+        failovers: digestState.failovers,
+        tokensLabel: formatDigestTokens(digestState.tokens),
+        warnings: digestState.warnings.slice(),
+        topErrors,
+      },
+      snapshot: buildAlertSnapshot(currentTime),
+      version: APP_VERSION,
+    });
+    digestState = { requests: 0, successes: 0, failures: 0, rateLimits: 0, failovers: 0, tokens: 0, warnings: [], modelErrors: new Map() };
+    void sendSmtpEmail({
+      host: config.alerts.smtpHost,
+      port: config.alerts.smtpPort,
+      user: config.alerts.smtpUser,
+      pass: secrets.SMTP_PASS,
+      from: config.alerts.from || config.alerts.smtpUser,
+      to: config.alerts.to,
+      ...rendered,
+    }).then(() => {
+      lastDigestSentAt = new Date(now()).toISOString();
+      lastAlertSentAt = lastDigestSentAt;
+      lastAlertError = null;
+      alertsSentCount += 1;
+      recordEvent('config', `Daily summary email sent to ${config.alerts.to}`);
+    }).catch((err) => {
+      lastAlertError = err.message;
+      logger.warn(`[subswitch] Daily digest email failed: ${err.message}`);
+    });
+  }
+
+  const digestTimer = setInterval(maybeSendDailyDigest, 60_000);
+  if (typeof digestTimer.unref === 'function') digestTimer.unref();
+
+  function rememberToolCallMetadata(obj, modelName) {
+    if (!obj || !Array.isArray(obj.choices)) return;
+    for (const choice of obj.choices) {
+      const calls = choice?.message?.tool_calls || choice?.delta?.tool_calls;
+      if (!Array.isArray(calls)) continue;
+      for (const tc of calls) {
+        if (!tc || !tc.id) continue;
+        if (modelName) {
+          toolCallModelCache.set(tc.id, modelName);
+          if (toolCallModelCache.size > 500) toolCallModelCache.delete(toolCallModelCache.keys().next().value);
+        }
+        if (tc.extra_content) {
+          toolCallExtraContentCache.set(tc.id, tc.extra_content);
+          if (toolCallExtraContentCache.size > 500) toolCallExtraContentCache.delete(toolCallExtraContentCache.keys().next().value);
+        }
+      }
+    }
+  }
+
+  function findPinnedModel(payload) {
+    const messages = Array.isArray(payload?.messages) ? payload.messages : [];
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (!m || typeof m !== 'object') continue;
+      if (m.tool_call_id && toolCallModelCache.has(m.tool_call_id)) return toolCallModelCache.get(m.tool_call_id);
+      if (Array.isArray(m.tool_calls)) {
+        for (const tc of m.tool_calls) {
+          if (tc?.id && toolCallModelCache.has(tc.id)) return toolCallModelCache.get(tc.id);
+        }
+      }
+    }
+    return null;
+  }
+
+  function sanitizePayloadForTarget(payload, target, lane) {
+    const copy = { ...payload, model: target.upstreamModel || target.model };
+    const isGemini = target.providerType === 'gemini' || (target.baseUrl || '').includes('generativelanguage.googleapis.com');
+    const cleaned = {};
+    for (const [k, v] of Object.entries(copy)) {
+      if (ALLOWED_OPENAI_CHAT_FIELDS.has(k)) cleaned[k] = v;
+    }
+    if (Array.isArray(cleaned.messages)) {
+      cleaned.messages = cleaned.messages.map((m) => {
+        if (!m || typeof m !== 'object') return m;
+        let updated = m.role === 'developer' ? { ...m, role: 'system' } : m;
+        if (isGemini && Array.isArray(updated.tool_calls)) {
+          let changed = false;
+          const patchedCalls = updated.tool_calls.map((tc) => {
+            if (tc && tc.id && !tc.extra_content && toolCallExtraContentCache.has(tc.id)) {
+              changed = true;
+              return { ...tc, extra_content: toolCallExtraContentCache.get(tc.id) };
+            }
+            return tc;
+          });
+          if (changed) updated = { ...updated, tool_calls: patchedCalls };
+        }
+        return updated;
+      });
+    }
+    if (target.quirks?.dropResponseFormatWithTools && Array.isArray(cleaned.tools) && cleaned.tools.length > 0 && cleaned.response_format) {
+      delete cleaned.response_format;
+    }
+    if (lane?.features?.stripCloudflareResponseFormat && target.providerType === 'cloudflare' && cleaned.response_format) {
+      delete cleaned.response_format;
+    }
+    return cleaned;
+  }
+
+  function checkAndClearJudgePenalties(lane, currentTime) {
+    let changed = false;
+    for (const [m, info] of judgePenalties.entries()) {
+      if (info && Number.isFinite(info.assessedAtMs) && currentTime - info.assessedAtMs >= 900_000) {
+        judgePenalties.delete(m);
+        changed = true;
+      }
+    }
+    const targets = resolveLaneTargets(lane).filter((t) => !bypassedModels.has(t.model));
+    const anyCooling = targets.some((t) => (cooldownUntil.get(cooldownKey(t)) || 0) > currentTime);
+    if (targets.length > 0 && !anyCooling && (stressRoundRobinLanes.has(lane.id) || judgePenalties.size > 0)) {
+      stressRoundRobinLanes.delete(lane.id);
+      rrCursors.delete(lane.id);
+      judgePenalties.clear();
+      recordEvent('recovery', `[${lane.label}] All models Ready; restored Priority routing`, { lane: lane.id });
+      recordDigestWarning('RECOVERY', `[${lane.label}] All models Ready; restored Priority routing`);
+      changed = true;
+    }
+    return changed;
+  }
+
+  function getEffectiveStrategy(lane, currentTime) {
+    if (lane.strategy === 'priority') return 'priority';
+    if (lane.strategy === 'round_robin') return 'round_robin';
+    checkAndClearJudgePenalties(lane, currentTime);
+    if (stressRoundRobinLanes.has(lane.id)) return 'round_robin';
+    const active = resolveLaneTargets(lane).filter((t) => !bypassedModels.has(t.model));
+    let coolingCount = 0;
+    let hasLong = false;
+    for (const t of active) {
+      const until = cooldownUntil.get(cooldownKey(t)) || 0;
+      if (until > currentTime) {
+        coolingCount += 1;
+        if (until - currentTime >= 300_000) hasLong = true;
+      }
+    }
+    if (coolingCount >= 2 || hasLong) {
+      stressRoundRobinLanes.add(lane.id);
+      return 'round_robin';
+    }
+    return 'priority';
+  }
+
+  function selectLaneAndTask(req, pathLaneId, bodyModel = '') {
+    const rawHeader = String(req?.headers?.['x-switch-lane'] || '').trim();
+    const rawModel = String(bodyModel || '').trim();
+    const candidates = [pathLaneId, rawHeader, rawModel].map((s) => String(s || '').trim()).filter(Boolean);
+    for (const candidate of candidates) {
+      const lower = candidate.toLowerCase();
+      const byId = config.lanes.find((l) => l.id.toLowerCase() === lower);
+      if (byId) return { lane: byId, taskHint: candidate };
+      const byAlias = config.lanes.find((l) => (l.aliases || []).some((a) => a.toLowerCase() === lower));
+      if (byAlias) return { lane: byAlias, taskHint: candidate };
+    }
+    return { lane: getDefaultLane(), taskHint: rawHeader || '' };
+  }
+
+  function orderCandidates(lane, taskHint, pinnedModel, currentTime) {
+    let chain = resolveLaneTargets(lane);
+    const localFallback = lane.onExhausted === 'fallback_local' ? getLocalFallbackTarget() : null;
+
+    const eff = getEffectiveStrategy(lane, currentTime);
+    const preferred = eff === 'priority'
+      ? (pinnedModel || (taskHint && lane.taskOverrides?.[taskHint]) || '')
+      : '';
+    if (preferred) {
+      const existing = chain.find((t) => t.model === preferred);
+      const first = existing || { id: `override:${preferred}`, ...resolveModelSpec(preferred) };
+      chain = [first, ...chain.filter((t) => t.model !== preferred)];
+    }
+
+    const available = [];
+    const cooling = [];
+    let expiredAny = false;
+    for (const t of chain) {
+      if (bypassedModels.has(t.model)) continue;
+      const key = cooldownKey(t);
+      const until = cooldownUntil.get(key) || 0;
+      if (until <= currentTime) {
+        if (until > 0) {
+          cooldownUntil.delete(key);
+          expiredAny = true;
+          recordEvent('recovery', `[${lane.label}] Cooldown expired for ${t.model}; restored to queue`, { model: t.model, lane: lane.id });
+        }
+        available.push(t);
+      } else {
+        cooling.push({ target: t, until });
+      }
+    }
+    cooling.sort((a, b) => a.until - b.until);
+    if (expiredAny) persistCooldowns();
+
+    let ordered = available;
+    if (eff === 'round_robin' && available.length > 0) {
+      let pinned = null;
+      const pool = [];
+      for (const t of available) {
+        if (pinnedModel && !pinned && t.model === pinnedModel) pinned = t;
+        else pool.push(t);
+      }
+      const healthy = pool.filter((t) => !judgePenalties.has(t.model));
+      const demoted = pool.filter((t) => judgePenalties.has(t.model));
+      const rotatePool = healthy.length >= 2 ? healthy : pool;
+      const tailPool = healthy.length >= 2 ? demoted : [];
+      let rotated = rotatePool;
+      if (!pinned && rotatePool.length > 1) {
+        const cursor = rrCursors.get(lane.id) || 0;
+        const start = cursor % rotatePool.length;
+        rotated = [...rotatePool.slice(start), ...rotatePool.slice(0, start)];
+        rrCursors.set(lane.id, (start + 1) % rotatePool.length);
+      }
+      ordered = pinned ? [pinned, ...rotated, ...tailPool] : [...rotated, ...tailPool];
+    }
+
+    if (lane.onExhausted === 'return_503') {
+      return {
+        candidates: ordered,
+        earliestUntil: cooling.length > 0 ? cooling[0].until : Infinity,
+      };
+    }
+
+    const localReady = [];
+    const localCooling = [];
+    if (localFallback && !bypassedModels.has(localFallback.model)) {
+      const lUntil = cooldownUntil.get(cooldownKey(localFallback)) || 0;
+      if (lUntil <= currentTime) localReady.push(localFallback);
+      else localCooling.push(localFallback);
+    }
+
+    const finalList = [...ordered, ...localReady, ...cooling.map((c) => c.target), ...localCooling];
+    return {
+      candidates: finalList.length > 0 ? finalList : resolveLaneTargets(lane),
+      earliestUntil: cooling.length > 0 ? cooling[0].until : Infinity,
+    };
+  }
+
+  async function maybeTriggerAsyncJudge(lane, cooledTarget, retryMs, currentTime) {
+    if (!lane.features?.enableAsyncJudge) return;
+    try {
+      const windowStart = currentTime - 900_000;
+      const hits = (cooldownHistory.get(cooledTarget.model) || []).filter((ts) => ts >= windowStart);
+      hits.push(currentTime);
+      cooldownHistory.set(cooledTarget.model, hits);
+
+      const laneTargets = resolveLaneTargets(lane);
+      const coolingCount = laneTargets.filter((t) => !bypassedModels.has(t.model) && (cooldownUntil.get(cooldownKey(t)) || 0) > currentTime).length;
+      if (retryMs < 300_000 && coolingCount < 2 && hits.length < 2) return;
+
+      if (lane.strategy === 'auto' && !stressRoundRobinLanes.has(lane.id)) {
+        stressRoundRobinLanes.add(lane.id);
+        recordEvent('config', `[${lane.label}] Sustained cooldown detected; switching Auto routing to Round-Robin`, { model: cooledTarget.model, lane: lane.id });
+        recordDigestWarning('ROUTING', `[${lane.label}] Auto routing switched to Round-Robin`);
+      }
+
+      if (judgeInFlight || (lastJudgeAt > 0 && currentTime - lastJudgeAt < 300_000)) return;
+
+      let judgeTarget = null;
+      if (lane.judgeModel) {
+        const candidate = { id: `judge:${lane.judgeModel}`, ...resolveModelSpec(lane.judgeModel) };
+        if (!bypassedModels.has(candidate.model) && (cooldownUntil.get(cooldownKey(candidate)) || 0) <= currentTime) {
+          judgeTarget = candidate;
+        }
+      }
+      if (!judgeTarget) {
+        const ready = laneTargets.filter((t) => !bypassedModels.has(t.model) && t.model !== cooledTarget.model && (cooldownUntil.get(cooldownKey(t)) || 0) <= currentTime);
+        judgeTarget = ready.find((t) => t.provider !== cooledTarget.provider) || ready[0] || null;
+      }
+      if (!judgeTarget) return;
+
+      const laneSet = new Set(laneTargets.map((t) => t.model));
+      const samples = [];
+      for (const ev of recentEvents) {
+        const ins = ev?.inspect;
+        if (!ins || !ins.response || !laneSet.has(ins.model) || ins.model === judgeTarget.model) continue;
+        if (ins.response === '[streamed response]' || ins.response.includes('[tool_calls]')) continue;
+        samples.push({
+          model: ins.model,
+          request: truncateText(ins.request || '', 400),
+          response: truncateText(ins.response || '', 500),
+        });
+        if (samples.length >= 6) break;
+      }
+      if (samples.length === 0) return;
+
+      judgeInFlight = true;
+      lastJudgeAt = currentTime;
+      lastJudgeModel = judgeTarget.model;
+
+      const prompt = [
+        'You are an automated LLM output quality judge.',
+        'Score each model sample from 0 to 100 based on instruction following, coherence, and clean formatting.',
+        'Only score below 50 for clearly broken output (empty/refusal, <thought> leaks, gibberish, or invalid JSON when JSON was requested).',
+        'Return ONLY valid JSON: {"scores":[{"model":"...","score":85,"reason":"..."}]}',
+        '',
+        'Samples:',
+        JSON.stringify(samples),
+      ].join('\n');
+
+      const judgePayload = sanitizePayloadForTarget({ messages: [{ role: 'user', content: prompt }], temperature: 0.1, response_format: { type: 'json_object' } }, judgeTarget, lane);
+      const headers = { 'Content-Type': 'application/json' };
+      if (judgeTarget.apiKey) headers.Authorization = `Bearer ${judgeTarget.apiKey}`;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 30_000);
+      let res;
+      try {
+        res = await fetchImpl(`${judgeTarget.baseUrl}/chat/completions`, { method: 'POST', headers, body: JSON.stringify(judgePayload), signal: ctrl.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res || !res.ok) {
+        lastJudgeSummary = `Judge (${judgeTarget.model}) HTTP ${res ? res.status : 'error'}`;
+        return;
+      }
+      const raw = await res.text();
+      let content = raw;
+      try { content = JSON.parse(raw)?.choices?.[0]?.message?.content || raw; } catch {}
+      content = stripThoughtTags(content).trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const scores = Array.isArray(JSON.parse(content)?.scores) ? JSON.parse(content).scores : [];
+      const demoted = [];
+      for (const entry of scores) {
+        const m = String(entry?.model || '').trim();
+        const score = Number(entry?.score);
+        if (!m || !laneSet.has(m) || !Number.isFinite(score)) continue;
+        if (score < 50) {
+          judgePenalties.set(m, { score, reason: String(entry?.reason || 'Quality below threshold').slice(0, 140), judgeModel: judgeTarget.model, assessedAt: new Date(now()).toISOString(), assessedAtMs: now() });
+          demoted.push(`${m} (${score})`);
+        } else {
+          judgePenalties.delete(m);
+        }
+      }
+      lastJudgeSummary = demoted.length ? `Demoted: ${demoted.join(', ')}` : `All ${scores.length} sample(s) healthy`;
+      recordEvent('config', `[${lane.label}] Async Judge (${judgeTarget.model}): ${lastJudgeSummary}`, { model: judgeTarget.model, lane: lane.id });
+    } catch (err) {
+      lastJudgeSummary = `Judge error: ${err.message}`;
+    } finally {
+      judgeInFlight = false;
+    }
+  }
+
+  function buildTargetStates(lane, currentTime) {
+    const map = getLaneModelStats(lane.id);
+    return resolveLaneTargets(lane).map((t, idx) => {
+      const until = cooldownUntil.get(cooldownKey(t)) || 0;
+      const remainingMs = Math.max(0, until - currentTime);
+      const bypassed = bypassedModels.has(t.model);
+      const s = map.get(t.model) || { hits: 0, errors: 0, totalMs: 0, tokens: 0 };
+      return {
+        priority: idx + 1,
+        provider: t.provider,
+        model: t.model,
+        baseUrl: t.baseUrl,
+        status: bypassed ? 'bypassed' : remainingMs > 0 ? 'cooldown' : 'ready',
+        bypassed,
+        judgePenalty: judgePenalties.get(t.model) || null,
+        cooldownRemainingSeconds: Math.ceil(remainingMs / 1000),
+        hits: s.hits,
+        errors: s.errors,
+        avgMs: s.hits > 0 ? Math.round(s.totalMs / s.hits) : null,
+        tokens: s.tokens || 0,
+      };
+    });
+  }
+
+  function buildHealthPayload() {
+    const currentTime = now();
+    const mem = process.memoryUsage();
+    const defLane = getDefaultLane();
+    const agg = aggregateStats();
+    const lanesOut = config.lanes.map((lane) => ({
+      ...lane,
+      effectiveStrategy: getEffectiveStrategy(lane, currentTime),
+      targets: buildTargetStates(lane, currentTime),
+      stats: { ...getLaneStats(lane.id) },
+    }));
+    const defState = lanesOut.find((l) => l.id === defLane.id) || lanesOut[0];
+    const lfTarget = getLocalFallbackTarget();
+    const localFallbackState = lfTarget ? {
+      model: lfTarget.model,
+      provider: 'ollama',
+      baseUrl: lfTarget.baseUrl,
+      status: bypassedModels.has(lfTarget.model) ? 'bypassed' : (cooldownUntil.get(cooldownKey(lfTarget)) || 0) > currentTime ? 'cooldown' : 'ready',
+      cooldownRemainingSeconds: Math.ceil(Math.max(0, (cooldownUntil.get(cooldownKey(lfTarget)) || 0) - currentTime) / 1000),
+    } : null;
+
+    const nextReady = defState?.targets?.find((t) => t.status === 'ready' && !t.judgePenalty)
+      || defState?.targets?.find((t) => t.status === 'ready')
+      || (localFallbackState?.status === 'ready' ? localFallbackState : null)
+      || defState?.targets?.[0];
+
+    const providersOut = config.providers.map((p) => ({
+      ...p,
+      hasApiKey: Boolean(getProviderApiKey(p)),
+      maskedApiKey: maskSecret(getProviderApiKey(p)),
+      accountId: p.accountIdEnv ? String(secrets[p.accountIdEnv] || '') : '',
+    }));
+
+    return {
+      ok: true,
+      system: {
+        name: 'SUB/SWITCH',
+        version: APP_VERSION,
+        uptimeSeconds: Math.floor((currentTime - startedAt) / 1000),
+        nodeVersion: process.version,
+        memoryRssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
+        loadAvg1m: Math.round(os.loadavg()[0] * 100) / 100,
+        configWritable: Boolean(onSaveConfig),
+        auth: {
+          proxyApiKeySet: Boolean(activeProxyKey),
+          adminPasswordSet: Boolean(activeAdminPass),
+        },
+      },
+      activeModel: nextReady ? nextReady.model : (lastActiveModel || '-'),
+      lastActiveModel: lastActiveModel || (nextReady ? nextReady.model : '-'),
+      stats: agg,
+      lanes: lanesOut,
+      localFallbackState,
+      providers: providersOut,
+      config: {
+        ...config,
+        alerts: {
+          ...config.alerts,
+          hasSmtpPass: Boolean(secrets.SMTP_PASS),
+          maskedSmtpPass: maskSecret(secrets.SMTP_PASS),
+        },
+      },
+      judgeStatus: {
+        inFlight: judgeInFlight,
+        lastJudgeAt: lastJudgeAt ? new Date(lastJudgeAt).toISOString() : null,
+        lastJudgeModel,
+        lastSummary: lastJudgeSummary,
+      },
+      alertStatus: {
+        enabled: config.alerts.enabled,
+        configured: isSmtpConfigured(),
+        sentCount: alertsSentCount,
+        lastAlertSentAt,
+        lastDigestSentAt,
+        lastError: lastAlertError,
+      },
+      update: updateChecker ? updateChecker.getStatus() : { enabled: false, currentVersion: APP_VERSION, latestVersion: null, updateAvailable: false, releaseUrl: null, checkedAt: null },
+      templates: LANE_TEMPLATES,
+      builtinTestPresets: Object.values(BUILTIN_TEST_PRESETS).map((p) => ({ id: p.id, label: p.label })),
+      recentEvents,
+    };
+  }
+
+  function checkProxyAuth(req, res) {
+    if (!activeProxyKey) return true;
+    const auth = String(req.headers.authorization || '');
+    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    if (token && safeEqual(token, activeProxyKey)) return true;
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Invalid or missing PROXY_API_KEY', type: 'authentication_error' } }));
+    return false;
+  }
+
+  function checkAdminAuth(req, res) {
+    if (!activeAdminPass) return true;
+    const auth = String(req.headers.authorization || '');
+    if (auth.startsWith('Bearer ') && safeEqual(auth.slice(7).trim(), activeAdminPass)) return true;
+    if (auth.startsWith('Basic ')) {
+      try {
+        const decoded = Buffer.from(auth.slice(6).trim(), 'base64').toString('utf8');
+        const idx = decoded.indexOf(':');
+        if (idx !== -1 && safeEqual(decoded.slice(idx + 1), activeAdminPass)) return true;
+      } catch {}
+    }
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="SUB/SWITCH"', 'Content-Type': 'text/plain' });
+    res.end('Authentication required');
+    return false;
+  }
+
+  async function executeLaneRequest(lane, taskHint, payload, authHeaderFallback = '') {
+    const ls = getLaneStats(lane.id);
+    ls.totalRequests += 1;
+    digestState.requests += 1;
+    lastRequestAt = new Date(now()).toISOString();
+
+    const pinnedModel = lane.features?.pinToolCallModel ? findPinnedModel(payload) : null;
+    const reqTime = now();
+    const { candidates, earliestUntil } = orderCandidates(lane, taskHint, pinnedModel, reqTime);
+
+    if (candidates.length === 0) {
+      ls.failedRequests += 1;
+      digestState.failures += 1;
+      const retryAfterSec = Number.isFinite(earliestUntil) ? Math.max(1, Math.ceil((earliestUntil - reqTime) / 1000)) : 60;
+      recordEvent('error', `[${lane.label}] All models in cooldown or bypassed; returning 503 (Retry-After: ${retryAfterSec}s)`, { status: 503, lane: lane.id });
+      maybeSendCriticalAlert(`lane_503:${lane.id}`, `Lane unavailable: ${lane.label}`, `All models in "${lane.label}" are cooling down or bypassed.`, [`Retry-After: ${retryAfterSec}s`]);
+      return {
+        status: 503,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': String(retryAfterSec), 'X-Proxy-Lane': lane.id },
+        body: JSON.stringify({ error: { message: `All models in lane "${lane.id}" are currently in cooldown or bypassed`, type: 'service_unavailable', retry_after_seconds: retryAfterSec } }),
+        sse: false,
+      };
+    }
+
+    const skippedReasons = [];
+    let skipGeminiForThoughtSig = false;
+    let lastErrorStatus = 502;
+    let lastErrorBody = JSON.stringify({ error: { message: `All upstream targets failed for lane "${lane.id}"` } });
+    let lastContentType = 'application/json';
+    const requestPreview = buildRequestPreview(payload);
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const target = candidates[i];
+      if (skipGeminiForThoughtSig && target.providerType === 'gemini') {
+        skippedReasons.push(`${target.model}: skipped (non-Gemini tool history)`);
+        continue;
+      }
+      if (!target.baseUrl) {
+        skippedReasons.push(`${target.model}: missing base URL / account ID`);
+        continue;
+      }
+
+      const outgoingBody = JSON.stringify(sanitizePayloadForTarget(payload, target, lane));
+      const headers = { 'Content-Type': 'application/json' };
+      if (target.apiKey) headers.Authorization = `Bearer ${target.apiKey}`;
+      else if (authHeaderFallback) headers.Authorization = authHeaderFallback;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), lane.timeoutMs || 120_000);
+      const attemptStarted = now();
+
+      let upstreamRes;
+      try {
+        upstreamRes = await fetchImpl(`${target.baseUrl}/chat/completions`, { method: 'POST', headers, body: outgoingBody, signal: controller.signal });
+      } catch (err) {
+        clearTimeout(timer);
+        const ms = now() - attemptStarted;
+        recordModelError(lane.id, target.model);
+        skippedReasons.push(`${target.model}: network error`);
+        recordEvent('error', `[${lane.label}] Network error on ${target.model} (${ms}ms): ${err.message}`, { model: target.model, ms, lane: lane.id });
+        lastErrorStatus = 502;
+        lastErrorBody = JSON.stringify({ error: { message: `Upstream error (${target.model}): ${err.message}` } });
+        continue;
+      }
+      clearTimeout(timer);
+
+      if (upstreamRes.ok) {
+        const ms = now() - attemptStarted;
+        recordModelHit(lane.id, target.model, ms);
+        ls.successfulRequests += 1;
+        digestState.successes += 1;
+        ls.lastActiveModel = target.model;
+        lastActiveModel = target.model;
+
+        const transport = [
+          payload.stream ? 'stream' : payload.response_format ? 'json' : 'chat',
+          Array.isArray(payload.tools) && payload.tools.length ? 'tools' : '',
+        ].filter(Boolean).join('+');
+
+        if (target.isLocalFallback) {
+          maybeSendCriticalAlert(`ollama_fallback:${lane.id}`, `Local fallback used (${lane.label})`, `Cloud targets were unavailable for "${lane.label}"; served by local Ollama (${target.model}).`, skippedReasons);
+        }
+
+        let ev;
+        if (i > 0) {
+          ls.failovers += 1;
+          digestState.failovers += 1;
+          lastSwapAt = new Date(now()).toISOString();
+          ev = recordEvent('failover', `[${lane.label}] failover to ${target.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: target.model, ms, lane: lane.id, taskHint });
+        } else {
+          ev = recordEvent('success', `[${lane.label}] → ${target.model} (${ms}ms, ${transport})`, { model: target.model, ms, lane: lane.id, taskHint });
+        }
+
+        const resHeaders = {
+          'Content-Type': upstreamRes.headers.get('content-type') || 'application/json',
+          'X-Proxy-Model': target.model,
+          'X-Proxy-Lane': lane.id,
+        };
+        if (upstreamRes.headers.get('cache-control')) resHeaders['Cache-Control'] = upstreamRes.headers.get('cache-control');
+
+        const isSse = resHeaders['Content-Type'].includes('text/event-stream');
+        return {
+          status: upstreamRes.status,
+          headers: resHeaders,
+          sse: isSse,
+          upstreamRes,
+          target,
+          ev,
+          ms,
+          requestPreview,
+          rawPayload: payload,
+        };
+      }
+
+      const errorText = await upstreamRes.text();
+      lastErrorStatus = upstreamRes.status;
+      lastErrorBody = errorText;
+      lastContentType = upstreamRes.headers.get('content-type') || 'application/json';
+
+      if (isRateLimitResponse(upstreamRes.status, errorText)) {
+        ls.rateLimitsHit += 1;
+        digestState.rateLimits += 1;
+        recordModelError(lane.id, target.model);
+        const retryMs = parseRetryAfterMs(upstreamRes.headers.get('retry-after'), target.cooldownMs, errorText);
+        const hitAt = now();
+        cooldownUntil.set(cooldownKey(target), hitAt + retryMs);
+        persistCooldowns();
+        const durLabel = formatDurationSeconds(retryMs / 1000);
+        skippedReasons.push(`${target.model}: ${upstreamRes.status} (${durLabel})`);
+        recordEvent('rate_limit', `[${lane.label}] Rate limit (${upstreamRes.status}) on ${target.model} → cooldown ${durLabel}`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+        void maybeTriggerAsyncJudge(lane, target, retryMs, hitAt);
+        continue;
+      }
+
+      if ((upstreamRes.status === 404 || upstreamRes.status === 401 || upstreamRes.status === 403) && i < candidates.length - 1) {
+        recordModelError(lane.id, target.model);
+        cooldownUntil.set(cooldownKey(target), now() + 3_600_000);
+        persistCooldowns();
+        skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status} (1h cooldown)`);
+        recordEvent('error', `[${lane.label}] HTTP ${upstreamRes.status} on ${target.model} → cooldown 1h, failing over`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+        maybeSendCriticalAlert(`err_${upstreamRes.status}:${target.model}`, `HTTP ${upstreamRes.status} on ${target.model}`, `Placed ${target.model} in 1h cooldown.`, [`Lane: ${lane.label}`, errorText.replace(/\s+/g, ' ').slice(0, 220)]);
+        continue;
+      }
+
+      if (upstreamRes.status === 400 && errorText.includes('thought_signature') && i < candidates.length - 1) {
+        skipGeminiForThoughtSig = true;
+        skippedReasons.push(`${target.model}: missing thought_signature`);
+        recordEvent('error', `[${lane.label}] ${target.model} missing thought_signature → skipping Gemini targets`, { model: target.model, status: 400, lane: lane.id });
+        continue;
+      }
+
+      if (upstreamRes.status >= 400 && upstreamRes.status < 500) {
+        ls.failedRequests += 1;
+        digestState.failures += 1;
+        recordModelError(lane.id, target.model);
+        recordEvent('error', `[${lane.label}] Client error (${upstreamRes.status}) from ${target.model}: ${errorText.replace(/\s+/g, ' ').slice(0, 240)}`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+        return {
+          status: upstreamRes.status,
+          headers: { 'Content-Type': lastContentType, 'X-Proxy-Model': target.model, 'X-Proxy-Lane': lane.id },
+          body: errorText,
+          sse: false,
+        };
+      }
+
+      recordModelError(lane.id, target.model);
+      skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status}`);
+      recordEvent('error', `[${lane.label}] Upstream ${upstreamRes.status} on ${target.model}, trying next`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+    }
+
+    ls.failedRequests += 1;
+    digestState.failures += 1;
+    if (lane.onExhausted === 'return_503') {
+      const retryAfterSec = 60;
+      return {
+        status: 503,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': String(retryAfterSec), 'X-Proxy-Lane': lane.id },
+        body: JSON.stringify({ error: { message: `All models in lane "${lane.id}" failed or are in cooldown`, type: 'service_unavailable', retry_after_seconds: retryAfterSec } }),
+        sse: false,
+      };
+    }
+    maybeSendCriticalAlert(`all_down:${lane.id}`, `All targets failed (${lane.label})`, `SUB/SWITCH exhausted all candidates for "${lane.label}" (HTTP ${lastErrorStatus}).`, skippedReasons);
+    return { status: lastErrorStatus, headers: { 'Content-Type': lastContentType, 'X-Proxy-Lane': lane.id }, body: lastErrorBody, sse: false };
+  }
+
+  async function handleChatCompletions(req, res, pathLaneId = '') {
+    const rawBody = await readRequestBody(req);
+    let payload;
+    try {
+      payload = JSON.parse(rawBody || '{}');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Invalid JSON request body' } }));
+      return;
+    }
+
+    const { lane, taskHint } = selectLaneAndTask(req, pathLaneId, payload?.model || '');
+    const result = await executeLaneRequest(lane, taskHint, payload, req.headers.authorization || '');
+
+    if (!result.upstreamRes) {
+      res.writeHead(result.status, result.headers);
+      res.end(result.body);
+      return;
+    }
+
+    res.writeHead(result.status, result.headers);
+    const { upstreamRes, target, ev, ms, requestPreview, rawPayload } = result;
+    const doStripThought = lane.features?.stripThoughtTags !== false;
+    const doSpokenCleanup = Boolean(lane.features?.spokenCleanup);
+
+    if (result.sse && upstreamRes.body && typeof upstreamRes.body.getReader === 'function') {
+      const reader = upstreamRes.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = '';
+      let inThought = false;
+      let sseAcc = '';
+      let sseTokens = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split(/\r?\n/);
+          sseBuffer = lines.pop() || '';
+          for (const line of lines) {
+            if (line.startsWith('data: ') && line !== 'data: [DONE]') {
+              try {
+                const chunkObj = JSON.parse(line.slice(6));
+                rememberToolCallMetadata(chunkObj, target.model);
+                if (chunkObj?.usage) {
+                  const tok = extractTokens(chunkObj);
+                  sseTokens += tok;
+                  recordModelTokens(lane.id, target.model, tok);
+                }
+                const delta = chunkObj?.choices?.[0]?.delta;
+                if (delta && typeof delta.content === 'string') {
+                  let c = delta.content;
+                  if (doStripThought && c.includes('<thought>')) {
+                    inThought = true;
+                    c = c.split('<thought>')[0];
+                  }
+                  if (inThought) {
+                    if (c.includes('</thought>')) {
+                      inThought = false;
+                      c = c.split('</thought>').slice(1).join('</thought>').replace(/^\s+/, '');
+                    } else c = '';
+                  }
+                  if (sseAcc.length < 1800) sseAcc += c;
+                  delta.content = c;
+                  res.write(`data: ${JSON.stringify(chunkObj)}\n`);
+                  continue;
+                }
+              } catch {}
+            }
+            res.write(`${line}\n`);
+          }
+        }
+        if (sseBuffer) res.write(sseBuffer);
+      } finally {
+        if (ev) {
+          ev.inspect = { laneId: lane.id, laneLabel: lane.label, model: target.model, status: upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload };
+          if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
+        }
+        res.end();
+      }
+      return;
+    }
+
+    const rawText = await upstreamRes.text();
+    let msgTokens = 0;
+    let normalizedText = rawText;
+    try {
+      const parsedObj = JSON.parse(rawText);
+      rememberToolCallMetadata(parsedObj, target.model);
+      if (parsedObj?.usage) {
+        msgTokens = extractTokens(parsedObj);
+        recordModelTokens(lane.id, target.model, msgTokens);
+      }
+      if (lane.features?.normalizeResponseModel && parsedObj && typeof parsedObj === 'object' && parsedObj.model !== target.model) {
+        parsedObj.model = target.model;
+        normalizedText = JSON.stringify(parsedObj);
+      }
+    } catch {}
+    const finalText = sanitizeJsonResponse(normalizedText, { doStripThought, doSpokenCleanup });
+    if (ev) {
+      ev.inspect = { laneId: lane.id, laneLabel: lane.label, model: target.model, status: upstreamRes.status, ms, tokens: msgTokens, request: requestPreview, response: buildResponsePreview(finalText), rawPayload };
+      if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
+    }
+    res.end(finalText);
+  }
+
+  async function handleSaveConfig(req, res) {
+    const rawBody = await readRequestBody(req);
+    let body;
+    try { body = JSON.parse(rawBody || '{}'); } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+      return;
+    }
+
+    const nextConfig = normalizeConfig({
+      schemaVersion: 2,
+      defaultCooldownMs: body.defaultCooldownMs ?? config.defaultCooldownMs,
+      maxEvents: body.maxEvents ?? config.maxEvents,
+      providers: Array.isArray(body.providers) ? body.providers : config.providers,
+      localFallback: body.localFallback ?? config.localFallback,
+      alerts: body.alerts ?? config.alerts,
+      lanes: Array.isArray(body.lanes) ? body.lanes : config.lanes,
+    });
+
+    const secretUpdates = {};
+    if (body.providerSecrets && typeof body.providerSecrets === 'object') {
+      for (const [envKey, val] of Object.entries(body.providerSecrets)) {
+        const cleanEnv = String(envKey || '').trim().toUpperCase();
+        if (!cleanEnv) continue;
+        const s = String(val ?? '').trim();
+        if (s && !s.includes('••••')) {
+          secrets[cleanEnv] = s;
+          secretUpdates[cleanEnv] = s;
+        }
+      }
+    }
+    if (body.providerAccounts && typeof body.providerAccounts === 'object') {
+      for (const [envKey, val] of Object.entries(body.providerAccounts)) {
+        const cleanEnv = String(envKey || '').trim().toUpperCase();
+        if (!cleanEnv) continue;
+        const s = String(val ?? '').trim();
+        secrets[cleanEnv] = s;
+        secretUpdates[cleanEnv] = s;
+      }
+    }
+    if (typeof body.smtpPass === 'string' && body.smtpPass.trim() && !body.smtpPass.includes('••••')) {
+      secrets.SMTP_PASS = body.smtpPass.trim();
+      secretUpdates.SMTP_PASS = secrets.SMTP_PASS;
+    }
+    if (typeof body.proxyApiKey === 'string') {
+      const s = body.proxyApiKey.trim();
+      if (!s.includes('••••')) {
+        activeProxyKey = s;
+        secrets.PROXY_API_KEY = s;
+        secretUpdates.PROXY_API_KEY = s;
+      }
+    }
+    if (typeof body.adminPassword === 'string') {
+      const s = body.adminPassword.trim();
+      if (!s.includes('••••')) {
+        activeAdminPass = s;
+        secrets.ADMIN_PASSWORD = s;
+        secretUpdates.ADMIN_PASSWORD = s;
+      }
+    }
+
+    config = nextConfig;
+    cooldownUntil.clear();
+    judgePenalties.clear();
+    cooldownHistory.clear();
+    rrCursors.clear();
+    stressRoundRobinLanes.clear();
+    persistCooldowns();
+
+    let note = 'Applied live';
+    try {
+      if (onSaveConfig) await onSaveConfig(config);
+      if (onSaveSecrets && Object.keys(secretUpdates).length > 0) await onSaveSecrets(secretUpdates);
+      note = Object.keys(secretUpdates).length > 0
+        ? 'Saved config.json and updated .env secrets'
+        : 'Saved config.json and applied live';
+    } catch (err) {
+      note = `Applied live, save warning: ${err.message}`;
+    }
+
+    recordEvent('config', `${note} (${config.lanes.length} lane(s), ${config.providers.length} provider(s))`);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, message: note, health: buildHealthPayload() }));
+  }
+
+  async function handleSavePreset(req, res) {
+    const rawBody = await readRequestBody(req);
+    let body;
+    try { body = JSON.parse(rawBody || '{}'); } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+      return;
+    }
+    const lane = config.lanes.find((l) => l.id === body.laneId);
+    if (!lane) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Lane not found' }));
+      return;
+    }
+    const preset = normalizeTestPreset({ id: body.id || body.label, label: body.label, payload: body.payload }, lane.testPresets.length);
+    if (!preset) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid preset payload' }));
+      return;
+    }
+    const existingIdx = lane.testPresets.findIndex((p) => p.id === preset.id);
+    if (existingIdx >= 0) lane.testPresets[existingIdx] = preset;
+    else lane.testPresets.push(preset);
+    if (onSaveConfig) await onSaveConfig(config);
+    recordEvent('config', `[${lane.label}] Saved test preset "${preset.label}"`, { lane: lane.id });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, preset, health: buildHealthPayload() }));
+  }
+
+  async function handleTestModel(req, res) {
+    const rawBody = await readRequestBody(req);
+    let body;
+    try { body = JSON.parse(rawBody || '{}'); } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+      return;
+    }
+
+    const lane = config.lanes.find((l) => l.id === body.laneId) || getDefaultLane();
+    const presetId = body.presetId || '__simple';
+    const preset = BUILTIN_TEST_PRESETS[presetId] || (lane.testPresets || []).find((p) => p.id === presetId) || BUILTIN_TEST_PRESETS.__simple;
+    const targetKey = body.target || 'LANE';
+
+    if (targetKey === 'LANE') {
+      const started = now();
+      const result = await executeLaneRequest(lane, '', preset.payload);
+      let bodyText = result.body || '';
+      if (result.upstreamRes) bodyText = await result.upstreamRes.text();
+      const ms = now() - started;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: true,
+        results: [{ model: `lane:${lane.id} (${result.headers['X-Proxy-Model'] || '-'})`, status: result.status, ok: result.status >= 200 && result.status < 300, ms, body: truncateText(bodyText, 4000) }],
+        health: buildHealthPayload(),
+      }));
+      return;
+    }
+
+    const targets = targetKey === 'ALL'
+      ? resolveLaneTargets(lane)
+      : [resolveModelSpec(targetKey)];
+
+    const results = [];
+    for (const target of targets) {
+      const started = now();
+      const outgoing = JSON.stringify(sanitizePayloadForTarget(preset.payload, target, lane));
+      const headers = { 'Content-Type': 'application/json' };
+      if (target.apiKey) headers.Authorization = `Bearer ${target.apiKey}`;
+      try {
+        const up = await fetchImpl(`${target.baseUrl}/chat/completions`, { method: 'POST', headers, body: outgoing });
+        const raw = await up.text();
+        const ms = now() - started;
+        results.push({ model: target.model, status: up.status, ok: up.ok, ms, body: truncateText(up.ok ? sanitizeJsonResponse(raw, { doStripThought: true }) : raw, 4000) });
+        recordEvent(up.ok ? 'request' : 'error', `[${lane.label}] Diagnostic (${preset.label}) on ${target.model}: HTTP ${up.status} in ${ms}ms`, { model: target.model, status: up.status, lane: lane.id });
+      } catch (err) {
+        results.push({ model: target.model, status: 0, ok: false, ms: now() - started, body: err.message });
+      }
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, results, health: buildHealthPayload() }));
+  }
+
+  async function handleDiscoverModels(req, res) {
+    const queryStr = (req.url || '').split('?')[1] || '';
+    const params = new URLSearchParams(queryStr);
+    const providerId = String(params.get('provider') || 'gemini').toLowerCase();
+    const prov = getProvider(providerId);
+    if (!prov) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: `Unknown provider: ${providerId}` }));
+      return;
+    }
+    const apiKey = getProviderApiKey(prov);
+    if (!apiKey) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: `No ${prov.apiKeyEnv} configured` }));
+      return;
+    }
+    const baseUrl = getProviderBaseUrl(prov);
+    if (prov.type !== 'gemini' && !baseUrl) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: `Missing base URL or account ID for ${prov.label}` }));
+      return;
+    }
+
+    if (prov.type === 'gemini') {
+      const excluded = ['-tts', '-image', 'nano-banana', 'lyria', 'transcribe', 'robotics', 'computer-use', 'antigravity', 'deep-research', 'embedding', 'aqa', 'imagen', 'veo'];
+      try {
+        const up = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`);
+        const data = await up.json();
+        if (!up.ok) {
+          res.writeHead(up.status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: data?.error?.message || `HTTP ${up.status}` }));
+          return;
+        }
+        const candidates = [];
+        for (const m of (data.models || [])) {
+          const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+          if (methods.length > 0 && !methods.includes('generateContent')) continue;
+          const id = String(m.name || '').replace(/^models\//, '');
+          if (!id || excluded.some((p) => id.includes(p))) continue;
+          const group = id.startsWith('gemini-4-') ? 'Gemini 4' : id.startsWith('gemma-') ? 'Gemma' : id.includes('flash') ? 'Fast Flash' : 'Pro & Other';
+          candidates.push({ id, displayName: m.displayName || id, group });
+        }
+        const groups = {};
+        for (const c of candidates) (groups[c.group] ||= []).push(c);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, provider: prov.id, total: candidates.length, groups, models: candidates }));
+      } catch (err) {
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
+      return;
+    }
+
+    if (prov.type === 'cloudflare') {
+      const cfId = String(secrets[prov.accountIdEnv || 'CLOUDFLARE_ACCOUNT_ID'] || '').trim();
+      try {
+        const up = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${cfId}/ai/models/search?task=Text%20Generation&per_page=100`, {
+          headers: { Authorization: `Bearer ${apiKey}` },
+        });
+        const data = await up.json();
+        if (!up.ok || data.success === false) {
+          res.writeHead(up.ok ? 502 : up.status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: data?.errors?.[0]?.message || data?.error?.message || `HTTP ${up.status}` }));
+          return;
+        }
+        const candidates = (data.result || []).map((m) => String(m.name || '').trim()).filter(Boolean).map((rawId) => ({
+          id: `${prov.id}:${rawId}`, displayName: rawId, group: 'Cloudflare Text Generation',
+        })).sort((a, b) => a.id.localeCompare(b.id));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, provider: prov.id, total: candidates.length, groups: { 'Cloudflare Text Generation': candidates }, models: candidates }));
+      } catch (err) {
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
+      return;
+    }
+
+    try {
+      const up = await fetchImpl(`${baseUrl}/models`, { headers: { Authorization: `Bearer ${apiKey}` } });
+      const data = await up.json();
+      if (!up.ok) {
+        res.writeHead(up.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: data?.error?.message || `HTTP ${up.status}` }));
+        return;
+      }
+      const nonChatRe = /(whisper|guard|tts|orpheus|embedding|dall-e|sora|moderation|audio|realtime|transcribe|image)/i;
+      const candidates = [];
+      for (const m of (data.data || [])) {
+        const rawId = String(m.id || '').trim();
+        if (!rawId || nonChatRe.test(rawId)) continue;
+        if (prov.id === 'openai' && !/^(gpt-|o[134]-|o[134]$|chatgpt-)/i.test(rawId)) continue;
+        const group = prov.id === 'openrouter' ? (rawId.endsWith(':free') ? 'OpenRouter Free' : 'OpenRouter Paid') : `${prov.label} Models`;
+        candidates.push({ id: `${prov.id}:${rawId}`, displayName: m.name || rawId, group });
+      }
+      candidates.sort((a, b) => a.id.localeCompare(b.id));
+      const groups = {};
+      for (const c of candidates) (groups[c.group] ||= []).push(c);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, provider: prov.id, total: candidates.length, groups, models: candidates }));
+    } catch (err) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+  }
+
+  function handleModels(res, laneId = '') {
+    const lane = laneId ? (config.lanes.find((l) => l.id === laneId) || getDefaultLane()) : getDefaultLane();
+    const seen = new Set();
+    const data = [];
+    for (const l of (laneId ? [lane] : config.lanes)) {
+      for (const m of l.models) {
+        if (seen.has(m)) continue;
+        seen.add(m);
+        data.push({ id: m, object: 'model', created: 0, owned_by: l.id });
+      }
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ object: 'list', data }));
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const [urlPath, queryString = ''] = (req.url || '/').split('?');
+    const wantsJson = queryString.includes('format=json');
+    const acceptsHtml = (req.headers.accept || '').includes('text/html');
+
+    if (req.method === 'GET' && (urlPath === '/favicon.ico' || urlPath === '/favicon.png')) {
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+      res.end(FAVICON_PNG);
+      return;
+    }
+
+    const laneChatMatch = urlPath.match(/^\/(?:v1\/)?lanes\/([^/]+)\/chat\/completions$/);
+    if (req.method === 'POST' && laneChatMatch) {
+      if (!checkProxyAuth(req, res)) return;
+      await handleChatCompletions(req, res, decodeURIComponent(laneChatMatch[1]));
+      return;
+    }
+    if (req.method === 'POST' && (urlPath === '/v1/chat/completions' || urlPath === '/chat/completions')) {
+      if (!checkProxyAuth(req, res)) return;
+      await handleChatCompletions(req, res, '');
+      return;
+    }
+    const laneModelsMatch = urlPath.match(/^\/(?:v1\/)?lanes\/([^/]+)\/models$/);
+    if (req.method === 'GET' && laneModelsMatch) {
+      if (!checkProxyAuth(req, res)) return;
+      handleModels(res, decodeURIComponent(laneModelsMatch[1]));
+      return;
+    }
+    if (req.method === 'GET' && (urlPath === '/v1/models' || urlPath === '/models')) {
+      if (!checkProxyAuth(req, res)) return;
+      handleModels(res);
+      return;
+    }
+
+    if (req.method === 'GET' && urlPath === '/health' && wantsJson) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(buildHealthPayload()));
+      return;
+    }
+
+    if (!checkAdminAuth(req, res)) return;
+
+    if (req.method === 'GET' && (urlPath === '/' || (urlPath === '/health' && acceptsHtml))) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(DASHBOARD_HTML);
+      return;
+    }
+    if (req.method === 'GET' && (urlPath === '/api/health' || urlPath === '/health')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(buildHealthPayload()));
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/config') {
+      await handleSaveConfig(req, res);
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/save-preset') {
+      await handleSavePreset(req, res);
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/reset-cooldowns') {
+      cooldownUntil.clear();
+      judgePenalties.clear();
+      cooldownHistory.clear();
+      rrCursors.clear();
+      stressRoundRobinLanes.clear();
+      persistCooldowns();
+      recordEvent('config', 'Manually cleared all model cooldowns and Judge penalties');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, health: buildHealthPayload() }));
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/reset-stats') {
+      laneStats.clear();
+      laneModelStats.clear();
+      recordEvent('config', 'Manually reset request and model counters');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, health: buildHealthPayload() }));
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/toggle-bypass') {
+      const raw = await readRequestBody(req);
+      let body = {};
+      try { body = JSON.parse(raw || '{}'); } catch {}
+      const model = String(body.model || '').trim();
+      if (!model) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Missing model' }));
+        return;
+      }
+      if (bypassedModels.has(model)) {
+        bypassedModels.delete(model);
+        recordEvent('config', `Re-enabled ${model}`, { model });
+      } else {
+        bypassedModels.add(model);
+        recordEvent('config', `Bypassed ${model}`, { model });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, health: buildHealthPayload() }));
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/test-model') {
+      await handleTestModel(req, res);
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/test-email') {
+      const raw = await readRequestBody(req);
+      let body = {};
+      try { body = JSON.parse(raw || '{}'); } catch {}
+      const host = String(body.smtpHost || config.alerts.smtpHost || '').trim();
+      const portNum = Number(body.smtpPort || config.alerts.smtpPort || 587);
+      const user = String(body.smtpUser || config.alerts.smtpUser || '').trim();
+      const pass = typeof body.smtpPass === 'string' && body.smtpPass.trim() && !body.smtpPass.includes('••••') ? body.smtpPass.trim() : secrets.SMTP_PASS;
+      const from = String(body.from || config.alerts.from || user).trim();
+      const to = String(body.to || config.alerts.to || '').trim();
+      try {
+        const rendered = renderTestEmail({ to, from, host, port: portNum, version: APP_VERSION });
+        await sendSmtpEmail({ host, port: portNum, user, pass, from, to, ...rendered });
+        lastAlertSentAt = new Date(now()).toISOString();
+        lastAlertError = null;
+        alertsSentCount += 1;
+        recordEvent('config', `Test alert email sent to ${to}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, message: `Test email sent to ${to}`, health: buildHealthPayload() }));
+      } catch (err) {
+        lastAlertError = err.message;
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
+      return;
+    }
+    if (req.method === 'GET' && urlPath === '/api/discover-models') {
+      await handleDiscoverModels(req, res);
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: `Not found: ${req.method} ${urlPath}` } }));
+  });
+
+  return { server, cooldownUntil, buildHealthPayload };
+}
+
+const FAVICON_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAmElEQVR4nGMQEpX+P5CYYdQBow4gV+MDf5eBcwDIchimuwOQLR8UDqDUESQ5AJvlw88BuCzBZikuRxDSh9MBpFiOywGk6CcrBHCpJcdysnIBtdPF8HQARbmAGo4YUAeQqpdq1TG5BdLQbQ/QxQHPXr6HY2zyJpdnwjG5aQOnA5Atx+YIZMuxOYLY7DnqgMGbBuiFRx0w6gAA39zzo/2wiLUAAAAASUVORK5CYII=',
+  'base64'
+);
+
+const DASHBOARD_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SUB/SWITCH</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <style>
+    :root { --bg:#0f1115; --card:#171a21; --border:#262b36; --text:#e6e9ef; --muted:#9aa4b2; --accent:#e04f44; --green:#34d399; --amber:#fbbf24; --red:#f87171; --blue:#60a5fa; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:20px; line-height:1.45; }
+    .container { max-width:1060px; margin:0 auto; display:grid; gap:14px; }
+    header { display:flex; flex-wrap:nowrap; justify-content:space-between; align-items:flex-start; gap:16px; border-bottom:1px solid var(--border); padding-bottom:14px; }
+    header > div:first-child { min-width:0; flex:1 1 auto; }
+    .header-right { display:flex; flex-direction:column; align-items:flex-end; gap:10px; flex:0 0 auto; max-width:48%; }
+    #active-model-badge { display:inline-block; max-width:280px; overflow:hidden; text-overflow:ellipsis; vertical-align:middle; }
+    .header-actions { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:flex-end; }
+    button { background:var(--accent); color:#fff; border:none; border-radius:7px; padding:8px 14px; font-weight:600; cursor:pointer; font-size:0.84rem; }
+    button.secondary { background:#262b36; color:var(--text); }
+    button.mini { padding:4px 10px; font-size:0.75rem; background:#262b36; color:var(--text); }
+    button.action-btn { background:#263042; color:#f3f6fb; border:1.5px solid #5c6f91; padding:9px 16px; }
+    button.action-btn.primary-action { background:linear-gradient(180deg,#e5584d 0%,#c83e33 100%); border-color:#ff857b; }
+    button.action-btn.test-action { background:rgba(96,165,250,0.14); border-color:rgba(96,165,250,0.65); color:#dbeafe; }
+    button.action-btn.warn-action { background:rgba(251,191,36,0.13); border-color:rgba(251,191,36,0.6); color:#fef3c7; }
+    @media (max-width:780px) { header { flex-wrap:wrap; } .header-right { max-width:100%; align-items:flex-start; } .header-actions { justify-content:flex-start; } }
+    .brand-link { display:inline-flex; align-items:center; gap:11px; text-decoration:none; color:inherit; }
+    h1 { margin:0; font-size:1.3rem; letter-spacing:0.03em; }
+    .sub { color:var(--muted); font-size:0.83rem; }
+    .badge { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; font-size:0.78rem; font-weight:600; border:1px solid var(--border); background:#12151b; white-space:nowrap; }
+    .dot { width:8px; height:8px; border-radius:50%; background:var(--green); }
+    .dot.cooldown { background:var(--amber); }
+    .dot.bypassed { background:var(--muted); }
+    .kpi-grid { display:grid; grid-template-columns:1.45fr 1.45fr 1fr 1fr 1fr; gap:10px; }
+    @media (max-width:780px) { .kpi-grid { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); } }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px 16px; }
+    .stat-label { color:var(--muted); font-size:0.74rem; text-transform:uppercase; letter-spacing:0.05em; }
+    .stat-value { font-size:1.2rem; font-weight:700; margin-top:4px; word-break:break-word; }
+    .kpi-model { font-size:clamp(0.84rem,1.25vw,1.02rem); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    h2 { margin:0 0 10px 0; font-size:0.98rem; }
+    table { width:100%; border-collapse:collapse; font-size:0.85rem; }
+    th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); font-weight:600; font-size:0.74rem; text-transform:uppercase; }
+    code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.82rem; background:#101318; padding:2px 6px; border-radius:4px; }
+    .form-grid { display:grid; gap:10px; }
+    label { display:block; font-size:0.78rem; color:var(--muted); margin-bottom:4px; }
+    input, textarea, select { width:100%; padding:8px 10px; border-radius:7px; border:1px solid var(--border); background:#101318; color:var(--text); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.83rem; }
+    .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+    .msg { font-size:0.84rem; color:var(--green); }
+    .msg.err { color:var(--red); }
+    .events { max-height:300px; overflow-y:auto; display:grid; gap:6px; }
+    .event { display:flex; gap:10px; align-items:baseline; font-size:0.83rem; padding:6px 10px; background:#12151b; border-radius:6px; border:1px solid #1f2430; }
+    .event.inspectable { cursor:pointer; }
+    .event.inspectable:hover { border-color:#3a4356; background:#151922; }
+    .event-time { color:var(--muted); font-family:ui-monospace,monospace; font-size:0.76rem; white-space:nowrap; }
+    .tag { font-size:0.7rem; font-weight:700; text-transform:uppercase; padding:2px 6px; border-radius:4px; white-space:nowrap; }
+    .tag.success, .tag.recovery { background:rgba(52,211,153,0.15); color:var(--green); }
+    .tag.rate_limit { background:rgba(251,191,36,0.15); color:var(--amber); }
+    .tag.failover { background:rgba(96,165,250,0.15); color:var(--blue); }
+    .tag.error { background:rgba(248,113,113,0.15); color:var(--red); }
+    .tag.config, .tag.startup, .tag.request { background:rgba(154,164,178,0.15); color:var(--muted); }
+    .filter-btn { padding:4px 10px; font-size:0.75rem; background:#262b36; color:var(--muted); }
+    .filter-btn.active { background:var(--accent); color:#fff; }
+    .inspect-backdrop { position:fixed; inset:0; background:rgba(0,0,0,0.72); display:none; align-items:center; justify-content:center; z-index:60; padding:16px; }
+    .inspect-modal { background:var(--card); border:1px solid var(--border); border-radius:12px; max-width:860px; width:100%; max-height:88vh; overflow-y:auto; padding:16px 18px; display:grid; gap:12px; }
+    .inspect-pre { margin:0; padding:10px 12px; background:#101318; border:1px solid var(--border); border-radius:7px; font-size:0.79rem; white-space:pre-wrap; word-break:break-word; max-height:260px; overflow-y:auto; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .tab-bar { display:flex; flex-wrap:wrap; gap:6px; border-bottom:1px solid var(--border); padding-bottom:8px; }
+    .tab-btn { padding:6px 12px; font-size:0.8rem; background:#12151b; color:var(--muted); border:1px solid var(--border); border-radius:7px; }
+    .tab-btn.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+    .lane-editor { background:#12151b; border:1px solid var(--border); border-radius:9px; padding:12px; display:grid; gap:8px; }
+    .lane-editor details summary { cursor:pointer; color:var(--muted); font-size:0.8rem; font-weight:600; }
+    .prov-pill { font-size:0.68rem; font-weight:700; text-transform:uppercase; padding:2px 6px; border-radius:4px; border:1px solid var(--border); background:#101318; color:var(--muted); }
+    .key-badge { font-size:0.7rem; font-weight:600; margin-left:6px; padding:1px 6px; border-radius:4px; }
+    .key-badge.set { background:rgba(52,211,153,0.15); color:var(--green); }
+    .key-badge.unset { background:rgba(154,164,178,0.12); color:var(--muted); }
+    .about-list { margin:8px 0 0 18px; padding:0; font-size:0.84rem; color:var(--muted); display:grid; gap:4px; }
+    .about-list strong { color:var(--text); }
+    .pill-list { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+    .model-pill { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:6px; border:1px solid var(--border); background:#101318; font-family:ui-monospace,monospace; font-size:0.76rem; }
+    .model-pill button { padding:2px 6px; font-size:0.7rem; border-radius:4px; background:#262b36; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <div class="row" style="gap:10px;">
+          <a href="/" class="brand-link">
+            <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+              <rect width="32" height="32" rx="7" fill="#12151b" stroke="#262b36" stroke-width="1.5"/>
+              <path d="M5 11h8l3-5 4 11 3-6h4" stroke="#e04f44" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="8" cy="23" r="2.1" fill="#e6e9ef"/>
+              <circle cx="16" cy="23" r="2.1" fill="#34d399"/>
+              <circle cx="24" cy="23" r="2.1" fill="#e04f44"/>
+            </svg>
+            <h1>SUB/SWITCH</h1>
+          </a>
+          <span id="app-version" class="badge">v2.1.0</span>
+          <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
+          <button type="button" class="mini" onclick="toggleAbout()">? About</button>
+        </div>
+        <div class="sub" style="margin-top:3px;">Generic multi-app LLM patch bay &amp; routing switchboard</div>
+        <div class="sub" id="sys-meta" style="font-size:0.76rem;margin-top:2px;">Loading...</div>
+      </div>
+      <div class="header-right">
+        <div class="row" style="justify-content:flex-end;">
+          <span class="badge"><span class="dot"></span> <span id="uptime-text">Uptime: 0s</span></span>
+          <span class="badge"><span class="dot"></span> <span id="active-model-badge">Running: -</span></span>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="action-btn primary-action" onclick="openConfigModal()">&#9881; Configure</button>
+          <button type="button" class="action-btn test-action" onclick="openTestModal()">Test Models</button>
+          <button type="button" class="action-btn warn-action" onclick="resetCooldowns()">Clear Cooldowns</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="about-box" class="card" style="display:none;background:#12151b;">
+      <div class="row" style="justify-content:space-between;">
+        <strong style="font-size:0.9rem;">About SUB/SWITCH</strong>
+        <button type="button" class="mini" onclick="toggleAbout()">Hide</button>
+      </div>
+      <ul class="about-list">
+        <li><strong>App-agnostic named lanes:</strong> Define isolated failover chains for any number of apps. Route traffic via <code>/v1/lanes/&lt;id&gt;/chat/completions</code>, <code>x-switch-lane: &lt;id&gt;</code>, or plain <code>/v1/chat/completions</code> (default lane).</li>
+        <li><strong>Multi-provider &amp; custom OpenAI-compatible endpoints:</strong> Pool Gemini, Groq, Cloudflare Workers AI, OpenRouter, OpenAI, local Ollama fallback, or add your own compatible provider URLs.</li>
+        <li><strong>Shared quota intelligence:</strong> Cooldowns are tracked globally by <code>baseUrl|model</code> and persisted across restarts; failovers handle <code>429</code>, <code>404</code>, <code>401/403</code>, <code>5xx</code>, timeouts, and Gemini <code>thought_signature</code> errors.</li>
+        <li><strong>Per-lane policies:</strong> Configure Priority, Round-Robin, or Auto stress rotation, <code>503 + Retry-After</code> vs. local fallback, timeouts, output cleanup, and custom test presets.</li>
+        <li><strong>Observability &amp; alerts:</strong> Dynamic lane stats, click-to-inspect Call Inspector (with Save as Test Preset), protocol + preset diagnostic tester, optional auth keys, and SMTP alerts.</li>
+      </ul>
+    </div>
+
+    <div id="cooldown-banner" style="display:none;padding:10px 14px;border-radius:10px;border:1px solid rgba(251,191,36,0.45);background:rgba(251,191,36,0.1);color:var(--amber);font-size:0.86rem;font-weight:600;"></div>
+
+    <div class="kpi-grid">
+      <div class="card"><div class="stat-label">Last Served Model</div><div class="stat-value kpi-model" id="stat-last-served">-</div></div>
+      <div class="card"><div class="stat-label">Next Up (Default)</div><div class="stat-value kpi-model" id="stat-active">-</div></div>
+      <div class="card"><div class="stat-label">Total Requests</div><div class="stat-value" id="stat-total">0</div></div>
+      <div class="card"><div class="stat-label">Rate Limits (429)</div><div class="stat-value" id="stat-429">0</div></div>
+      <div class="card"><div class="stat-label">Failovers</div><div class="stat-value" id="stat-failovers">0</div></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <h2 style="margin:0;">Routing Lanes &amp; Priority Chains</h2>
+        <div class="row" id="lane-pills-bar"></div>
+      </div>
+      <table>
+        <thead><tr><th>Provider</th><th>Order</th><th>Model</th><th>Status</th><th>Cooldown</th><th>Hits</th><th>Errors</th><th>Avg ms</th><th>Tokens</th><th>Action</th></tr></thead>
+        <tbody id="targets-body"></tbody>
+      </table>
+    </div>
+
+    <div class="card" id="connect-card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <h2 style="margin:0;">Connect an App</h2>
+        <div class="tab-bar" id="connect-tabs" style="border:none;padding:0;"></div>
+      </div>
+      <div id="connect-body" class="form-grid"></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <h2 style="margin:0;">Recent System Actions</h2>
+        <div class="row" id="event-filter-bar"></div>
+      </div>
+      <div class="events" id="events-list"></div>
+    </div>
+  </div>
+
+  <div id="inspect-backdrop" class="inspect-backdrop" onclick="if(event.target===this)closeInspect()">
+    <div class="inspect-modal">
+      <div class="row" style="justify-content:space-between;">
+        <strong style="font-size:0.95rem;">Call Inspector</strong>
+        <button type="button" class="mini" onclick="closeInspect()">Close (Esc)</button>
+      </div>
+      <div class="sub" id="inspect-meta"></div>
+      <div><div class="stat-label" style="margin-bottom:4px;">Request Prompt / Tools</div><pre id="inspect-req" class="inspect-pre"></pre></div>
+      <div><div class="stat-label" style="margin-bottom:4px;">Response Output</div><pre id="inspect-res" class="inspect-pre"></pre></div>
+      <div class="row" id="save-preset-row" style="border-top:1px solid var(--border);padding-top:10px;display:none;">
+        <input id="preset-name-input" type="text" placeholder="Preset name (e.g. smoke-test)" style="max-width:260px;" />
+        <button type="button" class="secondary" onclick="saveInspectedAsPreset()">Save as Test Preset</button>
+        <span class="sub" id="save-preset-msg"></span>
+      </div>
+    </div>
+  </div>
+
+  <div id="config-backdrop" class="inspect-backdrop" onclick="if(event.target===this)closeConfigModal()">
+    <div class="inspect-modal">
+      <div class="row" style="justify-content:space-between;">
+        <strong style="font-size:0.98rem;">Configuration (data/config.json + .env secrets)</strong>
+        <button type="button" class="mini" onclick="closeConfigModal()">Close (Esc)</button>
+      </div>
+      <div class="tab-bar">
+        <button type="button" class="tab-btn active" onclick="switchConfigTab('lanes', this)">Lanes &amp; Discovery</button>
+        <button type="button" class="tab-btn" onclick="switchConfigTab('providers', this)">Providers &amp; Keys</button>
+        <button type="button" class="tab-btn" onclick="switchConfigTab('alerts', this)">Alerts (SMTP)</button>
+        <button type="button" class="tab-btn" onclick="switchConfigTab('defaults', this)">Defaults &amp; Auth</button>
+      </div>
+
+      <div id="tab-lanes" class="form-grid">
+        <div class="row" style="justify-content:space-between;">
+          <span class="sub">Each lane exposes <code>/v1/lanes/&lt;id&gt;/chat/completions</code> (or <code>x-switch-lane: &lt;id&gt;</code>).</span>
+          <button type="button" class="secondary" onclick="addNewLane()">+ Add Lane</button>
+        </div>
+        <div id="lanes-editor-list" class="form-grid"></div>
+        <div style="border-top:1px solid var(--border);padding-top:10px;">
+          <div class="row" style="justify-content:space-between;">
+            <label style="margin:0;">Discover &amp; Add Models</label>
+            <div class="row">
+              <select id="discover-provider" style="width:auto;"></select>
+              <select id="discover-target-lane" style="width:auto;"></select>
+              <button type="button" class="secondary" id="discover-btn" onclick="discoverModels()">List Models</button>
+            </div>
+          </div>
+          <div id="discovered-box" style="display:none;margin-top:8px;padding:10px;background:#12151b;border:1px solid var(--border);border-radius:8px;max-height:220px;overflow-y:auto;">
+            <div class="sub" id="discover-status"></div>
+            <div id="discovered-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="tab-providers" class="form-grid" style="display:none;">
+        <div id="providers-editor-list" class="form-grid"></div>
+        <div class="row" style="border-top:1px solid var(--border);padding-top:10px;">
+          <button type="button" class="secondary" onclick="addCustomProvider()">+ Add Custom OpenAI-Compatible Provider</button>
+        </div>
+        <div class="lane-editor" style="margin-top:4px;">
+          <strong style="font-size:0.86rem;">Local Fallback (Ollama)</strong>
+          <div class="grid">
+            <label style="display:flex;align-items:center;gap:6px;margin:0;"><input id="lf-enabled" type="checkbox" style="width:auto;" /> Enable local fallback</label>
+            <div><label>OLLAMA_BASE_URL</label><input id="lf-url" type="text" placeholder="http://host.docker.internal:11434/v1" /></div>
+            <div><label>OLLAMA_MODEL</label><input id="lf-model" type="text" placeholder="qwen2.5:7b" /></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="tab-alerts" class="form-grid" style="display:none;">
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);"><input id="alerts-enabled" type="checkbox" style="width:auto;" /> Enable SMTP Email Alerts</label>
+        <div class="grid">
+          <div><label>SMTP Host</label><input id="smtp-host" type="text" placeholder="smtp.example.com" /></div>
+          <div><label>SMTP Port</label><input id="smtp-port" type="number" placeholder="587" /></div>
+          <div><label>SMTP User</label><input id="smtp-user" type="text" placeholder="alerts@example.com" /></div>
+          <div><label>SMTP Password / Token <span id="smtp-key-badge" class="key-badge unset">Not set</span></label><input id="smtp-pass" type="password" placeholder="••••" /></div>
+          <div><label>From</label><input id="alert-from" type="text" placeholder="alerts@example.com" /></div>
+          <div><label>To</label><input id="alert-to" type="text" placeholder="you@example.com" /></div>
+          <div><label>Daily Digest Hour (0-23)</label><input id="alert-hour" type="number" min="0" max="23" /></div>
+          <div><label>Critical Debounce (min)</label><input id="alert-debounce" type="number" min="1" /></div>
+        </div>
+        <div class="row"><button type="button" class="secondary" onclick="sendTestEmail()">Send Test Email</button><span class="sub" id="test-email-msg"></span></div>
+      </div>
+
+      <div id="tab-defaults" class="form-grid" style="display:none;">
+        <div class="grid">
+          <div><label>Default 429 Cooldown (seconds)</label><input id="def-cooldown" type="number" min="1" /></div>
+          <div><label>Max Retained Events</label><input id="def-max-events" type="number" min="20" max="500" /></div>
+        </div>
+        <div class="grid" style="border-top:1px solid var(--border);padding-top:10px;">
+          <div><label>PROXY_API_KEY (optional Bearer for /v1/*) <span id="proxy-auth-badge" class="key-badge unset">Off</span></label><input id="proxy-api-key" type="password" placeholder="Leave blank to keep open" /></div>
+          <div><label>ADMIN_PASSWORD (optional Basic Auth for UI) <span id="admin-auth-badge" class="key-badge unset">Off</span></label><input id="admin-password" type="password" placeholder="Leave blank to keep open" /></div>
+        </div>
+      </div>
+
+      <div class="row" style="border-top:1px solid var(--border);padding-top:10px;justify-content:space-between;">
+        <span class="msg" id="save-msg"></span>
+        <div class="row">
+          <button type="button" class="secondary" onclick="closeConfigModal()">Cancel</button>
+          <button type="button" onclick="saveConfig()">Save &amp; Apply Immediately</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="test-backdrop" class="inspect-backdrop" onclick="if(event.target===this)closeTestModal()">
+    <div class="inspect-modal">
+      <div class="row" style="justify-content:space-between;">
+        <strong style="font-size:0.98rem;">Model &amp; Lane Diagnostic Tester</strong>
+        <button type="button" class="mini" onclick="closeTestModal()">Close (Esc)</button>
+      </div>
+      <div class="grid">
+        <div><label>Lane</label><select id="test-lane-select" onchange="syncTestOptions()"></select></div>
+        <div><label>Target</label><select id="test-target-select"></select></div>
+        <div><label>Test Preset</label><select id="test-preset-select"></select></div>
+      </div>
+      <div class="row">
+        <button type="button" id="test-btn" onclick="runTest()">Run Test</button>
+        <span class="sub" id="test-status"></span>
+      </div>
+      <pre id="test-output" class="inspect-pre" style="display:none;max-height:360px;"></pre>
+    </div>
+  </div>
+
+  <script>
+    let lastHealth = null;
+    let draftLanes = [];
+    let draftProviders = [];
+    let eventFilter = 'all';
+    let currentInspectEv = null;
+    let modalOpen = false;
+
+    function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+    function fmtUptime(s) { const h=Math.floor(s/3600), m=Math.floor((s%3600)/60), r=s%60; return h>0 ? h+'h '+m+'m' : (m>0 ? m+'m '+r+'s' : r+'s'); }
+    function fmtTok(n) { const v=Number(n||0); return v>=1e6 ? (v/1e6).toFixed(1)+'M' : (v>=1e3 ? (v/1e3).toFixed(1)+'k' : String(v)); }
+    const PROV_PALETTE = ['#2dd4bf','#f472b6','#a78bfa','#38bdf8','#4ade80','#fbbf24','#f87171','#818cf8'];
+    function genProvColor(id) {
+      const s = String(id || '').trim().toLowerCase();
+      let h = 0;
+      for (let i = 0; i < s.length; i += 1) { h = ((h << 5) - h) + s.charCodeAt(i); h |= 0; }
+      return PROV_PALETTE[Math.abs(h) % PROV_PALETTE.length];
+    }
+    function providerColor(id) {
+      const key = String(id || '').trim().toLowerCase();
+      if (key === 'ollama') return '#34d399';
+      const prov = (lastHealth?.providers || []).find(p => String(p.id || '').toLowerCase() === key);
+      if (prov && prov.color && prov.color !== '#9aa4b2') return prov.color;
+      return genProvColor(key);
+    }
+
+    function toggleAbout() {
+      const el = document.getElementById('about-box');
+      el.style.display = el.style.display === 'none' ? 'block' : 'none';
+    }
+
+    function setEventFilter(f) {
+      eventFilter = f;
+      if (lastHealth) render(lastHealth);
+    }
+
+    function render(data) {
+      lastHealth = data;
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.1.0');
+      const updPill = document.getElementById('update-pill');
+      if (data.update && data.update.updateAvailable && data.update.latestVersion) {
+        updPill.style.display = 'inline-flex';
+        updPill.textContent = 'Update available: v' + data.update.latestVersion;
+        updPill.href = data.update.releaseUrl || 'https://github.com/Floating4-ai/subswitch';
+      } else {
+        updPill.style.display = 'none';
+      }
+      document.getElementById('sys-meta').textContent = 'Node ' + data.system.nodeVersion + ' · RAM ' + data.system.memoryRssMb + ' MB · Load ' + data.system.loadAvg1m + ' · ' + data.lanes.length + ' lane(s)';
+      document.getElementById('uptime-text').textContent = 'Uptime: ' + fmtUptime(data.system.uptimeSeconds);
+      const amb = document.getElementById('active-model-badge');
+      amb.textContent = 'Running: ' + (data.lastActiveModel || '-');
+      amb.title = data.lastActiveModel || '';
+      document.getElementById('stat-last-served').textContent = data.lastActiveModel || '-';
+      document.getElementById('stat-active').textContent = data.activeModel || '-';
+      document.getElementById('stat-total').textContent = data.stats.totalRequests;
+      document.getElementById('stat-429').textContent = data.stats.rateLimitsHit;
+      document.getElementById('stat-failovers').textContent = data.stats.failovers;
+
+      const pillsBar = document.getElementById('lane-pills-bar');
+      pillsBar.innerHTML = data.lanes.map(l => '<span class="badge" style="color:' + esc(l.color) + ';border-color:' + esc(l.color) + '55;">' + esc(l.label) + ': ' + (l.stats.totalRequests||0) + ' req · ' + fmtTok(l.stats.totalTokens||0) + '</span>').join('')
+        + '<span class="badge">Success: ' + data.stats.successRate + '%</span>'
+        + '<button type="button" class="mini" onclick="resetStats()">Reset Stats</button>';
+
+      const rows = [];
+      const coolingSet = new Map();
+      for (const l of data.lanes) {
+        const isRr = l.effectiveStrategy === 'round_robin';
+        const stratSuffix = l.strategy === 'auto' ? (isRr ? ' (Auto · Stressed)' : ' (Auto)') : '';
+        const stratText = (isRr ? 'Round-Robin' : 'Priority') + stratSuffix;
+        const stratColor = isRr ? 'var(--red)' : 'var(--green)';
+        const exText = l.onExhausted === 'return_503' ? ' · 503 on exhausted' : '';
+        rows.push('<tr style="background:#12151b;">'
+          + '<td colspan="10" style="padding:7px 8px;border-left:3px solid ' + esc(l.color) + ';">'
+          + '<div class="row" style="justify-content:space-between;gap:8px;">'
+          + '<div class="row" style="gap:8px;">'
+          + '<span class="tag" style="background:' + esc(l.color) + '22;color:' + esc(l.color) + ';">' + esc(l.label) + (l.isDefault ? ' ★' : '') + '</span>'
+          + '<span style="font-size:0.78rem;color:' + stratColor + ';font-weight:600;">' + esc(stratText) + '</span>'
+          + '<span class="sub" style="font-size:0.74rem;">' + esc(exText) + '</span>'
+          + '</div>'
+          + '<span class="sub" style="font-size:0.76rem;">' + (l.stats.totalRequests||0) + ' req · ' + fmtTok(l.stats.totalTokens||0) + ' tok</span>'
+          + '</div></td></tr>');
+        for (const t of (l.targets || [])) {
+          if (t.status === 'cooldown' && !coolingSet.has(t.model)) coolingSet.set(t.model, t.cooldownRemainingSeconds);
+          const dotCls = t.status === 'bypassed' ? 'bypassed' : (t.status === 'cooldown' ? 'cooldown' : '');
+          const stTxt = t.status === 'bypassed' ? 'Bypassed' : (t.status === 'cooldown' ? 'Cooldown' : 'Ready');
+          const dem = t.judgePenalty ? ' <span class="tag rate_limit" title="' + esc(t.judgePenalty.reason) + '">Demoted (' + t.judgePenalty.score + ')</span>' : '';
+          const pColor = providerColor(t.provider);
+          rows.push('<tr>'
+            + '<td style="border-left:3px solid ' + esc(l.color) + '66;"><span class="prov-pill" style="color:' + esc(pColor) + ';border-color:' + esc(pColor) + '55;background:' + esc(pColor) + '1a;">' + esc(t.provider) + '</span></td>'
+            + '<td style="color:var(--muted);">#' + t.priority + '</td>'
+            + '<td><code style="color:' + esc(pColor) + ';border:1px solid ' + esc(pColor) + '44;">' + esc(t.model) + '</code></td>'
+            + '<td><span class="badge"><span class="dot ' + dotCls + '"></span>' + stTxt + '</span>' + dem + '</td>'
+            + '<td>' + (t.status === 'cooldown' ? fmtUptime(t.cooldownRemainingSeconds) : '-') + '</td>'
+            + '<td>' + t.hits + '</td><td>' + t.errors + '</td>'
+            + '<td>' + (t.avgMs != null ? t.avgMs + 'ms' : '-') + '</td>'
+            + '<td>' + fmtTok(t.tokens) + '</td>'
+            + '<td><button type="button" class="mini" data-m="' + esc(t.model) + '" onclick="toggleBypass(this.dataset.m)">' + (t.status === 'bypassed' ? 'Enable' : 'Bypass') + '</button></td>'
+            + '</tr>');
+        }
+      }
+      if (data.localFallbackState) {
+        const lf = data.localFallbackState;
+        rows.push('<tr style="background:#12151b;"><td colspan="10" style="padding:7px 8px;border-left:3px solid var(--green);"><span class="tag recovery">Local Fallback</span> <span class="sub" style="font-size:0.76rem;margin-left:6px;">Used when cloud models are exhausted</span></td></tr>');
+        const olColor = providerColor('ollama');
+        rows.push('<tr><td style="border-left:3px solid rgba(52,211,153,0.4);"><span class="prov-pill" style="color:' + esc(olColor) + ';border-color:' + esc(olColor) + '55;background:' + esc(olColor) + '1a;">ollama</span></td><td style="color:var(--muted);">FB</td><td><code style="color:' + esc(olColor) + ';border:1px solid ' + esc(olColor) + '44;">' + esc(lf.model) + '</code></td><td><span class="badge"><span class="dot"></span>' + esc(lf.status) + '</span></td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td><button type="button" class="mini" data-m="' + esc(lf.model) + '" onclick="toggleBypass(this.dataset.m)">' + (lf.status === 'bypassed' ? 'Enable' : 'Bypass') + '</button></td></tr>');
+      }
+      document.getElementById('targets-body').innerHTML = rows.join('');
+
+      const banner = document.getElementById('cooldown-banner');
+      if (coolingSet.size > 0) {
+        banner.style.display = 'block';
+        banner.textContent = 'Cooldown active: ' + Array.from(coolingSet.entries()).map(([m,s]) => m + ' (' + fmtUptime(s) + ')').join(', ');
+      } else banner.style.display = 'none';
+
+      const filterBtns = [
+        ['all', 'All'], ['success', '200 OK'], ['issues', 'Failovers & Errors'],
+        ...data.lanes.map(l => ['lane:' + l.id, l.label])
+      ];
+      document.getElementById('event-filter-bar').innerHTML = filterBtns.map(([id, lbl]) =>
+        '<button type="button" class="filter-btn ' + (eventFilter === id ? 'active' : '') + '" data-f="' + esc(id) + '" onclick="setEventFilter(this.dataset.f)">' + esc(lbl) + '</button>'
+      ).join('');
+
+      const labelMap = { success:'200 OK', request:'200 OK', rate_limit:'429 LIMIT', failover:'FAILOVER', recovery:'READY', error:'ERROR', config:'CONFIG', startup:'START' };
+      const filtered = (data.recentEvents || []).filter(ev => {
+        if (eventFilter === 'success') return ev.type === 'success' || ev.type === 'request';
+        if (eventFilter === 'issues') return ev.type === 'failover' || ev.type === 'rate_limit' || ev.type === 'error';
+        if (eventFilter.startsWith('lane:')) return ev.lane === eventFilter.slice(5);
+        return true;
+      });
+      renderConnectCard(data);
+      document.getElementById('events-list').innerHTML = filtered.map(ev => {
+        const hasIns = Boolean(ev.inspect);
+        return '<div class="event' + (hasIns ? ' inspectable' : '') + '"' + (hasIns ? ' data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)"' : '') + '>'
+          + '<span class="event-time">' + new Date(ev.timestamp).toLocaleTimeString() + '</span>'
+          + '<span class="tag ' + esc(ev.type) + '">' + esc(labelMap[ev.type] || ev.type) + '</span>'
+          + '<span style="flex:1;">' + esc(ev.message) + '</span>'
+          + (hasIns ? '<span class="tag config" style="font-size:0.65rem;">Inspect</span>' : '')
+          + '</div>';
+      }).join('');
+    }
+
+    let activeTemplateId = '';
+    function selectConnectTemplate(id) {
+      activeTemplateId = id;
+      if (lastHealth) renderConnectCard(lastHealth);
+    }
+    function copyField(val, btn) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).catch(() => {});
+      }
+      if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = 'Copied';
+        setTimeout(() => { btn.textContent = orig; }, 1200);
+      }
+    }
+    function renderConnectCard(data) {
+      const templates = data.templates || [];
+      if (!templates.length) {
+        document.getElementById('connect-card').style.display = 'none';
+        return;
+      }
+      if (!activeTemplateId || !templates.some(t => t.id === activeTemplateId)) activeTemplateId = templates[0].id;
+      const tpl = templates.find(t => t.id === activeTemplateId) || templates[0];
+      const base = window.location.origin + '/v1';
+      const apiKeyLabel = data.system?.auth?.proxyApiKeySet ? '<your PROXY_API_KEY>' : 'any-placeholder';
+      const matchedLane = (data.lanes || []).find(l => l.id === tpl.id) || (data.lanes || []).find(l => l.isDefault) || (data.lanes || [])[0];
+      const modelId = matchedLane ? matchedLane.id : tpl.id;
+      document.getElementById('connect-tabs').innerHTML = templates.map(t =>
+        '<button type="button" class="tab-btn ' + (t.id === tpl.id ? 'active' : '') + '" data-tid="' + esc(t.id) + '" onclick="selectConnectTemplate(this.dataset.tid)">' + esc(t.label) + '</button>'
+      ).join('');
+      const guideRows = (tpl.clientGuides || []).map(g =>
+        '<div class="lane-editor" style="gap:4px;">'
+        + '<div class="row" style="justify-content:space-between;"><strong style="font-size:0.84rem;">' + esc(g.app) + '</strong><span class="prov-pill">' + esc(g.testedVersion) + '</span></div>'
+        + '<div class="sub" style="font-size:0.79rem;">' + esc(g.gotcha) + '</div>'
+        + '</div>'
+      ).join('');
+      document.getElementById('connect-body').innerHTML =
+        '<div class="sub">' + esc(tpl.description) + ' · Strategy: <code>' + esc(tpl.strategy) + '</code> · Timeout: <code>' + Math.round((tpl.timeoutMs||45000)/1000) + 's</code> · Exhausted: <code>' + esc(tpl.onExhausted) + '</code></div>'
+        + '<div class="grid">'
+        + '<div><label>Base URL</label><div class="row" style="flex-wrap:nowrap;"><input readonly value="' + esc(base) + '" /><button type="button" class="mini" data-v="' + esc(base) + '" onclick="copyField(this.dataset.v,this)">Copy</button></div></div>'
+        + '<div><label>API Key</label><div class="row" style="flex-wrap:nowrap;"><input readonly value="' + esc(apiKeyLabel) + '" /><button type="button" class="mini" data-v="' + esc(apiKeyLabel) + '" onclick="copyField(this.dataset.v,this)">Copy</button></div></div>'
+        + '<div><label>Model ID (lane)</label><div class="row" style="flex-wrap:nowrap;"><input readonly value="' + esc(modelId) + '" /><button type="button" class="mini" data-v="' + esc(modelId) + '" onclick="copyField(this.dataset.v,this)">Copy</button></div></div>'
+        + '</div>'
+        + '<div class="grid">' + guideRows + '</div>';
+    }
+
+        function openInspect(evId) {
+      const ev = (lastHealth?.recentEvents || []).find(e => e.id === evId);
+      if (!ev || !ev.inspect) return;
+      currentInspectEv = ev;
+      const ins = ev.inspect;
+      document.getElementById('inspect-meta').textContent = (ins.laneLabel || ins.laneId || '') + ' · ' + (ins.model || '-') + ' · HTTP ' + (ins.status || 200) + ' · ' + (ins.ms != null ? ins.ms + 'ms' : '-');
+      document.getElementById('inspect-req').textContent = ins.request || '(empty)';
+      document.getElementById('inspect-res').textContent = ins.response || '(empty)';
+      document.getElementById('save-preset-row').style.display = ins.rawPayload ? 'flex' : 'none';
+      document.getElementById('save-preset-msg').textContent = '';
+      document.getElementById('inspect-backdrop').style.display = 'flex';
+    }
+    function closeInspect() { document.getElementById('inspect-backdrop').style.display = 'none'; }
+
+    async function saveInspectedAsPreset() {
+      if (!currentInspectEv?.inspect?.rawPayload) return;
+      const label = document.getElementById('preset-name-input').value.trim() || 'captured-call';
+      const msg = document.getElementById('save-preset-msg');
+      const res = await fetch('/api/save-preset', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ laneId: currentInspectEv.inspect.laneId, label, payload: currentInspectEv.inspect.rawPayload })
+      });
+      const data = await res.json();
+      msg.textContent = data.ok ? 'Saved preset "' + label + '"!' : (data.error || 'Failed');
+      if (data.ok && data.health) render(data.health);
+    }
+
+    function switchConfigTab(tab, btn) {
+      ['lanes','providers','alerts','defaults'].forEach(t => { document.getElementById('tab-' + t).style.display = t === tab ? 'grid' : 'none'; });
+      document.querySelectorAll('#config-backdrop .tab-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+    }
+
+    function openConfigModal() {
+      if (!lastHealth) return;
+      modalOpen = true;
+      draftLanes = JSON.parse(JSON.stringify(lastHealth.config.lanes || []));
+      draftProviders = JSON.parse(JSON.stringify(lastHealth.providers || []));
+      document.getElementById('save-msg').textContent = '';
+      document.getElementById('lf-enabled').checked = Boolean(lastHealth.config.localFallback?.enabled);
+      document.getElementById('lf-url').value = lastHealth.config.localFallback?.baseUrl || '';
+      document.getElementById('lf-model').value = lastHealth.config.localFallback?.model || '';
+      document.getElementById('alerts-enabled').checked = Boolean(lastHealth.config.alerts?.enabled);
+      document.getElementById('smtp-host').value = lastHealth.config.alerts?.smtpHost || '';
+      document.getElementById('smtp-port').value = lastHealth.config.alerts?.smtpPort || 587;
+      document.getElementById('smtp-user').value = lastHealth.config.alerts?.smtpUser || '';
+      document.getElementById('smtp-pass').value = lastHealth.config.alerts?.maskedSmtpPass || '';
+      document.getElementById('alert-from').value = lastHealth.config.alerts?.from || '';
+      document.getElementById('alert-to').value = lastHealth.config.alerts?.to || '';
+      document.getElementById('alert-hour').value = lastHealth.config.alerts?.dailyHour ?? 8;
+      document.getElementById('alert-debounce').value = lastHealth.config.alerts?.criticalDebounceMin ?? 30;
+      const smtpBadge = document.getElementById('smtp-key-badge');
+      smtpBadge.className = 'key-badge ' + (lastHealth.config.alerts?.hasSmtpPass ? 'set' : 'unset');
+      smtpBadge.textContent = lastHealth.config.alerts?.hasSmtpPass ? 'Configured' : 'Not set';
+      document.getElementById('def-cooldown').value = Math.round((lastHealth.config.defaultCooldownMs || 60000) / 1000);
+      document.getElementById('def-max-events').value = lastHealth.config.maxEvents || 80;
+      const pAuth = document.getElementById('proxy-auth-badge');
+      pAuth.className = 'key-badge ' + (lastHealth.system.auth.proxyApiKeySet ? 'set' : 'unset');
+      pAuth.textContent = lastHealth.system.auth.proxyApiKeySet ? 'Enabled' : 'Off';
+      const aAuth = document.getElementById('admin-auth-badge');
+      aAuth.className = 'key-badge ' + (lastHealth.system.auth.adminPasswordSet ? 'set' : 'unset');
+      aAuth.textContent = lastHealth.system.auth.adminPasswordSet ? 'Enabled' : 'Off';
+      renderLanesEditor();
+      renderProvidersEditor();
+      syncDiscoverSelects();
+      document.getElementById('config-backdrop').style.display = 'flex';
+    }
+    function closeConfigModal() { modalOpen = false; document.getElementById('config-backdrop').style.display = 'none'; }
+
+    function syncDiscoverSelects() {
+      document.getElementById('discover-provider').innerHTML = draftProviders.map(p => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('');
+      document.getElementById('discover-target-lane').innerHTML = draftLanes.map((l,i) => '<option value="' + i + '">+ ' + esc(l.label) + '</option>').join('');
+    }
+
+    function updateLaneCsv(el) {
+      const idx = Number(el.dataset.idx);
+      const field = el.dataset.field;
+      if (!draftLanes[idx] || !field) return;
+      draftLanes[idx][field] = el.value.split(',').map(s => s.trim()).filter(Boolean);
+    }
+
+    function renderLanesEditor() {
+      document.getElementById('lanes-editor-list').innerHTML = draftLanes.map((l, i) => '<div class="lane-editor">'
+        + '<div class="row" style="justify-content:space-between;">'
+        + '<strong style="color:' + esc(l.color) + ';">' + esc(l.label || l.id) + (l.isDefault ? ' (default)' : '') + '</strong>'
+        + '<div class="row"><label style="display:flex;align-items:center;gap:4px;margin:0;"><input type="radio" name="def-lane" ' + (l.isDefault ? 'checked' : '') + ' onchange="setDefaultLane(' + i + ')" style="width:auto;" /> Default</label>'
+        + (draftLanes.length > 1 ? '<button type="button" class="mini" onclick="removeLane(' + i + ')">Remove</button>' : '')
+        + '</div></div>'
+        + '<div class="grid">'
+        + '<div><label>Label</label><input value="' + esc(l.label) + '" oninput="draftLanes[' + i + '].label=this.value;syncDiscoverSelects()" /></div>'
+        + '<div><label>ID (URL slug)</label><input value="' + esc(l.id) + '" oninput="draftLanes[' + i + '].id=this.value" /></div>'
+        + '<div><label>Strategy</label><select onchange="draftLanes[' + i + '].strategy=this.value">'
+        + '<option value="auto" ' + (l.strategy==='auto'?'selected':'') + '>Auto (Priority→RR)</option>'
+        + '<option value="priority" ' + (l.strategy==='priority'?'selected':'') + '>Priority (Fixed)</option>'
+        + '<option value="round_robin" ' + (l.strategy==='round_robin'?'selected':'') + '>Round-Robin</option>'
+        + '</select></div>'
+        + '<div><label>Badge Color</label><input type="text" value="' + esc(l.color) + '" oninput="draftLanes[' + i + '].color=this.value" /></div>'
+        + '</div>'
+        + '<div><label>Models (comma-separated priority chain)</label><input value="' + esc((l.models||[]).join(',')) + '" data-idx="' + i + '" data-field="models" oninput="updateLaneCsv(this)" /></div>'
+        + '<details><summary>Advanced options (timeout, exhausted behavior, aliases, features)</summary>'
+        + '<div class="grid" style="margin-top:8px;">'
+        + '<div><label>Timeout (seconds)</label><input type="number" min="1" value="' + Math.round((l.timeoutMs||120000)/1000) + '" oninput="draftLanes[' + i + '].timeoutMs=Math.max(1000,Number(this.value)*1000)" /></div>'
+        + '<div><label>When Exhausted</label><select onchange="draftLanes[' + i + '].onExhausted=this.value">'
+        + '<option value="fallback_local" ' + (l.onExhausted==='fallback_local'?'selected':'') + '>Fallback to Ollama</option>'
+        + '<option value="return_503" ' + (l.onExhausted==='return_503'?'selected':'') + '>Return 503 + Retry-After</option>'
+        + '</select></div>'
+        + '<div><label>Legacy Header Aliases (CSV)</label><input value="' + esc((l.aliases||[]).join(',')) + '" data-idx="' + i + '" data-field="aliases" oninput="updateLaneCsv(this)" /></div>'
+        + '<div><label>Judge Model Override</label><input value="' + esc(l.judgeModel||'') + '" oninput="draftLanes[' + i + '].judgeModel=this.value" placeholder="Auto cross-provider" /></div>'
+        + '</div>'
+        + '<div class="row" style="margin-top:8px;gap:14px;">'
+        + ['stripThoughtTags','spokenCleanup','stripCloudflareResponseFormat','normalizeResponseModel','pinToolCallModel','enableAsyncJudge'].map(k =>
+          '<label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" style="width:auto;" ' + (l.features?.[k]?'checked':'') + ' onchange="draftLanes[' + i + '].features.' + k + '=this.checked" /> ' + k + '</label>'
+        ).join('')
+        + '</div></details></div>').join('');
+    }
+
+    function setDefaultLane(idx) { draftLanes.forEach((l, i) => l.isDefault = i === idx); renderLanesEditor(); }
+    function addNewLane() {
+      const n = draftLanes.length + 1;
+      draftLanes.push({ id:'lane-'+n, label:'Lane '+n, color:'#a78bfa', isDefault:false, aliases:[], models:[], strategy:'priority', onExhausted:'fallback_local', timeoutMs:120000, judgeModel:'', features:{ stripThoughtTags:true, spokenCleanup:false, stripCloudflareResponseFormat:false, normalizeResponseModel:false, pinToolCallModel:true, enableAsyncJudge:false }, taskOverrides:{}, testPresets:[] });
+      renderLanesEditor(); syncDiscoverSelects();
+    }
+    function removeLane(idx) {
+      const wasDef = draftLanes[idx].isDefault;
+      draftLanes.splice(idx, 1);
+      if (wasDef && draftLanes.length) draftLanes[0].isDefault = true;
+      renderLanesEditor(); syncDiscoverSelects();
+    }
+
+    function renderProvidersEditor() {
+      document.getElementById('providers-editor-list').innerHTML = draftProviders.map((p, i) => {
+        const pc = (p.color && p.color !== '#9aa4b2') ? p.color : genProvColor(p.id);
+        return '<div class="lane-editor" style="border-left:3px solid ' + esc(pc) + ';">'
+          + '<div class="row" style="justify-content:space-between;"><strong>' + esc(p.label) + ' <code style="color:' + esc(pc) + ';border:1px solid ' + esc(pc) + '44;">' + esc(p.id) + ':</code></strong>'
+          + '<span class="key-badge ' + (p.hasApiKey?'set':'unset') + '">' + (p.hasApiKey?'Configured':'Not set') + '</span></div>'
+          + '<div class="grid">'
+          + '<div><label>Label</label><input value="' + esc(p.label) + '" oninput="draftProviders[' + i + '].label=this.value" /></div>'
+          + '<div><label>Color</label><input type="text" value="' + esc(pc) + '" oninput="draftProviders[' + i + '].color=this.value" /></div>'
+          + (p.type === 'cloudflare'
+            ? '<div><label>' + esc(p.accountIdEnv||'CLOUDFLARE_ACCOUNT_ID') + '</label><input value="' + esc(p.accountId||'') + '" oninput="draftProviders[' + i + '].accountId=this.value" /></div>'
+            : '<div><label>Base URL</label><input value="' + esc(p.baseUrl||'') + '" oninput="draftProviders[' + i + '].baseUrl=this.value" /></div>')
+          + '<div><label>API Key (' + esc(p.apiKeyEnv) + ')</label><input type="password" value="' + esc(p.maskedApiKey||'') + '" oninput="draftProviders[' + i + '].newApiKey=this.value" placeholder="Leave blank to keep" /></div>'
+          + '</div></div>';
+      }).join('');
+    }
+
+    function addCustomProvider() {
+      const n = draftProviders.length + 1;
+      draftProviders.push({ id:'custom-'+n, label:'Custom '+n, type:'openai', baseUrl:'https://api.example.com/v1', apiKeyEnv:'CUSTOM_'+n+'_API_KEY', accountIdEnv:'', color:genProvColor('custom-'+n), quirks:{}, hasApiKey:false, maskedApiKey:'', newApiKey:'' });
+      renderProvidersEditor(); syncDiscoverSelects();
+    }
+
+    async function discoverModels() {
+      const provId = document.getElementById('discover-provider').value;
+      const box = document.getElementById('discovered-box');
+      const statusEl = document.getElementById('discover-status');
+      const listEl = document.getElementById('discovered-list');
+      box.style.display = 'block';
+      statusEl.textContent = 'Querying ' + provId + '...';
+      listEl.innerHTML = '';
+      const res = await fetch('/api/discover-models?provider=' + encodeURIComponent(provId));
+      const data = await res.json();
+      if (!data.ok) { statusEl.textContent = 'Error: ' + (data.error || 'Failed'); return; }
+      statusEl.textContent = 'Found ' + data.total + ' models — click to append to selected lane:';
+      listEl.innerHTML = Object.entries(data.groups || {}).map(([g, items]) =>
+        '<div style="margin-top:8px;"><div class="stat-label">' + esc(g) + ' (' + items.length + ')</div><div class="pill-list">'
+        + items.map(m => '<span class="model-pill"><span>' + esc(m.id) + '</span><button type="button" data-id="' + esc(m.id) + '" onclick="appendDiscovered(this.dataset.id)">+ Add</button></span>').join('')
+        + '</div></div>'
+      ).join('');
+    }
+
+    function appendDiscovered(modelId) {
+      const idx = Number(document.getElementById('discover-target-lane').value || 0);
+      const lane = draftLanes[idx];
+      if (!lane) return;
+      if (!lane.models.includes(modelId)) lane.models.push(modelId);
+      renderLanesEditor();
+    }
+
+    async function saveConfig() {
+      const msg = document.getElementById('save-msg');
+      msg.className = 'msg'; msg.textContent = 'Saving...';
+      const providerSecrets = {}, providerAccounts = {};
+      draftProviders.forEach(p => {
+        if (p.newApiKey && !p.newApiKey.includes('••••')) providerSecrets[p.apiKeyEnv] = p.newApiKey;
+        if (p.type === 'cloudflare' && p.accountId !== undefined) providerAccounts[p.accountIdEnv || 'CLOUDFLARE_ACCOUNT_ID'] = p.accountId;
+      });
+      const res = await fetch('/api/config', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          defaultCooldownMs: Number(document.getElementById('def-cooldown').value) * 1000,
+          maxEvents: Number(document.getElementById('def-max-events').value),
+          providers: draftProviders,
+          providerSecrets, providerAccounts,
+          lanes: draftLanes,
+          localFallback: { enabled: document.getElementById('lf-enabled').checked, baseUrl: document.getElementById('lf-url').value, model: document.getElementById('lf-model').value },
+          alerts: {
+            enabled: document.getElementById('alerts-enabled').checked,
+            smtpHost: document.getElementById('smtp-host').value,
+            smtpPort: Number(document.getElementById('smtp-port').value),
+            smtpUser: document.getElementById('smtp-user').value,
+            from: document.getElementById('alert-from').value,
+            to: document.getElementById('alert-to').value,
+            dailyHour: Number(document.getElementById('alert-hour').value),
+            criticalDebounceMin: Number(document.getElementById('alert-debounce').value),
+          },
+          smtpPass: document.getElementById('smtp-pass').value,
+          proxyApiKey: document.getElementById('proxy-api-key').value || undefined,
+          adminPassword: document.getElementById('admin-password').value || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) { msg.className = 'msg err'; msg.textContent = data.error || 'Failed'; return; }
+      msg.textContent = data.message;
+      render(data.health);
+    }
+
+    function openTestModal() {
+      if (!lastHealth) return;
+      document.getElementById('test-lane-select').innerHTML = lastHealth.lanes.map(l => '<option value="' + esc(l.id) + '">' + esc(l.label) + '</option>').join('');
+      syncTestOptions();
+      document.getElementById('test-output').style.display = 'none';
+      document.getElementById('test-backdrop').style.display = 'flex';
+    }
+    function closeTestModal() { document.getElementById('test-backdrop').style.display = 'none'; }
+
+    function syncTestOptions() {
+      const laneId = document.getElementById('test-lane-select').value;
+      const lane = (lastHealth?.lanes || []).find(l => l.id === laneId);
+      if (!lane) return;
+      document.getElementById('test-target-select').innerHTML = '<option value="LANE">Lane Route (end-to-end failover)</option><option value="ALL">All Models in Lane</option>'
+        + (lane.models || []).map(m => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('');
+      const presets = [...(lastHealth.builtinTestPresets || []), ...(lane.testPresets || [])];
+      document.getElementById('test-preset-select').innerHTML = presets.map(p => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('');
+    }
+
+    async function runTest() {
+      const btn = document.getElementById('test-btn');
+      const out = document.getElementById('test-output');
+      btn.disabled = true; out.style.display = 'block'; out.textContent = 'Running...';
+      document.getElementById('test-status').textContent = 'Testing...';
+      const res = await fetch('/api/test-model', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ laneId: document.getElementById('test-lane-select').value, target: document.getElementById('test-target-select').value, presetId: document.getElementById('test-preset-select').value })
+      });
+      const data = await res.json();
+      if (data.health) render(data.health);
+      out.textContent = (data.results || []).map(r => '=== ' + r.model + ' | HTTP ' + r.status + ' (' + r.ms + 'ms) ===\\n' + r.body).join('\\n\\n');
+      document.getElementById('test-status').textContent = 'Done';
+      btn.disabled = false;
+    }
+
+    async function sendTestEmail() {
+      const msg = document.getElementById('test-email-msg');
+      msg.textContent = 'Sending...';
+      const res = await fetch('/api/test-email', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ smtpHost: document.getElementById('smtp-host').value, smtpPort: Number(document.getElementById('smtp-port').value), smtpUser: document.getElementById('smtp-user').value, smtpPass: document.getElementById('smtp-pass').value, from: document.getElementById('alert-from').value, to: document.getElementById('alert-to').value })
+      });
+      const data = await res.json();
+      msg.textContent = data.ok ? data.message : ('Error: ' + (data.error || 'Failed'));
+    }
+
+    async function resetCooldowns() { const d = await (await fetch('/api/reset-cooldowns',{method:'POST'})).json(); if (d.ok) render(d.health); }
+    async function resetStats() { const d = await (await fetch('/api/reset-stats',{method:'POST'})).json(); if (d.ok) render(d.health); }
+    async function toggleBypass(model) { const d = await (await fetch('/api/toggle-bypass',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model})})).json(); if (d.ok) render(d.health); }
+
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeInspect(); closeConfigModal(); closeTestModal(); } });
+    async function refresh() { if (modalOpen) return; try { const d = await (await fetch('/api/health')).json(); render(d); } catch {} }
+    refresh();
+    setInterval(refresh, 3000);
+  </script>
+</body>
+</html>`;
