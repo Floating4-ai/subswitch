@@ -1944,6 +1944,7 @@ const DASHBOARD_HTML = `<!doctype html>
     .bus-body { display:grid; gap:0; }
     .channel-block { border-top:1px solid #222732; }
     .channel-block:first-child { border-top:none; }
+    .channel-block table { table-layout:fixed; width:100%; }
     .channel-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:8px 14px; background:#141820; border-bottom:1px solid #1f2430; }
     .acc-item { background:#12151b; border:1px solid var(--border); border-radius:9px; overflow:hidden; }
     .acc-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:9px 12px; cursor:pointer; background:#161a22; }
@@ -2346,7 +2347,7 @@ const DASHBOARD_HTML = `<!doctype html>
             + '</div>'
             + '<span class="sub" style="font-size:0.76rem;">' + (l.stats.totalRequests||0) + ' req · ' + fmtTok(l.stats.totalTokens||0) + ' tok</span>'
             + '</div>'
-            + '<table><thead><tr><th style="padding-left:14px;">Provider</th><th>Order</th><th>Model</th><th>Status</th><th>Cooldown</th><th>Hits</th><th>Errors</th><th>Avg ms</th><th>Tokens</th><th style="padding-right:14px;">Action</th></tr></thead>'
+            + '<table><colgroup><col style="width:108px"><col style="width:54px"><col><col style="width:104px"><col style="width:78px"><col style="width:46px"><col style="width:56px"><col style="width:68px"><col style="width:68px"><col style="width:76px"></colgroup><thead><tr><th style="padding-left:14px;">Provider</th><th>Order</th><th>Model</th><th>Status</th><th>Cooldown</th><th>Hits</th><th>Errors</th><th>Avg ms</th><th>Tokens</th><th style="padding-right:14px;">Action</th></tr></thead>'
             + '<tbody>' + mRows + '</tbody></table>'
             + '</div>';
         }).join('');
