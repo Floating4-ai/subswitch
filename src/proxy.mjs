@@ -17,7 +17,7 @@ import {
 } from './config.mjs';
 import { LANE_TEMPLATES } from './templates.mjs';
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -126,7 +126,22 @@ function buildRequestPreview(payload) {
     if (!m || typeof m !== 'object') continue;
     let contentStr = '';
     if (typeof m.content === 'string') contentStr = m.content;
-    else if (m.content != null) contentStr = JSON.stringify(m.content);
+    else if (Array.isArray(m.content)) {
+      contentStr = m.content.map((part) => {
+        if (!part || typeof part !== 'object') return String(part ?? '');
+        if (part.type === 'text') return String(part.text || '');
+        if (part.type === 'image_url') {
+          const rawUrl = String(part.image_url?.url || part.image_url || '');
+          const dataMatch = rawUrl.match(/^data:([^;,]+);base64,([\s\S]*)$/);
+          if (dataMatch) {
+            const kb = Math.max(1, Math.round((dataMatch[2].length * 3) / 4 / 1024));
+            return `[image_url: ${dataMatch[1]} (~${kb} KB)]`;
+          }
+          return `[image_url: ${rawUrl.slice(0, 80)}]`;
+        }
+        return JSON.stringify(part);
+      }).join('\n');
+    } else if (m.content != null) contentStr = JSON.stringify(m.content);
     if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
       contentStr += `${contentStr ? '\n' : ''}[tool_calls: ${m.tool_calls.map((tc) => tc?.function?.name || tc?.id || 'call').join(', ')}]`;
     }
@@ -1099,6 +1114,10 @@ export function createSwitchProxy({
     digestState.requests += 1;
     lastRequestAt = new Date(now()).toISOString();
 
+    const laneBase = lane.bus ? `${lane.bus} / ${lane.label}` : lane.label;
+    const laneTag = taskHint && taskHint.toLowerCase() !== lane.id.toLowerCase()
+      ? `${laneBase} · ${taskHint}`
+      : laneBase;
     const pinnedModel = lane.features?.pinToolCallModel ? findPinnedModel(payload) : null;
     const reqTime = now();
     const { candidates, earliestUntil } = orderCandidates(lane, taskHint, pinnedModel, reqTime);
@@ -1107,7 +1126,7 @@ export function createSwitchProxy({
       ls.failedRequests += 1;
       digestState.failures += 1;
       const retryAfterSec = Number.isFinite(earliestUntil) ? Math.max(1, Math.ceil((earliestUntil - reqTime) / 1000)) : 60;
-      recordEvent('error', `[${lane.label}] All models in cooldown or bypassed; returning 503 (Retry-After: ${retryAfterSec}s)`, { status: 503, lane: lane.id });
+      recordEvent('error', `[${laneTag}] All models in cooldown or bypassed; returning 503 (Retry-After: ${retryAfterSec}s)`, { status: 503, lane: lane.id });
       maybeSendCriticalAlert(`lane_503:${lane.id}`, `Lane unavailable: ${lane.label}`, `All models in "${lane.label}" are cooling down or bypassed.`, [`Retry-After: ${retryAfterSec}s`]);
       return {
         status: 503,
@@ -1152,7 +1171,7 @@ export function createSwitchProxy({
         const ms = now() - attemptStarted;
         recordModelError(lane.id, target.model);
         skippedReasons.push(`${target.model}: network error`);
-        recordEvent('error', `[${lane.label}] Network error on ${target.model} (${ms}ms): ${err.message}`, { model: target.model, ms, lane: lane.id });
+        recordEvent('error', `[${laneTag}] Network error on ${target.model} (${ms}ms): ${err.message}`, { model: target.model, ms, lane: lane.id });
         lastErrorStatus = 502;
         lastErrorBody = JSON.stringify({ error: { message: `Upstream error (${target.model}): ${err.message}` } });
         continue;
@@ -1176,9 +1195,6 @@ export function createSwitchProxy({
           maybeSendCriticalAlert(`ollama_fallback:${lane.id}`, `Local fallback used (${lane.label})`, `Cloud targets were unavailable for "${lane.label}"; served by local Ollama (${target.model}).`, skippedReasons);
         }
 
-        const laneTag = taskHint && taskHint.toLowerCase() !== lane.id.toLowerCase()
-          ? `${lane.label} · ${taskHint}`
-          : lane.label;
         let ev;
         if (i > 0) {
           ls.failovers += 1;
@@ -1225,7 +1241,7 @@ export function createSwitchProxy({
         persistCooldowns();
         const durLabel = formatDurationSeconds(retryMs / 1000);
         skippedReasons.push(`${target.model}: ${upstreamRes.status} (${durLabel})`);
-        recordEvent('rate_limit', `[${lane.label}] Rate limit (${upstreamRes.status}) on ${target.model} → cooldown ${durLabel}`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+        recordEvent('rate_limit', `[${laneTag}] Rate limit (${upstreamRes.status}) on ${target.model} → cooldown ${durLabel}`, { model: target.model, status: upstreamRes.status, lane: lane.id });
         void maybeTriggerAsyncJudge(lane, target, retryMs, hitAt);
         continue;
       }
@@ -1235,7 +1251,7 @@ export function createSwitchProxy({
         cooldownUntil.set(cooldownKey(target), now() + 3_600_000);
         persistCooldowns();
         skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status} (1h cooldown)`);
-        recordEvent('error', `[${lane.label}] HTTP ${upstreamRes.status} on ${target.model} → cooldown 1h, failing over`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+        recordEvent('error', `[${laneTag}] HTTP ${upstreamRes.status} on ${target.model} → cooldown 1h, failing over`, { model: target.model, status: upstreamRes.status, lane: lane.id });
         maybeSendCriticalAlert(`err_${upstreamRes.status}:${target.model}`, `HTTP ${upstreamRes.status} on ${target.model}`, `Placed ${target.model} in 1h cooldown.`, [`Lane: ${lane.label}`, errorText.replace(/\s+/g, ' ').slice(0, 220)]);
         continue;
       }
@@ -1243,7 +1259,7 @@ export function createSwitchProxy({
       if (upstreamRes.status === 400 && errorText.includes('thought_signature') && i < candidates.length - 1) {
         skipGeminiForThoughtSig = true;
         skippedReasons.push(`${target.model}: missing thought_signature`);
-        recordEvent('error', `[${lane.label}] ${target.model} missing thought_signature → skipping Gemini targets`, { model: target.model, status: 400, lane: lane.id });
+        recordEvent('error', `[${laneTag}] ${target.model} missing thought_signature → skipping Gemini targets`, { model: target.model, status: 400, lane: lane.id });
         continue;
       }
 
@@ -1251,7 +1267,7 @@ export function createSwitchProxy({
         ls.failedRequests += 1;
         digestState.failures += 1;
         recordModelError(lane.id, target.model);
-        recordEvent('error', `[${lane.label}] Client error (${upstreamRes.status}) from ${target.model}: ${errorText.replace(/\s+/g, ' ').slice(0, 240)}`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+        recordEvent('error', `[${laneTag}] Client error (${upstreamRes.status}) from ${target.model}: ${errorText.replace(/\s+/g, ' ').slice(0, 240)}`, { model: target.model, status: upstreamRes.status, lane: lane.id });
         return {
           status: upstreamRes.status,
           headers: { 'Content-Type': lastContentType, 'X-Proxy-Model': target.model, 'X-Proxy-Lane': lane.id },
@@ -1261,8 +1277,17 @@ export function createSwitchProxy({
       }
 
       recordModelError(lane.id, target.model);
-      skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status}`);
-      recordEvent('error', `[${lane.label}] Upstream ${upstreamRes.status} on ${target.model}, trying next`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+      if (upstreamRes.status === 503 && config.cooldownOn503 !== false) {
+        const cdMs = Math.max(1000, Number(config.cooldown503Ms) || 30_000);
+        const durLabel = formatDurationSeconds(cdMs / 1000);
+        cooldownUntil.set(cooldownKey(target), now() + cdMs);
+        persistCooldowns();
+        skippedReasons.push(`${target.model}: HTTP 503 (${durLabel})`);
+        recordEvent('error', `[${laneTag}] Upstream 503 on ${target.model} → cooldown ${durLabel}, trying next`, { model: target.model, status: 503, lane: lane.id, taskHint });
+      } else {
+        skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status}`);
+        recordEvent('error', `[${laneTag}] Upstream ${upstreamRes.status} on ${target.model}, trying next`, { model: target.model, status: upstreamRes.status, lane: lane.id, taskHint });
+      }
     }
 
     ls.failedRequests += 1;
@@ -1355,7 +1380,7 @@ export function createSwitchProxy({
         if (sseBuffer) res.write(sseBuffer);
       } finally {
         if (ev) {
-          ev.inspect = { laneId: lane.id, laneLabel: lane.label, taskHint: taskHint || '', model: target.model, status: upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload };
+          ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload };
           if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
         }
         res.end();
@@ -1380,7 +1405,7 @@ export function createSwitchProxy({
     } catch {}
     const finalText = sanitizeJsonResponse(normalizedText, { doStripThought, doSpokenCleanup });
     if (ev) {
-      ev.inspect = { laneId: lane.id, laneLabel: lane.label, taskHint: taskHint || '', model: target.model, status: upstreamRes.status, ms, tokens: msgTokens, request: requestPreview, response: buildResponsePreview(finalText), rawPayload };
+      ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: upstreamRes.status, ms, tokens: msgTokens, request: requestPreview, response: buildResponsePreview(finalText), rawPayload };
       if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
     }
     res.end(finalText);
@@ -1398,6 +1423,8 @@ export function createSwitchProxy({
     const nextConfig = normalizeConfig({
       schemaVersion: 2,
       defaultCooldownMs: body.defaultCooldownMs ?? config.defaultCooldownMs,
+      cooldownOn503: body.cooldownOn503 ?? config.cooldownOn503,
+      cooldown503Ms: body.cooldown503Ms ?? config.cooldown503Ms,
       maxEvents: body.maxEvents ?? config.maxEvents,
       providers: Array.isArray(body.providers) ? body.providers : config.providers,
       localFallback: body.localFallback ?? config.localFallback,
@@ -1904,6 +1931,24 @@ const DASHBOARD_HTML = `<!doctype html>
     .pill-list { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
     .model-pill { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:6px; border:1px solid var(--border); background:#101318; font-family:ui-monospace,monospace; font-size:0.76rem; }
     .model-pill button { padding:2px 6px; font-size:0.7rem; border-radius:4px; background:#262b36; }
+    .view-tabs { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+    .view-tab { padding:7px 15px; font-size:0.84rem; font-weight:600; background:#171a21; color:var(--muted); border:1px solid var(--border); border-radius:8px; cursor:pointer; }
+    .view-tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+    .bus-stack { display:grid; gap:12px; }
+    .bus-card { background:#12151b; border:1px solid #2b3240; border-radius:10px; overflow:hidden; }
+    .bus-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:10px 14px; background:#1a1e27; border-bottom:1px solid #262b36; cursor:pointer; user-select:none; }
+    .bus-head:hover { background:#1f2430; }
+    .bus-head.collapsed { border-bottom:none; }
+    .bus-title { display:flex; align-items:center; gap:8px; font-weight:700; font-size:0.92rem; }
+    .bus-chev { color:var(--muted); font-size:0.82rem; width:14px; display:inline-block; }
+    .bus-body { display:grid; gap:0; }
+    .channel-block { border-top:1px solid #222732; }
+    .channel-block:first-child { border-top:none; }
+    .channel-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:8px 14px; background:#141820; border-bottom:1px solid #1f2430; }
+    .acc-item { background:#12151b; border:1px solid var(--border); border-radius:9px; overflow:hidden; }
+    .acc-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:9px 12px; cursor:pointer; background:#161a22; }
+    .acc-head:hover { background:#1c212b; }
+    .acc-body { padding:12px; border-top:1px solid var(--border); display:grid; gap:8px; }
   </style>
 </head>
 <body>
@@ -1921,7 +1966,7 @@ const DASHBOARD_HTML = `<!doctype html>
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v2.2.0</span>
+          <span id="app-version" class="badge">v2.3.0</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -1934,7 +1979,7 @@ const DASHBOARD_HTML = `<!doctype html>
           <span class="badge"><span class="dot"></span> <span id="active-model-badge">Running: -</span></span>
         </div>
         <div class="header-actions">
-          <button type="button" class="action-btn primary-action" onclick="openConfigModal()">&#9881; Configure</button>
+          <button type="button" class="action-btn primary-action" onclick="openConfigModal()">&#9881; Patch Panel</button>
           <button type="button" class="action-btn test-action" onclick="openTestModal()">Test Models</button>
           <button type="button" class="action-btn warn-action" onclick="resetCooldowns()">Clear Cooldowns</button>
         </div>
@@ -1947,7 +1992,7 @@ const DASHBOARD_HTML = `<!doctype html>
         <button type="button" class="mini" onclick="toggleAbout()">Hide</button>
       </div>
       <ul class="about-list">
-        <li><strong>App-agnostic named lanes:</strong> Define isolated failover chains for any number of apps. Route traffic via <code>/v1/lanes/&lt;id&gt;/chat/completions</code>, <code>x-switch-lane: &lt;id&gt;</code>, or plain <code>/v1/chat/completions</code> (default lane).</li>
+        <li><strong>Signal Buses &amp; Channels:</strong> Group related <strong>Channels</strong> under a <strong>Bus</strong> (e.g. <code>SUB/WAVE</code>, <code>QuintaOS</code>), each with its own model <strong>Chain</strong>. Route via <code>/v1/lanes/&lt;id&gt;/chat/completions</code>, <code>x-switch-lane</code>, <code>model</code> alias, or optional local <strong>Patch Rules</strong>.</li>
         <li><strong>Multi-provider &amp; custom OpenAI-compatible endpoints:</strong> Pool Gemini, Groq, Cloudflare Workers AI, OpenRouter, OpenAI, local Ollama fallback, or add your own compatible provider URLs.</li>
         <li><strong>Shared quota intelligence:</strong> Cooldowns are tracked globally by <code>baseUrl|model</code> and persisted across restarts; failovers handle <code>429</code>, <code>404</code>, <code>401/403</code>, <code>5xx</code>, timeouts, and Gemini <code>thought_signature</code> errors.</li>
         <li><strong>Per-lane policies:</strong> Configure Priority, Round-Robin, or Auto stress rotation, <code>503 + Retry-After</code> vs. local fallback, timeouts, output cleanup, and custom test presets.</li>
@@ -1965,31 +2010,42 @@ const DASHBOARD_HTML = `<!doctype html>
       <div class="card"><div class="stat-label">Failovers</div><div class="stat-value" id="stat-failovers">0</div></div>
     </div>
 
-    <div class="card">
-      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-        <h2 style="margin:0;">Routing Lanes &amp; Priority Chains</h2>
-        <div class="row" id="lane-pills-bar"></div>
+    <div class="row" style="justify-content:space-between;">
+      <div class="view-tabs" id="main-view-tabs">
+        <button type="button" class="view-tab active" data-v="patchbay" onclick="switchViewTab('patchbay')">Patchbay</button>
+        <button type="button" class="view-tab" data-v="monitor" onclick="switchViewTab('monitor')">Monitor</button>
+        <button type="button" class="view-tab" data-v="connect" onclick="switchViewTab('connect')">Connect</button>
       </div>
-      <table>
-        <thead><tr><th>Provider</th><th>Order</th><th>Model</th><th>Status</th><th>Cooldown</th><th>Hits</th><th>Errors</th><th>Avg ms</th><th>Tokens</th><th>Action</th></tr></thead>
-        <tbody id="targets-body"></tbody>
-      </table>
+      <div class="row" id="lane-pills-bar"></div>
     </div>
 
-    <div class="card" id="connect-card">
-      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-        <h2 style="margin:0;">Connect an App</h2>
-        <div class="tab-bar" id="connect-tabs" style="border:none;padding:0;"></div>
+    <div id="view-patchbay" class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:12px;">
+        <h2 style="margin:0;">Signal Buses &amp; Channels</h2>
+        <div class="row">
+          <button type="button" class="mini" onclick="setAllBusesCollapsed(false)">Expand All</button>
+          <button type="button" class="mini" onclick="setAllBusesCollapsed(true)">Collapse All</button>
+        </div>
       </div>
-      <div id="connect-body" class="form-grid"></div>
+      <div id="bus-cards-container" class="bus-stack"></div>
     </div>
 
-    <div class="card">
+    <div id="view-monitor" class="card" style="display:none;">
       <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-        <h2 style="margin:0;">Recent System Actions</h2>
+        <h2 style="margin:0;">Monitor · Recent Activity</h2>
         <div class="row" id="event-filter-bar"></div>
       </div>
-      <div class="events" id="events-list"></div>
+      <div class="events" id="events-list" style="max-height:560px;"></div>
+    </div>
+
+    <div id="view-connect" class="card" id-unused="connect-card" style="display:none;">
+      <div id="connect-card">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+          <h2 style="margin:0;">Connect an App</h2>
+          <div class="tab-bar" id="connect-tabs" style="border:none;padding:0;"></div>
+        </div>
+        <div id="connect-body" class="form-grid"></div>
+      </div>
     </div>
   </div>
 
@@ -2013,26 +2069,28 @@ const DASHBOARD_HTML = `<!doctype html>
   <div id="config-backdrop" class="inspect-backdrop" onclick="if(event.target===this)closeConfigModal()">
     <div class="inspect-modal">
       <div class="row" style="justify-content:space-between;">
-        <strong style="font-size:0.98rem;">Configuration (data/config.json + .env secrets)</strong>
+        <strong style="font-size:0.98rem;">Patch Panel (data/config.json + .env secrets)</strong>
         <button type="button" class="mini" onclick="closeConfigModal()">Close (Esc)</button>
       </div>
       <div class="tab-bar">
-        <button type="button" class="tab-btn active" onclick="switchConfigTab('lanes', this)">Lanes &amp; Discovery</button>
+        <button type="button" class="tab-btn active" onclick="switchConfigTab('lanes', this)">Channels</button>
         <button type="button" class="tab-btn" onclick="switchConfigTab('providers', this)">Providers &amp; Keys</button>
         <button type="button" class="tab-btn" onclick="switchConfigTab('alerts', this)">Alerts (SMTP)</button>
-        <button type="button" class="tab-btn" onclick="switchConfigTab('rules', this)">Task Rules</button>
+        <button type="button" class="tab-btn" onclick="switchConfigTab('rules', this)">Patch Rules</button>
         <button type="button" class="tab-btn" onclick="switchConfigTab('defaults', this)">Defaults &amp; Auth</button>
       </div>
 
       <div id="tab-lanes" class="form-grid">
         <div class="row" style="justify-content:space-between;">
-          <span class="sub">Each lane exposes <code>/v1/lanes/&lt;id&gt;/chat/completions</code> (or <code>x-switch-lane: &lt;id&gt;</code>).</span>
-          <button type="button" class="secondary" onclick="addNewLane()">+ Add Lane</button>
+          <span class="sub">Click a channel to expand. Each exposes <code>/v1/lanes/&lt;id&gt;/chat/completions</code> (or <code>x-switch-lane</code> / <code>model</code> alias).</span>
+          <button type="button" class="secondary" onclick="addNewLane()">+ Add Channel</button>
         </div>
+        <datalist id="bus-datalist"></datalist>
         <div id="lanes-editor-list" class="form-grid"></div>
-        <div style="border-top:1px solid var(--border);padding-top:10px;">
+        <details style="border-top:1px solid var(--border);padding-top:10px;">
+          <summary style="cursor:pointer;color:var(--muted);font-size:0.84rem;font-weight:600;margin-bottom:8px;">Discover &amp; Add Models</summary>
           <div class="row" style="justify-content:space-between;">
-            <label style="margin:0;">Discover &amp; Add Models</label>
+            <label style="margin:0;">Query provider catalog</label>
             <div class="row">
               <select id="discover-provider" style="width:auto;"></select>
               <select id="discover-target-lane" style="width:auto;"></select>
@@ -2043,7 +2101,7 @@ const DASHBOARD_HTML = `<!doctype html>
             <div class="sub" id="discover-status"></div>
             <div id="discovered-list"></div>
           </div>
-        </div>
+        </details>
       </div>
 
       <div id="tab-providers" class="form-grid" style="display:none;">
@@ -2089,6 +2147,10 @@ const DASHBOARD_HTML = `<!doctype html>
           <div><label>Default 429 Cooldown (seconds)</label><input id="def-cooldown" type="number" min="1" /></div>
           <div><label>Max Retained Events</label><input id="def-max-events" type="number" min="20" max="500" /></div>
         </div>
+        <div class="grid" style="border-top:1px solid var(--border);padding-top:10px;align-items:end;">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);padding-bottom:8px;"><input id="def-cooldown-503-enabled" type="checkbox" style="width:auto;" /> Cool down on upstream 503 (overloaded)</label>
+          <div><label>Upstream 503 Cooldown (seconds)</label><input id="def-cooldown-503-sec" type="number" min="1" max="3600" /></div>
+        </div>
         <div class="grid" style="border-top:1px solid var(--border);padding-top:10px;">
           <div><label>PROXY_API_KEY (optional Bearer for /v1/*) <span id="proxy-auth-badge" class="key-badge unset">Off</span></label><input id="proxy-api-key" type="password" placeholder="Leave blank to keep open" /></div>
           <div><label>ADMIN_PASSWORD (optional Basic Auth for UI) <span id="admin-auth-badge" class="key-badge unset">Off</span></label><input id="admin-password" type="password" placeholder="Leave blank to keep open" /></div>
@@ -2129,6 +2191,41 @@ const DASHBOARD_HTML = `<!doctype html>
     let draftLanes = [];
     let draftProviders = [];
     let draftTaskRules = [];
+    let activeViewTab = 'patchbay';
+    let expandedLanes = new Set();
+    let expandedRules = new Set();
+    let collapsedBuses = new Set((() => { try { return JSON.parse(localStorage.getItem('subswitch_collapsed_buses') || '[]'); } catch { return []; } })());
+
+    function saveCollapsedBuses() {
+      try { localStorage.setItem('subswitch_collapsed_buses', JSON.stringify(Array.from(collapsedBuses))); } catch {}
+    }
+    function toggleBusCard(busKey) {
+      if (collapsedBuses.has(busKey)) collapsedBuses.delete(busKey);
+      else collapsedBuses.add(busKey);
+      saveCollapsedBuses();
+      if (lastHealth) render(lastHealth);
+    }
+    function setAllBusesCollapsed(collapse) {
+      if (!lastHealth) return;
+      if (collapse) {
+        const keys = new Set((lastHealth.lanes || []).map(l => String(l.bus || '').trim() || 'Ungrouped'));
+        keys.forEach(k => collapsedBuses.add(k));
+      } else {
+        collapsedBuses.clear();
+      }
+      saveCollapsedBuses();
+      render(lastHealth);
+    }
+    function switchViewTab(tab) {
+      activeViewTab = tab;
+      ['patchbay','monitor','connect'].forEach(t => {
+        const el = document.getElementById('view-' + t);
+        if (el) el.style.display = t === tab ? 'block' : 'none';
+      });
+      document.querySelectorAll('#main-view-tabs .view-tab').forEach(b => {
+        b.classList.toggle('active', b.dataset.v === tab);
+      });
+    }
     let eventFilter = 'all';
     let currentInspectEv = null;
     let modalOpen = false;
@@ -2163,7 +2260,7 @@ const DASHBOARD_HTML = `<!doctype html>
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.2.0');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.3.0');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';
@@ -2183,55 +2280,91 @@ const DASHBOARD_HTML = `<!doctype html>
       document.getElementById('stat-429').textContent = data.stats.rateLimitsHit;
       document.getElementById('stat-failovers').textContent = data.stats.failovers;
 
+      const busGroups = [];
+      const busMap = new Map();
+      const coolingSet = new Map();
+      const hasAnyBus = data.lanes.some(l => String(l.bus || '').trim());
+      for (const l of data.lanes) {
+        const bKey = hasAnyBus ? (String(l.bus || '').trim() || 'Ungrouped') : (l.label || l.id);
+        let grp = busMap.get(bKey);
+        if (!grp) {
+          grp = { name: bKey, color: l.color, channels: [], req: 0, tok: 0, cooling: 0, isSingleUnbused: !hasAnyBus };
+          busMap.set(bKey, grp);
+          busGroups.push(grp);
+        }
+        grp.channels.push(l);
+        grp.req += (l.stats.totalRequests || 0);
+        grp.tok += (l.stats.totalTokens || 0);
+        for (const t of (l.targets || [])) {
+          if (t.status === 'cooldown') {
+            grp.cooling += 1;
+            if (!coolingSet.has(t.model)) coolingSet.set(t.model, t.cooldownRemainingSeconds);
+          }
+        }
+      }
+
       const pillsBar = document.getElementById('lane-pills-bar');
-      pillsBar.innerHTML = data.lanes.map(l => '<span class="badge" style="color:' + esc(l.color) + ';border-color:' + esc(l.color) + '55;">' + esc(l.label) + ': ' + (l.stats.totalRequests||0) + ' req · ' + fmtTok(l.stats.totalTokens||0) + '</span>').join('')
+      pillsBar.innerHTML = busGroups.map(g =>
+        '<span class="badge" style="color:' + esc(g.color) + ';border-color:' + esc(g.color) + '55;">' + esc(g.name) + ': ' + g.req + ' req · ' + fmtTok(g.tok) + '</span>'
+      ).join('')
         + '<span class="badge">Success: ' + data.stats.successRate + '%</span>'
         + '<button type="button" class="mini" onclick="resetStats()">Reset Stats</button>';
 
-      const rows = [];
-      const coolingSet = new Map();
-      for (const l of data.lanes) {
-        const isRr = l.effectiveStrategy === 'round_robin';
-        const stratSuffix = l.strategy === 'auto' ? (isRr ? ' (Auto · Stressed)' : ' (Auto)') : '';
-        const stratText = (isRr ? 'Round-Robin' : 'Priority') + stratSuffix;
-        const stratColor = isRr ? 'var(--red)' : 'var(--green)';
-        const exText = l.onExhausted === 'return_503' ? ' · 503 on exhausted' : '';
-        rows.push('<tr style="background:#12151b;">'
-          + '<td colspan="10" style="padding:7px 8px;border-left:3px solid ' + esc(l.color) + ';">'
-          + '<div class="row" style="justify-content:space-between;gap:8px;">'
-          + '<div class="row" style="gap:8px;">'
-          + '<span class="tag" style="background:' + esc(l.color) + '22;color:' + esc(l.color) + ';">' + esc(l.label) + (l.isDefault ? ' ★' : '') + '</span>'
-          + '<span style="font-size:0.78rem;color:' + stratColor + ';font-weight:600;">' + esc(stratText) + '</span>'
-          + '<span class="sub" style="font-size:0.74rem;">' + esc(exText) + '</span>'
+      const busCardsHtml = busGroups.map(g => {
+        const isCol = collapsedBuses.has(g.name);
+        const chCountLabel = g.channels.length === 1 ? '1 channel' : g.channels.length + ' channels';
+        const coolBadge = g.cooling > 0 ? '<span class="tag rate_limit">' + g.cooling + ' cooling</span>' : '';
+        const channelsHtml = g.channels.map(l => {
+          const isRr = l.effectiveStrategy === 'round_robin';
+          const stratSuffix = l.strategy === 'auto' ? (isRr ? ' (Auto · Stressed)' : ' (Auto)') : '';
+          const stratText = (isRr ? 'Round-Robin' : 'Priority') + stratSuffix;
+          const stratColor = isRr ? 'var(--red)' : 'var(--green)';
+          const exText = l.onExhausted === 'return_503' ? ' · 503 on exhausted' : '';
+          const mRows = (l.targets || []).map(t => {
+            const dotCls = t.status === 'bypassed' ? 'bypassed' : (t.status === 'cooldown' ? 'cooldown' : '');
+            const stTxt = t.status === 'bypassed' ? 'Bypassed' : (t.status === 'cooldown' ? 'Cooldown' : 'Ready');
+            const dem = t.judgePenalty ? ' <span class="tag rate_limit" title="' + esc(t.judgePenalty.reason) + '">Demoted (' + t.judgePenalty.score + ')</span>' : '';
+            const pColor = providerColor(t.provider);
+            return '<tr>'
+              + '<td style="padding-left:14px;"><span class="prov-pill" style="color:' + esc(pColor) + ';border-color:' + esc(pColor) + '55;background:' + esc(pColor) + '1a;">' + esc(t.provider) + '</span></td>'
+              + '<td style="color:var(--muted);">#' + t.priority + '</td>'
+              + '<td><code style="white-space:nowrap;color:' + esc(pColor) + ';border:1px solid ' + esc(pColor) + '44;">' + esc(t.model) + '</code></td>'
+              + '<td><span class="badge"><span class="dot ' + dotCls + '"></span>' + stTxt + '</span>' + dem + '</td>'
+              + '<td>' + (t.status === 'cooldown' ? fmtUptime(t.cooldownRemainingSeconds) : '-') + '</td>'
+              + '<td>' + t.hits + '</td><td>' + t.errors + '</td>'
+              + '<td>' + (t.avgMs != null ? t.avgMs + 'ms' : '-') + '</td>'
+              + '<td>' + fmtTok(t.tokens) + '</td>'
+              + '<td style="padding-right:14px;"><button type="button" class="mini" data-m="' + esc(t.model) + '" onclick="toggleBypass(this.dataset.m)">' + (t.status === 'bypassed' ? 'Enable' : 'Bypass') + '</button></td>'
+              + '</tr>';
+          }).join('');
+          return '<div class="channel-block" style="border-left:3px solid ' + esc(l.color) + ';">'
+            + '<div class="channel-head">'
+            + '<div class="row" style="gap:8px;">'
+            + '<span class="tag" style="background:' + esc(l.color) + '22;color:' + esc(l.color) + ';">' + esc(l.label) + (l.isDefault ? ' ★' : '') + '</span>'
+            + '<span style="font-size:0.78rem;color:' + stratColor + ';font-weight:600;">' + esc(stratText) + '</span>'
+            + '<span class="sub" style="font-size:0.74rem;">' + esc(exText) + '</span>'
+            + '</div>'
+            + '<span class="sub" style="font-size:0.76rem;">' + (l.stats.totalRequests||0) + ' req · ' + fmtTok(l.stats.totalTokens||0) + ' tok</span>'
+            + '</div>'
+            + '<table><thead><tr><th style="padding-left:14px;">Provider</th><th>Order</th><th>Model</th><th>Status</th><th>Cooldown</th><th>Hits</th><th>Errors</th><th>Avg ms</th><th>Tokens</th><th style="padding-right:14px;">Action</th></tr></thead>'
+            + '<tbody>' + mRows + '</tbody></table>'
+            + '</div>';
+        }).join('');
+        return '<div class="bus-card">'
+          + '<div class="bus-head' + (isCol ? ' collapsed' : '') + '" style="border-left:3px solid ' + esc(g.color) + ';" data-b="' + esc(g.name) + '" onclick="toggleBusCard(this.dataset.b)">'
+          + '<div class="bus-title"><span class="bus-chev">' + (isCol ? '▸' : '▾') + '</span><span>' + esc(g.name) + '</span><span class="sub" style="font-weight:500;font-size:0.76rem;">' + chCountLabel + '</span>' + coolBadge + '</div>'
+          + '<span class="sub" style="font-size:0.78rem;">' + g.req + ' req · ' + fmtTok(g.tok) + ' tok</span>'
           + '</div>'
-          + '<span class="sub" style="font-size:0.76rem;">' + (l.stats.totalRequests||0) + ' req · ' + fmtTok(l.stats.totalTokens||0) + ' tok</span>'
-          + '</div></td></tr>');
-        for (const t of (l.targets || [])) {
-          if (t.status === 'cooldown' && !coolingSet.has(t.model)) coolingSet.set(t.model, t.cooldownRemainingSeconds);
-          const dotCls = t.status === 'bypassed' ? 'bypassed' : (t.status === 'cooldown' ? 'cooldown' : '');
-          const stTxt = t.status === 'bypassed' ? 'Bypassed' : (t.status === 'cooldown' ? 'Cooldown' : 'Ready');
-          const dem = t.judgePenalty ? ' <span class="tag rate_limit" title="' + esc(t.judgePenalty.reason) + '">Demoted (' + t.judgePenalty.score + ')</span>' : '';
-          const pColor = providerColor(t.provider);
-          rows.push('<tr>'
-            + '<td style="border-left:3px solid ' + esc(l.color) + '66;"><span class="prov-pill" style="color:' + esc(pColor) + ';border-color:' + esc(pColor) + '55;background:' + esc(pColor) + '1a;">' + esc(t.provider) + '</span></td>'
-            + '<td style="color:var(--muted);">#' + t.priority + '</td>'
-            + '<td><code style="white-space:nowrap;color:' + esc(pColor) + ';border:1px solid ' + esc(pColor) + '44;">' + esc(t.model) + '</code></td>'
-            + '<td><span class="badge"><span class="dot ' + dotCls + '"></span>' + stTxt + '</span>' + dem + '</td>'
-            + '<td>' + (t.status === 'cooldown' ? fmtUptime(t.cooldownRemainingSeconds) : '-') + '</td>'
-            + '<td>' + t.hits + '</td><td>' + t.errors + '</td>'
-            + '<td>' + (t.avgMs != null ? t.avgMs + 'ms' : '-') + '</td>'
-            + '<td>' + fmtTok(t.tokens) + '</td>'
-            + '<td><button type="button" class="mini" data-m="' + esc(t.model) + '" onclick="toggleBypass(this.dataset.m)">' + (t.status === 'bypassed' ? 'Enable' : 'Bypass') + '</button></td>'
-            + '</tr>');
-        }
-      }
+          + (isCol ? '' : '<div class="bus-body">' + channelsHtml + '</div>')
+          + '</div>';
+      });
       if (data.localFallbackState) {
         const lf = data.localFallbackState;
-        rows.push('<tr style="background:#12151b;"><td colspan="10" style="padding:7px 8px;border-left:3px solid var(--green);"><span class="tag recovery">Local Fallback</span> <span class="sub" style="font-size:0.76rem;margin-left:6px;">Used when cloud models are exhausted</span></td></tr>');
         const olColor = providerColor('ollama');
-        rows.push('<tr><td style="border-left:3px solid rgba(52,211,153,0.4);"><span class="prov-pill" style="color:' + esc(olColor) + ';border-color:' + esc(olColor) + '55;background:' + esc(olColor) + '1a;">ollama</span></td><td style="color:var(--muted);">FB</td><td><code style="white-space:nowrap;color:' + esc(olColor) + ';border:1px solid ' + esc(olColor) + '44;">' + esc(lf.model) + '</code></td><td><span class="badge"><span class="dot"></span>' + esc(lf.status) + '</span></td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td><button type="button" class="mini" data-m="' + esc(lf.model) + '" onclick="toggleBypass(this.dataset.m)">' + (lf.status === 'bypassed' ? 'Enable' : 'Bypass') + '</button></td></tr>');
+        busCardsHtml.push('<div class="bus-card"><div class="bus-head" style="cursor:default;border-left:3px solid var(--green);"><div class="bus-title"><span class="tag recovery">Local Fallback</span><span class="sub" style="font-weight:400;font-size:0.76rem;">Used when cloud chains are exhausted</span></div></div>'
+          + '<table><tbody><tr><td style="padding-left:14px;"><span class="prov-pill" style="color:' + esc(olColor) + ';border-color:' + esc(olColor) + '55;background:' + esc(olColor) + '1a;">ollama</span></td><td style="color:var(--muted);">FB</td><td><code style="white-space:nowrap;color:' + esc(olColor) + ';border:1px solid ' + esc(olColor) + '44;">' + esc(lf.model) + '</code></td><td><span class="badge"><span class="dot"></span>' + esc(lf.status) + '</span></td><td>-</td><td style="text-align:right;padding-right:14px;"><button type="button" class="mini" data-m="' + esc(lf.model) + '" onclick="toggleBypass(this.dataset.m)">' + (lf.status === 'bypassed' ? 'Enable' : 'Bypass') + '</button></td></tr></tbody></table></div>');
       }
-      document.getElementById('targets-body').innerHTML = rows.join('');
+      document.getElementById('bus-cards-container').innerHTML = busCardsHtml.join('');
 
       const banner = document.getElementById('cooldown-banner');
       if (coolingSet.size > 0) {
@@ -2352,6 +2485,8 @@ const DASHBOARD_HTML = `<!doctype html>
       draftLanes = JSON.parse(JSON.stringify(lastHealth.config.lanes || []));
       draftProviders = JSON.parse(JSON.stringify(lastHealth.providers || []));
       draftTaskRules = JSON.parse(JSON.stringify(lastHealth.config.taskRules || []));
+      expandedLanes.clear();
+      expandedRules.clear();
       document.getElementById('save-msg').textContent = '';
       document.getElementById('lf-enabled').checked = Boolean(lastHealth.config.localFallback?.enabled);
       document.getElementById('lf-url').value = lastHealth.config.localFallback?.baseUrl || '';
@@ -2369,6 +2504,8 @@ const DASHBOARD_HTML = `<!doctype html>
       smtpBadge.className = 'key-badge ' + (lastHealth.config.alerts?.hasSmtpPass ? 'set' : 'unset');
       smtpBadge.textContent = lastHealth.config.alerts?.hasSmtpPass ? 'Configured' : 'Not set';
       document.getElementById('def-cooldown').value = Math.round((lastHealth.config.defaultCooldownMs || 60000) / 1000);
+      document.getElementById('def-cooldown-503-enabled').checked = lastHealth.config.cooldownOn503 !== false;
+      document.getElementById('def-cooldown-503-sec').value = Math.round((lastHealth.config.cooldown503Ms || 30000) / 1000);
       document.getElementById('def-max-events').value = lastHealth.config.maxEvents || 80;
       const pAuth = document.getElementById('proxy-auth-badge');
       pAuth.className = 'key-badge ' + (lastHealth.system.auth.proxyApiKeySet ? 'set' : 'unset');
@@ -2396,45 +2533,73 @@ const DASHBOARD_HTML = `<!doctype html>
       draftLanes[idx][field] = el.value.split(',').map(s => s.trim()).filter(Boolean);
     }
 
+    function toggleLaneAcc(idx) {
+      if (expandedLanes.has(idx)) expandedLanes.delete(idx);
+      else expandedLanes.add(idx);
+      renderLanesEditor();
+    }
+    function syncBusDatalist() {
+      const dl = document.getElementById('bus-datalist');
+      if (!dl) return;
+      const names = Array.from(new Set(draftLanes.map(l => String(l.bus || '').trim()).filter(Boolean)));
+      dl.innerHTML = names.map(n => '<option value="' + esc(n) + '"></option>').join('');
+    }
     function renderLanesEditor() {
-      document.getElementById('lanes-editor-list').innerHTML = draftLanes.map((l, i) => '<div class="lane-editor">'
-        + '<div class="row" style="justify-content:space-between;">'
-        + '<strong style="color:' + esc(l.color) + ';">' + esc(l.label || l.id) + (l.isDefault ? ' (default)' : '') + '</strong>'
-        + '<div class="row"><label style="display:flex;align-items:center;gap:4px;margin:0;"><input type="radio" name="def-lane" ' + (l.isDefault ? 'checked' : '') + ' onchange="setDefaultLane(' + i + ')" style="width:auto;" /> Default</label>'
-        + (draftLanes.length > 1 ? '<button type="button" class="mini" onclick="removeLane(' + i + ')">Remove</button>' : '')
-        + '</div></div>'
-        + '<div class="grid">'
-        + '<div><label>Label</label><input value="' + esc(l.label) + '" oninput="draftLanes[' + i + '].label=this.value;syncDiscoverSelects()" /></div>'
-        + '<div><label>ID (URL slug)</label><input value="' + esc(l.id) + '" oninput="draftLanes[' + i + '].id=this.value" /></div>'
-        + '<div><label>Strategy</label><select onchange="draftLanes[' + i + '].strategy=this.value">'
-        + '<option value="auto" ' + (l.strategy==='auto'?'selected':'') + '>Auto (Priority→RR)</option>'
-        + '<option value="priority" ' + (l.strategy==='priority'?'selected':'') + '>Priority (Fixed)</option>'
-        + '<option value="round_robin" ' + (l.strategy==='round_robin'?'selected':'') + '>Round-Robin</option>'
-        + '</select></div>'
-        + '<div><label>Badge Color</label><input type="text" value="' + esc(l.color) + '" oninput="draftLanes[' + i + '].color=this.value" /></div>'
-        + '</div>'
-        + '<div><label>Models (comma-separated priority chain)</label><input value="' + esc((l.models||[]).join(',')) + '" data-idx="' + i + '" data-field="models" oninput="updateLaneCsv(this)" /></div>'
-        + '<details><summary>Advanced options (timeout, exhausted behavior, aliases, features)</summary>'
-        + '<div class="grid" style="margin-top:8px;">'
-        + '<div><label>Timeout (seconds)</label><input type="number" min="1" value="' + Math.round((l.timeoutMs||120000)/1000) + '" oninput="draftLanes[' + i + '].timeoutMs=Math.max(1000,Number(this.value)*1000)" /></div>'
-        + '<div><label>When Exhausted</label><select onchange="draftLanes[' + i + '].onExhausted=this.value">'
-        + '<option value="fallback_local" ' + (l.onExhausted==='fallback_local'?'selected':'') + '>Fallback to Ollama</option>'
-        + '<option value="return_503" ' + (l.onExhausted==='return_503'?'selected':'') + '>Return 503 + Retry-After</option>'
-        + '</select></div>'
-        + '<div><label>Legacy Header Aliases (CSV)</label><input value="' + esc((l.aliases||[]).join(',')) + '" data-idx="' + i + '" data-field="aliases" oninput="updateLaneCsv(this)" /></div>'
-        + '<div><label>Judge Model Override</label><input value="' + esc(l.judgeModel||'') + '" oninput="draftLanes[' + i + '].judgeModel=this.value" placeholder="Auto cross-provider" /></div>'
-        + '</div>'
-        + '<div class="row" style="margin-top:8px;gap:14px;">'
-        + ['stripThoughtTags','spokenCleanup','stripCloudflareResponseFormat','normalizeResponseModel','pinToolCallModel','enableAsyncJudge'].map(k =>
-          '<label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" style="width:auto;" ' + (l.features?.[k]?'checked':'') + ' onchange="draftLanes[' + i + '].features.' + k + '=this.checked" /> ' + k + '</label>'
-        ).join('')
-        + '</div></details></div>').join('');
+      syncBusDatalist();
+      document.getElementById('lanes-editor-list').innerHTML = draftLanes.map((l, i) => {
+        const isOpen = expandedLanes.has(i);
+        const busPrefix = l.bus ? '<span class="sub">' + esc(l.bus) + ' /</span> ' : '';
+        const count = (l.models || []).length;
+        return '<div class="acc-item" style="border-left:3px solid ' + esc(l.color) + ';">'
+          + '<div class="acc-head" onclick="toggleLaneAcc(' + i + ')">'
+          + '<div class="row" style="gap:8px;">'
+          + '<span class="bus-chev">' + (isOpen ? '▾' : '▸') + '</span>'
+          + '<strong style="color:' + esc(l.color) + ';">' + busPrefix + esc(l.label || l.id) + (l.isDefault ? ' ★' : '') + '</strong>'
+          + '<span class="sub" style="font-size:0.75rem;">' + esc(l.strategy) + ' · ' + count + (count === 1 ? ' model' : ' models') + '</span>'
+          + '</div>'
+          + '<span class="sub" style="font-size:0.75rem;">' + (isOpen ? 'Hide' : 'Edit') + '</span>'
+          + '</div>'
+          + (isOpen ? '<div class="acc-body">'
+            + '<div class="row" style="justify-content:space-between;">'
+            + '<label style="display:flex;align-items:center;gap:4px;margin:0;"><input type="radio" name="def-lane" ' + (l.isDefault ? 'checked' : '') + ' onchange="setDefaultLane(' + i + ')" style="width:auto;" /> Default channel</label>'
+            + (draftLanes.length > 1 ? '<button type="button" class="mini" onclick="removeLane(' + i + ')">Remove</button>' : '')
+            + '</div>'
+            + '<div class="grid">'
+            + '<div><label>Bus (optional group)</label><input list="bus-datalist" value="' + esc(l.bus || '') + '" oninput="draftLanes[' + i + '].bus=this.value;syncBusDatalist()" placeholder="e.g. QuintaOS" /></div>'
+            + '<div><label>Channel Label</label><input value="' + esc(l.label) + '" oninput="draftLanes[' + i + '].label=this.value;syncDiscoverSelects()" /></div>'
+            + '<div><label>ID (URL slug)</label><input value="' + esc(l.id) + '" oninput="draftLanes[' + i + '].id=this.value" /></div>'
+            + '<div><label>Strategy</label><select onchange="draftLanes[' + i + '].strategy=this.value">'
+            + '<option value="auto" ' + (l.strategy==='auto'?'selected':'') + '>Auto (Priority→RR)</option>'
+            + '<option value="priority" ' + (l.strategy==='priority'?'selected':'') + '>Priority (Fixed)</option>'
+            + '<option value="round_robin" ' + (l.strategy==='round_robin'?'selected':'') + '>Round-Robin</option>'
+            + '</select></div>'
+            + '<div><label>Badge Color</label><input type="text" value="' + esc(l.color) + '" oninput="draftLanes[' + i + '].color=this.value" /></div>'
+            + '</div>'
+            + '<div><label>Signal Chain (comma-separated models)</label><input value="' + esc((l.models||[]).join(',')) + '" data-idx="' + i + '" data-field="models" oninput="updateLaneCsv(this)" /></div>'
+            + '<details><summary>Advanced options (timeout, exhausted behavior, aliases, features)</summary>'
+            + '<div class="grid" style="margin-top:8px;">'
+            + '<div><label>Timeout (seconds)</label><input type="number" min="1" value="' + Math.round((l.timeoutMs||120000)/1000) + '" oninput="draftLanes[' + i + '].timeoutMs=Math.max(1000,Number(this.value)*1000)" /></div>'
+            + '<div><label>When Exhausted</label><select onchange="draftLanes[' + i + '].onExhausted=this.value">'
+            + '<option value="fallback_local" ' + (l.onExhausted==='fallback_local'?'selected':'') + '>Fallback to Ollama</option>'
+            + '<option value="return_503" ' + (l.onExhausted==='return_503'?'selected':'') + '>Return 503 + Retry-After</option>'
+            + '</select></div>'
+            + '<div><label>Aliases (CSV)</label><input value="' + esc((l.aliases||[]).join(',')) + '" data-idx="' + i + '" data-field="aliases" oninput="updateLaneCsv(this)" /></div>'
+            + '<div><label>Judge Model Override</label><input value="' + esc(l.judgeModel||'') + '" oninput="draftLanes[' + i + '].judgeModel=this.value" placeholder="Auto cross-provider" /></div>'
+            + '</div>'
+            + '<div class="row" style="margin-top:8px;gap:14px;">'
+            + ['stripThoughtTags','spokenCleanup','stripCloudflareResponseFormat','normalizeResponseModel','pinToolCallModel','enableAsyncJudge'].map(k =>
+              '<label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" style="width:auto;" ' + (l.features?.[k]?'checked':'') + ' onchange="draftLanes[' + i + '].features.' + k + '=this.checked" /> ' + k + '</label>'
+            ).join('')
+            + '</div></details></div>' : '')
+          + '</div>';
+      }).join('');
     }
 
     function setDefaultLane(idx) { draftLanes.forEach((l, i) => l.isDefault = i === idx); renderLanesEditor(); }
     function addNewLane() {
       const n = draftLanes.length + 1;
-      draftLanes.push({ id:'lane-'+n, label:'Lane '+n, color:'#a78bfa', isDefault:false, aliases:[], models:[], strategy:'priority', onExhausted:'fallback_local', timeoutMs:120000, judgeModel:'', features:{ stripThoughtTags:true, spokenCleanup:false, stripCloudflareResponseFormat:false, normalizeResponseModel:false, pinToolCallModel:true, enableAsyncJudge:false }, taskOverrides:{}, testPresets:[] });
+      draftLanes.push({ id:'channel-'+n, label:'Channel '+n, bus:'', color:'#a78bfa', isDefault:false, aliases:[], models:[], strategy:'priority', onExhausted:'fallback_local', timeoutMs:120000, judgeModel:'', features:{ stripThoughtTags:true, spokenCleanup:false, stripCloudflareResponseFormat:false, normalizeResponseModel:false, pinToolCallModel:true, enableAsyncJudge:false }, taskOverrides:{}, testPresets:[] });
+      expandedLanes.add(draftLanes.length - 1);
       renderLanesEditor(); syncDiscoverSelects();
     }
     function removeLane(idx) {
@@ -2444,32 +2609,49 @@ const DASHBOARD_HTML = `<!doctype html>
       renderLanesEditor(); syncDiscoverSelects();
     }
 
+    function toggleRuleAcc(idx) {
+      if (expandedRules.has(idx)) expandedRules.delete(idx);
+      else expandedRules.add(idx);
+      renderTaskRulesEditor();
+    }
     function renderTaskRulesEditor() {
       const el = document.getElementById('rules-editor-list');
       if (!el) return;
       if (!draftTaskRules.length) {
-        el.innerHTML = '<div class="sub">No rules configured. Explicit URL path, <code>x-switch-lane</code> header, and <code>model</code> routing still apply.</div>';
+        el.innerHTML = '<div class="sub">No patch rules configured. Explicit URL path, <code>x-switch-lane</code> header, and <code>model</code> routing still apply.</div>';
         return;
       }
-      const laneOpts = '<option value="">(keep default lane, label only)</option>' + draftLanes.map(l => '<option value="' + esc(l.id) + '">' + esc(l.label) + '</option>').join('');
-      el.innerHTML = draftTaskRules.map((r, i) => '<div class="lane-editor">'
-        + '<div class="row" style="justify-content:space-between;">'
-        + '<label style="display:flex;align-items:center;gap:6px;margin:0;"><input type="checkbox" style="width:auto;" ' + (r.enabled !== false ? 'checked' : '') + ' onchange="draftTaskRules[' + i + '].enabled=this.checked" /> Rule #' + (i + 1) + '</label>'
-        + '<button type="button" class="mini" onclick="removeTaskRule(' + i + ')">Remove</button>'
-        + '</div>'
-        + '<div class="grid">'
-        + '<div><label>Match text (substring)</label><input value="' + esc(r.pattern || '') + '" oninput="draftTaskRules[' + i + '].pattern=this.value" placeholder="e.g. classify mood" /></div>'
-        + '<div><label>Match field</label><select onchange="draftTaskRules[' + i + '].matchField=this.value">'
-        + '<option value="messages" ' + ((r.matchField||'messages')==='messages'?'selected':'') + '>Messages</option>'
-        + '<option value="tools" ' + (r.matchField==='tools'?'selected':'') + '>Tool names</option>'
-        + '<option value="any" ' + (r.matchField==='any'?'selected':'') + '>Messages + Tools</option>'
-        + '</select></div>'
-        + '<div><label>Route to lane</label><select data-r="' + i + '" onchange="draftTaskRules[' + i + '].lane=this.value">' + laneOpts.replace('value="' + esc(r.lane || '') + '"', 'value="' + esc(r.lane || '') + '" selected') + '</select></div>'
-        + '<div><label>Display label</label><input value="' + esc(r.label || '') + '" oninput="draftTaskRules[' + i + '].label=this.value" placeholder="e.g. tagging" /></div>'
-        + '</div></div>').join('');
+      const laneOpts = '<option value="">(keep default channel, label only)</option>' + draftLanes.map(l => '<option value="' + esc(l.id) + '">' + esc((l.bus ? l.bus + ' / ' : '') + l.label) + '</option>').join('');
+      el.innerHTML = draftTaskRules.map((r, i) => {
+        const isOpen = expandedRules.has(i);
+        const summaryPat = r.pattern ? '<code>' + esc(r.pattern) + '</code>' : '<span class="sub">(empty)</span>';
+        const summaryTarget = r.label || r.lane || 'default';
+        return '<div class="acc-item">'
+          + '<div class="acc-head" onclick="toggleRuleAcc(' + i + ')">'
+          + '<div class="row" style="gap:8px;">'
+          + '<span class="bus-chev">' + (isOpen ? '▾' : '▸') + '</span>'
+          + '<input type="checkbox" style="width:auto;" ' + (r.enabled !== false ? 'checked' : '') + ' onclick="event.stopPropagation()" onchange="draftTaskRules[' + i + '].enabled=this.checked" />'
+          + '<span>' + summaryPat + ' <span class="sub">→ ' + esc(summaryTarget) + '</span></span>'
+          + '</div>'
+          + '<div class="row" style="gap:8px;"><span class="sub" style="font-size:0.75rem;">' + (isOpen ? 'Hide' : 'Edit') + '</span><button type="button" class="mini" onclick="event.stopPropagation();removeTaskRule(' + i + ')">Remove</button></div>'
+          + '</div>'
+          + (isOpen ? '<div class="acc-body">'
+            + '<div class="grid">'
+            + '<div><label>Match text (substring)</label><input value="' + esc(r.pattern || '') + '" oninput="draftTaskRules[' + i + '].pattern=this.value" placeholder="e.g. classify mood" /></div>'
+            + '<div><label>Match field</label><select onchange="draftTaskRules[' + i + '].matchField=this.value">'
+            + '<option value="messages" ' + ((r.matchField||'messages')==='messages'?'selected':'') + '>Messages</option>'
+            + '<option value="tools" ' + (r.matchField==='tools'?'selected':'') + '>Tool names</option>'
+            + '<option value="any" ' + (r.matchField==='any'?'selected':'') + '>Messages + Tools</option>'
+            + '</select></div>'
+            + '<div><label>Route to channel</label><select data-r="' + i + '" onchange="draftTaskRules[' + i + '].lane=this.value">' + laneOpts.replace('value="' + esc(r.lane || '') + '"', 'value="' + esc(r.lane || '') + '" selected') + '</select></div>'
+            + '<div><label>Display label</label><input value="' + esc(r.label || '') + '" oninput="draftTaskRules[' + i + '].label=this.value" placeholder="e.g. tagging" /></div>'
+            + '</div></div>' : '')
+          + '</div>';
+      }).join('');
     }
     function addTaskRule() {
       draftTaskRules.push({ id: 'rule-' + (draftTaskRules.length + 1), pattern: '', lane: '', label: '', matchField: 'messages', enabled: true });
+      expandedRules.add(draftTaskRules.length - 1);
       renderTaskRulesEditor();
     }
     function removeTaskRule(idx) {
@@ -2539,6 +2721,8 @@ const DASHBOARD_HTML = `<!doctype html>
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({
           defaultCooldownMs: Number(document.getElementById('def-cooldown').value) * 1000,
+          cooldownOn503: document.getElementById('def-cooldown-503-enabled').checked,
+          cooldown503Ms: Math.max(1, Number(document.getElementById('def-cooldown-503-sec').value || 30)) * 1000,
           maxEvents: Number(document.getElementById('def-max-events').value),
           providers: draftProviders,
           providerSecrets, providerAccounts,

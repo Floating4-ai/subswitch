@@ -235,6 +235,7 @@ export function normalizeLane(raw, idx = 0) {
   return {
     id,
     label,
+    bus: String(raw.bus || '').trim(),
     color: String(raw.color || '#60a5fa').trim(),
     isDefault: Boolean(raw.isDefault),
     aliases,
@@ -308,6 +309,10 @@ export function normalizeConfig(raw = {}) {
     defaultCooldownMs: Number.isFinite(Number(raw.defaultCooldownMs)) && Number(raw.defaultCooldownMs) >= 1000
       ? Number(raw.defaultCooldownMs)
       : 60_000,
+    cooldownOn503: raw.cooldownOn503 !== false,
+    cooldown503Ms: Number.isFinite(Number(raw.cooldown503Ms)) && Number(raw.cooldown503Ms) >= 1000
+      ? Math.min(3_600_000, Math.round(Number(raw.cooldown503Ms)))
+      : 30_000,
     maxEvents: Number.isFinite(Number(raw.maxEvents)) && Number(raw.maxEvents) >= 20
       ? Math.min(500, Math.round(Number(raw.maxEvents)))
       : 80,
@@ -336,6 +341,8 @@ export function buildDefaultConfig() {
   return normalizeConfig({
     schemaVersion: 2,
     defaultCooldownMs: 60_000,
+    cooldownOn503: true,
+    cooldown503Ms: 30_000,
     maxEvents: 80,
     providers: BUILTIN_PROVIDERS,
     localFallback: { enabled: false, baseUrl: '', model: '' },
@@ -354,6 +361,7 @@ export function buildDefaultConfig() {
       {
         id: 'default',
         label: 'Default',
+        bus: '',
         color: '#60a5fa',
         isDefault: true,
         aliases: [],
