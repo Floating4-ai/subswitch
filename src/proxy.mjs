@@ -1317,6 +1317,7 @@ export function createSwitchProxy({
     }
 
     const { lane, taskHint } = selectLaneAndTask(req, pathLaneId, payload?.model || '', payload);
+    const laneBase = lane.bus ? `${lane.bus} / ${lane.label}` : lane.label;
     const result = await executeLaneRequest(lane, taskHint, payload, req.headers.authorization || '');
 
     if (!result.upstreamRes) {
@@ -1691,6 +1692,12 @@ export function createSwitchProxy({
     const seen = new Set();
     const data = [];
     for (const l of (laneId ? [lane] : config.lanes)) {
+      for (const alias of [l.id, ...(Array.isArray(l.aliases) ? l.aliases : [])]) {
+        const clean = String(alias || '').trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        data.push({ id: clean, object: 'model', created: 0, owned_by: l.id });
+      }
       for (const m of l.models) {
         if (seen.has(m)) continue;
         seen.add(m);
@@ -2088,7 +2095,7 @@ const DASHBOARD_HTML = `<!doctype html>
         </div>
         <datalist id="bus-datalist"></datalist>
         <div id="lanes-editor-list" class="form-grid"></div>
-        <details style="border-top:1px solid var(--border);padding-top:10px;">
+        <details open style="border-top:1px solid var(--border);padding-top:10px;">
           <summary style="cursor:pointer;color:var(--muted);font-size:0.84rem;font-weight:600;margin-bottom:8px;">Discover &amp; Add Models</summary>
           <div class="row" style="justify-content:space-between;">
             <label style="margin:0;">Query provider catalog</label>
@@ -2099,7 +2106,10 @@ const DASHBOARD_HTML = `<!doctype html>
             </div>
           </div>
           <div id="discovered-box" style="display:none;margin-top:8px;padding:10px;background:#12151b;border:1px solid var(--border);border-radius:8px;max-height:220px;overflow-y:auto;">
-            <div class="sub" id="discover-status"></div>
+            <div class="row" style="justify-content:space-between;gap:8px;">
+              <div class="sub" id="discover-status"></div>
+              <button type="button" class="mini" id="discover-copy-btn" style="display:none;" onclick="copyAllDiscovered(this)">Copy All</button>
+            </div>
             <div id="discovered-list"></div>
           </div>
         </details>
@@ -2683,17 +2693,27 @@ const DASHBOARD_HTML = `<!doctype html>
       renderProvidersEditor(); syncDiscoverSelects();
     }
 
+    let lastDiscoveredIds = [];
+    function copyAllDiscovered(btn) {
+      if (!lastDiscoveredIds.length) return;
+      copyField(lastDiscoveredIds.join('\\n'), btn);
+    }
     async function discoverModels() {
       const provId = document.getElementById('discover-provider').value;
       const box = document.getElementById('discovered-box');
       const statusEl = document.getElementById('discover-status');
       const listEl = document.getElementById('discovered-list');
+      const copyBtn = document.getElementById('discover-copy-btn');
       box.style.display = 'block';
       statusEl.textContent = 'Querying ' + provId + '...';
       listEl.innerHTML = '';
+      lastDiscoveredIds = [];
+      if (copyBtn) copyBtn.style.display = 'none';
       const res = await fetch('/api/discover-models?provider=' + encodeURIComponent(provId));
       const data = await res.json();
       if (!data.ok) { statusEl.textContent = 'Error: ' + (data.error || 'Failed'); return; }
+      lastDiscoveredIds = (data.models || []).map(m => m.id);
+      if (copyBtn && lastDiscoveredIds.length) copyBtn.style.display = 'inline-flex';
       statusEl.textContent = 'Found ' + data.total + ' models — click to append to selected lane:';
       listEl.innerHTML = Object.entries(data.groups || {}).map(([g, items]) =>
         '<div style="margin-top:8px;"><div class="stat-label">' + esc(g) + ' (' + items.length + ')</div><div class="pill-list">'
