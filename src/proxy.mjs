@@ -16,6 +16,9 @@ import {
   normalizeTestPreset,
 } from './config.mjs';
 import { LANE_TEMPLATES } from './templates.mjs';
+import { classifyUpstreamError, ERROR_CLASSES } from './errors.mjs';
+import { resolveRoute, inspectRequestCapabilities, MATCHED_BY } from './router.mjs';
+import { validateConfig } from './validate.mjs';
 
 const APP_VERSION = '2.3.0';
 
@@ -310,6 +313,55 @@ export function createSwitchProxy({
         cooldownUntil.set(key, until);
       }
     }
+  }
+
+  const logFormat = String(secrets.LOG_FORMAT || process.env.LOG_FORMAT || '').trim().toLowerCase();
+  const logBodies = String(secrets.LOG_BODIES || process.env.LOG_BODIES || 'false').trim().toLowerCase() === 'true';
+
+  function redactSecrets(obj) {
+    if (!obj || typeof obj !== 'object') return obj;
+    if (Array.isArray(obj)) return obj.map(redactSecrets);
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      const lower = k.toLowerCase();
+      if (lower === 'authorization' || lower === 'api_key' || lower === 'apikey' || lower.includes('secret') || lower.includes('password') || lower === 'x-api-key') {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = redactSecrets(v);
+      }
+    }
+    return out;
+  }
+
+  function emitJsonlLog(entry) {
+    if (logFormat !== 'jsonl') return;
+    try {
+      const line = JSON.stringify(redactSecrets({ ts: new Date(now()).toISOString(), ...entry }));
+      if (logger && typeof logger.log === 'function') logger.log(line);
+      else console.log(line);
+    } catch {}
+  }
+
+  function getTargetCapabilities(target, lane) {
+    const globalCaps = (config.modelCapabilities && typeof config.modelCapabilities === 'object') ? config.modelCapabilities : {};
+    const laneCaps = (lane?.modelCapabilities && typeof lane.modelCapabilities === 'object') ? lane.modelCapabilities : {};
+    return {
+      ...(globalCaps[target.model] || {}),
+      ...(globalCaps[target.upstreamModel] || {}),
+      ...(laneCaps[target.model] || {}),
+      ...(laneCaps[target.upstreamModel] || {}),
+    };
+  }
+
+  function checkCapabilityCompatibility(caps, reqCaps) {
+    const reasons = [];
+    if (!caps || typeof caps !== 'object' || !reqCaps) return { compatible: true, reasons };
+    if (reqCaps.requiresTools && caps.supportsTools === false) reasons.push('missing_tool_support');
+    if (reqCaps.requiresJson && caps.supportsJson === false) reasons.push('missing_json_support');
+    if (Number.isFinite(caps.contextWindow) && caps.contextWindow > 0 && reqCaps.estimatedTokens > caps.contextWindow) {
+      reasons.push('context_window');
+    }
+    return { compatible: reasons.length === 0, reasons };
   }
 
   let lastJudgeAt = 0;
@@ -1108,7 +1160,9 @@ export function createSwitchProxy({
     return false;
   }
 
-  async function executeLaneRequest(lane, taskHint, payload, authHeaderFallback = '') {
+  async function executeLaneRequest(lane, taskHint, payload, authHeaderFallback = '', meta = {}) {
+    const requestId = meta.requestId || crypto.randomUUID();
+    const matchedBy = meta.matchedBy || MATCHED_BY.DEFAULT;
     const ls = getLaneStats(lane.id);
     ls.totalRequests += 1;
     digestState.requests += 1;
@@ -1126,18 +1180,32 @@ export function createSwitchProxy({
       ls.failedRequests += 1;
       digestState.failures += 1;
       const retryAfterSec = Number.isFinite(earliestUntil) ? Math.max(1, Math.ceil((earliestUntil - reqTime) / 1000)) : 60;
-      recordEvent('error', `[${laneTag}] All models in cooldown or bypassed; returning 503 (Retry-After: ${retryAfterSec}s)`, { status: 503, lane: lane.id });
+      recordEvent('error', `[${laneTag}] All models in cooldown or bypassed; returning 503 (Retry-After: ${retryAfterSec}s)`, { status: 503, lane: lane.id, requestId });
       maybeSendCriticalAlert(`lane_503:${lane.id}`, `Lane unavailable: ${lane.label}`, `All models in "${lane.label}" are cooling down or bypassed.`, [`Retry-After: ${retryAfterSec}s`]);
       return {
         status: 503,
-        headers: { 'Content-Type': 'application/json', 'Retry-After': String(retryAfterSec), 'X-Proxy-Lane': lane.id },
+        headers: {
+          'Content-Type': 'application/json',
+          'Retry-After': String(retryAfterSec),
+          'X-Proxy-Lane': lane.id,
+          'x-switch-request-id': requestId,
+          'x-switch-matched-by': matchedBy,
+          'x-switch-fallback': 'false',
+          'x-switch-degraded': 'true',
+          'x-switch-degraded-reason': 'all_cooling_down',
+        },
         body: JSON.stringify({ error: { message: `All models in lane "${lane.id}" are currently in cooldown or bypassed`, type: 'service_unavailable', retry_after_seconds: retryAfterSec } }),
         sse: false,
       };
     }
 
+    const reqCaps = inspectRequestCapabilities(payload);
+    const capabilityPolicy = lane.capabilityPolicy === 'strict' ? 'strict' : 'best-effort';
+    const attempts = [];
     const skippedReasons = [];
     let skipGeminiForThoughtSig = false;
+    let lastDegradedReason = '';
+    let attemptedCount = 0;
     let lastErrorStatus = 502;
     let lastErrorBody = JSON.stringify({ error: { message: `All upstream targets failed for lane "${lane.id}"` } });
     let lastContentType = 'application/json';
@@ -1154,6 +1222,22 @@ export function createSwitchProxy({
         continue;
       }
 
+      const targetCaps = getTargetCapabilities(target, lane);
+      const compat = checkCapabilityCompatibility(targetCaps, reqCaps);
+      let capDegradedReason = '';
+      if (!compat.compatible) {
+        if (capabilityPolicy === 'strict') {
+          const reason = compat.reasons[0] || 'capability_mismatch';
+          lastDegradedReason = reason;
+          skippedReasons.push(`${target.model}: skipped (${reason})`);
+          attempts.push({ provider: target.provider, model: target.model, status: null, errorClass: 'CAPABILITY_MISMATCH', latencyMs: 0, cooldownTriggered: false, skipped: true, reason });
+          recordEvent('config', `[${laneTag}] Skipped ${target.model} (${reason}; strict policy)`, { model: target.model, lane: lane.id, requestId });
+          continue;
+        }
+        capDegradedReason = compat.reasons[0] || 'capability_mismatch';
+      }
+
+      attemptedCount += 1;
       const outgoingBody = JSON.stringify(sanitizePayloadForTarget(payload, target, lane));
       const headers = { 'Content-Type': 'application/json' };
       if (target.apiKey) headers.Authorization = `Bearer ${target.apiKey}`;
@@ -1168,10 +1252,13 @@ export function createSwitchProxy({
         upstreamRes = await fetchImpl(`${target.baseUrl}/chat/completions`, { method: 'POST', headers, body: outgoingBody, signal: controller.signal });
       } catch (err) {
         clearTimeout(timer);
+        const cls = classifyUpstreamError({ status: 0, error: err });
+        lastDegradedReason = cls.reason;
         const ms = now() - attemptStarted;
+        attempts.push({ provider: target.provider, model: target.model, status: 0, errorClass: cls.errorClass, latencyMs: ms, cooldownTriggered: false });
         recordModelError(lane.id, target.model);
-        skippedReasons.push(`${target.model}: network error`);
-        recordEvent('error', `[${laneTag}] Network error on ${target.model} (${ms}ms): ${err.message}`, { model: target.model, ms, lane: lane.id });
+        skippedReasons.push(`${target.model}: ${cls.reason}`);
+        recordEvent('error', `[${laneTag}] ${cls.errorClass} on ${target.model} (${ms}ms): ${err.message}`, { model: target.model, ms, lane: lane.id, requestId, errorClass: cls.errorClass });
         lastErrorStatus = 502;
         lastErrorBody = JSON.stringify({ error: { message: `Upstream error (${target.model}): ${err.message}` } });
         continue;
@@ -1180,6 +1267,7 @@ export function createSwitchProxy({
 
       if (upstreamRes.ok) {
         const ms = now() - attemptStarted;
+        attempts.push({ provider: target.provider, model: target.model, status: upstreamRes.status, errorClass: null, latencyMs: ms, cooldownTriggered: false });
         recordModelHit(lane.id, target.model, ms);
         ls.successfulRequests += 1;
         digestState.successes += 1;
@@ -1195,21 +1283,47 @@ export function createSwitchProxy({
           maybeSendCriticalAlert(`ollama_fallback:${lane.id}`, `Local fallback used (${lane.label})`, `Cloud targets were unavailable for "${lane.label}"; served by local Ollama (${target.model}).`, skippedReasons);
         }
 
+        const isFallback = i > 0;
+        const isDegraded = isFallback || Boolean(target.isLocalFallback) || Boolean(capDegradedReason);
+        const degradedReason = isDegraded ? (capDegradedReason || lastDegradedReason || (target.isLocalFallback ? 'local_fallback' : 'fallback')) : '';
+
+        emitJsonlLog({
+          requestId,
+          channel: lane.id,
+          matchedBy,
+          provider: target.provider,
+          modelUsed: target.model,
+          fallback: isFallback,
+          chainIndex: i,
+          degraded: isDegraded,
+          degradedReason,
+          attempts,
+          ...(logBodies ? { requestBody: payload } : {}),
+        });
+
         let ev;
-        if (i > 0) {
+        if (isFallback) {
           ls.failovers += 1;
           digestState.failovers += 1;
           lastSwapAt = new Date(now()).toISOString();
-          ev = recordEvent('failover', `[${laneTag}] failover to ${target.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: target.model, ms, lane: lane.id, taskHint });
+          ev = recordEvent('failover', `[${laneTag}] failover to ${target.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: target.model, ms, lane: lane.id, taskHint, requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
         } else {
-          ev = recordEvent('success', `[${laneTag}] → ${target.model} (${ms}ms, ${transport})`, { model: target.model, ms, lane: lane.id, taskHint });
+          ev = recordEvent('success', `[${laneTag}] → ${target.model} (${ms}ms, ${transport})`, { model: target.model, ms, lane: lane.id, taskHint, requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
         }
 
         const resHeaders = {
           'Content-Type': upstreamRes.headers.get('content-type') || 'application/json',
           'X-Proxy-Model': target.model,
           'X-Proxy-Lane': lane.id,
+          'x-switch-request-id': requestId,
+          'x-switch-matched-by': matchedBy,
+          'x-switch-provider': target.provider,
+          'x-switch-model-used': target.model,
+          'x-switch-fallback': String(isFallback),
+          'x-switch-chain-index': String(i),
+          'x-switch-degraded': String(isDegraded),
         };
+        if (degradedReason) resHeaders['x-switch-degraded-reason'] = degradedReason;
         if (upstreamRes.headers.get('cache-control')) resHeaders['Cache-Control'] = upstreamRes.headers.get('cache-control');
 
         const isSse = resHeaders['Content-Type'].includes('text/event-stream');
@@ -1223,15 +1337,35 @@ export function createSwitchProxy({
           ms,
           requestPreview,
           rawPayload: payload,
+          requestId,
+          matchedBy,
+          attempts,
         };
       }
 
+      const attemptMs = now() - attemptStarted;
       const errorText = await upstreamRes.text();
       lastErrorStatus = upstreamRes.status;
       lastErrorBody = errorText;
       lastContentType = upstreamRes.headers.get('content-type') || 'application/json';
 
-      if (isRateLimitResponse(upstreamRes.status, errorText)) {
+      if (upstreamRes.status === 400 && errorText.includes('thought_signature') && i < candidates.length - 1) {
+        skipGeminiForThoughtSig = true;
+        lastDegradedReason = 'missing_thought_signature';
+        attempts.push({ provider: target.provider, model: target.model, status: 400, errorClass: ERROR_CLASSES.INVALID_REQUEST, latencyMs: attemptMs, cooldownTriggered: false });
+        skippedReasons.push(`${target.model}: missing thought_signature`);
+        recordEvent('error', `[${laneTag}] ${target.model} missing thought_signature → skipping Gemini targets`, { model: target.model, status: 400, lane: lane.id, requestId });
+        continue;
+      }
+
+      const cls = classifyUpstreamError({
+        status: upstreamRes.status,
+        bodyText: errorText,
+        cooldownOn503: config.cooldownOn503 !== false,
+      });
+      lastDegradedReason = cls.reason;
+
+      if (cls.errorClass === ERROR_CLASSES.RATE_LIMIT) {
         ls.rateLimitsHit += 1;
         digestState.rateLimits += 1;
         recordModelError(lane.id, target.model);
@@ -1239,70 +1373,104 @@ export function createSwitchProxy({
         const hitAt = now();
         cooldownUntil.set(cooldownKey(target), hitAt + retryMs);
         persistCooldowns();
+        attempts.push({ provider: target.provider, model: target.model, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: true });
         const durLabel = formatDurationSeconds(retryMs / 1000);
         skippedReasons.push(`${target.model}: ${upstreamRes.status} (${durLabel})`);
-        recordEvent('rate_limit', `[${laneTag}] Rate limit (${upstreamRes.status}) on ${target.model} → cooldown ${durLabel}`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+        recordEvent('rate_limit', `[${laneTag}] Rate limit (${upstreamRes.status}) on ${target.model} → cooldown ${durLabel}`, { model: target.model, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass });
         void maybeTriggerAsyncJudge(lane, target, retryMs, hitAt);
         continue;
       }
 
-      if ((upstreamRes.status === 404 || upstreamRes.status === 401 || upstreamRes.status === 403) && i < candidates.length - 1) {
+      if (cls.errorClass === ERROR_CLASSES.AUTH_CONFIG && i < candidates.length - 1) {
         recordModelError(lane.id, target.model);
         cooldownUntil.set(cooldownKey(target), now() + 3_600_000);
         persistCooldowns();
+        attempts.push({ provider: target.provider, model: target.model, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: true });
         skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status} (1h cooldown)`);
-        recordEvent('error', `[${laneTag}] HTTP ${upstreamRes.status} on ${target.model} → cooldown 1h, failing over`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+        recordEvent('error', `[${laneTag}] HTTP ${upstreamRes.status} on ${target.model} → cooldown 1h, failing over`, { model: target.model, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass });
         maybeSendCriticalAlert(`err_${upstreamRes.status}:${target.model}`, `HTTP ${upstreamRes.status} on ${target.model}`, `Placed ${target.model} in 1h cooldown.`, [`Lane: ${lane.label}`, errorText.replace(/\s+/g, ' ').slice(0, 220)]);
         continue;
       }
 
-      if (upstreamRes.status === 400 && errorText.includes('thought_signature') && i < candidates.length - 1) {
-        skipGeminiForThoughtSig = true;
-        skippedReasons.push(`${target.model}: missing thought_signature`);
-        recordEvent('error', `[${laneTag}] ${target.model} missing thought_signature → skipping Gemini targets`, { model: target.model, status: 400, lane: lane.id });
-        continue;
-      }
-
-      if (upstreamRes.status >= 400 && upstreamRes.status < 500) {
+      if (!cls.shouldFailover) {
         ls.failedRequests += 1;
         digestState.failures += 1;
         recordModelError(lane.id, target.model);
-        recordEvent('error', `[${laneTag}] Client error (${upstreamRes.status}) from ${target.model}: ${errorText.replace(/\s+/g, ' ').slice(0, 240)}`, { model: target.model, status: upstreamRes.status, lane: lane.id });
+        attempts.push({ provider: target.provider, model: target.model, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: false });
+        emitJsonlLog({ requestId, channel: lane.id, matchedBy, provider: target.provider, modelUsed: target.model, fallback: i > 0, chainIndex: i, degraded: false, degradedReason: '', attempts, ...(logBodies ? { requestBody: payload } : {}) });
+        recordEvent('error', `[${laneTag}] ${cls.errorClass} (${upstreamRes.status}) from ${target.model}: ${errorText.replace(/\s+/g, ' ').slice(0, 240)}`, { model: target.model, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass, attempts });
         return {
           status: upstreamRes.status,
-          headers: { 'Content-Type': lastContentType, 'X-Proxy-Model': target.model, 'X-Proxy-Lane': lane.id },
+          headers: {
+            'Content-Type': lastContentType,
+            'X-Proxy-Model': target.model,
+            'X-Proxy-Lane': lane.id,
+            'x-switch-request-id': requestId,
+            'x-switch-matched-by': matchedBy,
+            'x-switch-provider': target.provider,
+            'x-switch-model-used': target.model,
+            'x-switch-fallback': String(i > 0),
+            'x-switch-chain-index': String(i),
+            'x-switch-degraded': 'false',
+          },
           body: errorText,
           sse: false,
         };
       }
 
       recordModelError(lane.id, target.model);
-      if (upstreamRes.status === 503 && config.cooldownOn503 !== false) {
+      const shortCooldown = Boolean(cls.shouldCooldown && cls.cooldownKind === 'short');
+      attempts.push({ provider: target.provider, model: target.model, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: shortCooldown });
+      if (shortCooldown) {
         const cdMs = Math.max(1000, Number(config.cooldown503Ms) || 30_000);
         const durLabel = formatDurationSeconds(cdMs / 1000);
         cooldownUntil.set(cooldownKey(target), now() + cdMs);
         persistCooldowns();
-        skippedReasons.push(`${target.model}: HTTP 503 (${durLabel})`);
-        recordEvent('error', `[${laneTag}] Upstream 503 on ${target.model} → cooldown ${durLabel}, trying next`, { model: target.model, status: 503, lane: lane.id, taskHint });
+        skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status} (${durLabel})`);
+        recordEvent('error', `[${laneTag}] Upstream ${upstreamRes.status} on ${target.model} → cooldown ${durLabel}, trying next`, { model: target.model, status: upstreamRes.status, lane: lane.id, taskHint, requestId, errorClass: cls.errorClass });
       } else {
         skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status}`);
-        recordEvent('error', `[${laneTag}] Upstream ${upstreamRes.status} on ${target.model}, trying next`, { model: target.model, status: upstreamRes.status, lane: lane.id, taskHint });
+        recordEvent('error', `[${laneTag}] Upstream ${upstreamRes.status} on ${target.model}, trying next`, { model: target.model, status: upstreamRes.status, lane: lane.id, taskHint, requestId, errorClass: cls.errorClass });
       }
     }
 
     ls.failedRequests += 1;
     digestState.failures += 1;
-    if (lane.onExhausted === 'return_503') {
+    emitJsonlLog({ requestId, channel: lane.id, matchedBy, provider: null, modelUsed: null, fallback: false, degraded: true, degradedReason: lastDegradedReason || 'exhausted', attempts, ...(logBodies ? { requestBody: payload } : {}) });
+    if (lane.onExhausted === 'return_503' || (capabilityPolicy === 'strict' && attemptedCount === 0)) {
       const retryAfterSec = 60;
+      const reason = lastDegradedReason || (attemptedCount === 0 ? 'capability_mismatch' : 'exhausted');
       return {
         status: 503,
-        headers: { 'Content-Type': 'application/json', 'Retry-After': String(retryAfterSec), 'X-Proxy-Lane': lane.id },
-        body: JSON.stringify({ error: { message: `All models in lane "${lane.id}" failed or are in cooldown`, type: 'service_unavailable', retry_after_seconds: retryAfterSec } }),
+        headers: {
+          'Content-Type': 'application/json',
+          'Retry-After': String(retryAfterSec),
+          'X-Proxy-Lane': lane.id,
+          'x-switch-request-id': requestId,
+          'x-switch-matched-by': matchedBy,
+          'x-switch-fallback': 'false',
+          'x-switch-degraded': 'true',
+          'x-switch-degraded-reason': reason,
+        },
+        body: JSON.stringify({ error: { message: attemptedCount === 0 ? `No compatible models in lane "${lane.id}" satisfy request capabilities (${reason})` : `All models in lane "${lane.id}" failed or are in cooldown`, type: 'service_unavailable', retry_after_seconds: retryAfterSec } }),
         sse: false,
       };
     }
     maybeSendCriticalAlert(`all_down:${lane.id}`, `All targets failed (${lane.label})`, `SUB/SWITCH exhausted all candidates for "${lane.label}" (HTTP ${lastErrorStatus}).`, skippedReasons);
-    return { status: lastErrorStatus, headers: { 'Content-Type': lastContentType, 'X-Proxy-Lane': lane.id }, body: lastErrorBody, sse: false };
+    return {
+      status: lastErrorStatus,
+      headers: {
+        'Content-Type': lastContentType,
+        'X-Proxy-Lane': lane.id,
+        'x-switch-request-id': requestId,
+        'x-switch-matched-by': matchedBy,
+        'x-switch-fallback': 'false',
+        'x-switch-degraded': 'true',
+        'x-switch-degraded-reason': lastDegradedReason || 'exhausted',
+      },
+      body: lastErrorBody,
+      sse: false,
+    };
   }
 
   async function handleChatCompletions(req, res, pathLaneId = '') {
@@ -1316,9 +1484,12 @@ export function createSwitchProxy({
       return;
     }
 
-    const { lane, taskHint } = selectLaneAndTask(req, pathLaneId, payload?.model || '', payload);
+    const route = resolveRoute(config, { pathLaneId, headers: req.headers, body: payload });
+    const lane = route.selectedChannel || getDefaultLane();
+    const taskHint = route.taskHint;
+    const requestId = crypto.randomUUID();
     const laneBase = lane.bus ? `${lane.bus} / ${lane.label}` : lane.label;
-    const result = await executeLaneRequest(lane, taskHint, payload, req.headers.authorization || '');
+    const result = await executeLaneRequest(lane, taskHint, payload, req.headers.authorization || '', { requestId, matchedBy: route.matchedBy });
 
     if (!result.upstreamRes) {
       res.writeHead(result.status, result.headers);
@@ -1326,8 +1497,7 @@ export function createSwitchProxy({
       return;
     }
 
-    res.writeHead(result.status, result.headers);
-    const { upstreamRes, target, ev, ms, requestPreview, rawPayload } = result;
+    const { upstreamRes, target, ev, ms, requestPreview, rawPayload, matchedBy } = result;
     const doStripThought = lane.features?.stripThoughtTags !== false;
     const doSpokenCleanup = Boolean(lane.features?.spokenCleanup);
 
@@ -1338,6 +1508,23 @@ export function createSwitchProxy({
       let inThought = false;
       let sseAcc = '';
       let sseTokens = 0;
+      let headersFlushed = false;
+      let streamError = null;
+      const pendingLines = [];
+
+      const flushHeadersAndPending = () => {
+        if (headersFlushed) return;
+        headersFlushed = true;
+        res.writeHead(result.status, result.headers);
+        for (const pLine of pendingLines) res.write(pLine);
+        pendingLines.length = 0;
+      };
+
+      const emitLine = (text) => {
+        if (headersFlushed) res.write(text);
+        else pendingLines.push(text);
+      };
+
       try {
         while (true) {
           const { done, value } = await reader.read();
@@ -1349,6 +1536,10 @@ export function createSwitchProxy({
             if (line.startsWith('data: ') && line !== 'data: [DONE]') {
               try {
                 const chunkObj = JSON.parse(line.slice(6));
+                if (chunkObj?.error) {
+                  streamError = chunkObj.error.message || JSON.stringify(chunkObj.error);
+                  throw new Error(streamError);
+                }
                 rememberToolCallMetadata(chunkObj, target.model);
                 if (chunkObj?.usage) {
                   const tok = extractTokens(chunkObj);
@@ -1356,6 +1547,8 @@ export function createSwitchProxy({
                   recordModelTokens(lane.id, target.model, tok);
                 }
                 const delta = chunkObj?.choices?.[0]?.delta;
+                const hasContentDelta = delta && typeof delta.content === 'string' && delta.content.length > 0;
+                const hasToolDelta = delta && Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0;
                 if (delta && typeof delta.content === 'string') {
                   let c = delta.content;
                   if (doStripThought && c.includes('<thought>')) {
@@ -1370,24 +1563,56 @@ export function createSwitchProxy({
                   }
                   if (sseAcc.length < 1800) sseAcc += c;
                   delta.content = c;
-                  res.write(`data: ${JSON.stringify(chunkObj)}\n`);
+                  emitLine(`data: ${JSON.stringify(chunkObj)}\n`);
+                  if (!headersFlushed && (c.length > 0 || hasToolDelta)) flushHeadersAndPending();
                   continue;
                 }
-              } catch {}
+                if (!headersFlushed && (hasContentDelta || hasToolDelta)) flushHeadersAndPending();
+              } catch (parseOrStreamErr) {
+                if (streamError) throw parseOrStreamErr;
+              }
+            } else if (line === 'data: [DONE]') {
+              emitLine(`${line}\n`);
+              flushHeadersAndPending();
+              continue;
             }
-            res.write(`${line}\n`);
+            emitLine(`${line}\n`);
           }
         }
-        if (sseBuffer) res.write(sseBuffer);
+        if (sseBuffer) emitLine(sseBuffer);
+        flushHeadersAndPending();
+      } catch (err) {
+        const errMsg = err?.message || 'Upstream stream interrupted';
+        recordModelError(lane.id, target.model);
+        cooldownUntil.set(cooldownKey(target), now() + Math.max(5000, Math.min(30_000, Number(config.cooldown503Ms) || 30_000)));
+        persistCooldowns();
+        recordEvent('error', `[${laneBase}] Stream error on ${target.model} (${headersFlushed ? 'post-first-chunk, terminated cleanly' : 'pre-first-chunk'}): ${errMsg}`, { model: target.model, lane: lane.id, requestId, matchedBy });
+        if (!headersFlushed) {
+          res.writeHead(502, {
+            'Content-Type': 'application/json',
+            'x-switch-request-id': requestId,
+            'x-switch-matched-by': matchedBy,
+            'x-switch-provider': target.provider,
+            'x-switch-model-used': target.model,
+            'x-switch-degraded': 'true',
+            'x-switch-degraded-reason': 'stream_error_pre_chunk',
+          });
+          res.end(JSON.stringify({ error: { message: `Stream failed before first chunk (${target.model}): ${errMsg}`, type: 'upstream_stream_error' } }));
+          return;
+        }
+        res.write(`event: error\ndata: ${JSON.stringify({ error: { message: `Stream interrupted on ${target.model}: ${errMsg}`, type: 'upstream_stream_error' } })}\n\n`);
+        res.write('data: [DONE]\n\n');
       } finally {
         if (ev) {
-          ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload };
+          ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: streamError ? 502 : upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload };
           if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
         }
         res.end();
       }
       return;
     }
+
+    res.writeHead(result.status, result.headers);
 
     const rawText = await upstreamRes.text();
     let msgTokens = 0;
@@ -1421,7 +1646,7 @@ export function createSwitchProxy({
       return;
     }
 
-    const nextConfig = normalizeConfig({
+    const rawCandidate = {
       schemaVersion: 2,
       defaultCooldownMs: body.defaultCooldownMs ?? config.defaultCooldownMs,
       cooldownOn503: body.cooldownOn503 ?? config.cooldownOn503,
@@ -1432,8 +1657,9 @@ export function createSwitchProxy({
       alerts: body.alerts ?? config.alerts,
       lanes: Array.isArray(body.lanes) ? body.lanes : config.lanes,
       taskRules: Array.isArray(body.taskRules) ? body.taskRules : config.taskRules,
-    });
+    };
 
+    const nextSecretsPreview = { ...secrets };
     const secretUpdates = {};
     if (body.providerSecrets && typeof body.providerSecrets === 'object') {
       for (const [envKey, val] of Object.entries(body.providerSecrets)) {
@@ -1441,7 +1667,7 @@ export function createSwitchProxy({
         if (!cleanEnv) continue;
         const s = String(val ?? '').trim();
         if (s && !s.includes('••••')) {
-          secrets[cleanEnv] = s;
+          nextSecretsPreview[cleanEnv] = s;
           secretUpdates[cleanEnv] = s;
         }
       }
@@ -1451,37 +1677,50 @@ export function createSwitchProxy({
         const cleanEnv = String(envKey || '').trim().toUpperCase();
         if (!cleanEnv) continue;
         const s = String(val ?? '').trim();
-        secrets[cleanEnv] = s;
+        nextSecretsPreview[cleanEnv] = s;
         secretUpdates[cleanEnv] = s;
       }
     }
     if (typeof body.smtpPass === 'string' && body.smtpPass.trim() && !body.smtpPass.includes('••••')) {
-      secrets.SMTP_PASS = body.smtpPass.trim();
-      secretUpdates.SMTP_PASS = secrets.SMTP_PASS;
+      nextSecretsPreview.SMTP_PASS = body.smtpPass.trim();
+      secretUpdates.SMTP_PASS = nextSecretsPreview.SMTP_PASS;
     }
+    let nextProxyKey = activeProxyKey;
     if (typeof body.proxyApiKey === 'string') {
       const s = body.proxyApiKey.trim();
       if (!s.includes('••••')) {
-        activeProxyKey = s;
-        secrets.PROXY_API_KEY = s;
+        nextProxyKey = s;
+        nextSecretsPreview.PROXY_API_KEY = s;
         secretUpdates.PROXY_API_KEY = s;
       }
     }
+    let nextAdminPass = activeAdminPass;
     if (typeof body.adminPassword === 'string') {
       const s = body.adminPassword.trim();
       if (!s.includes('••••')) {
-        activeAdminPass = s;
-        secrets.ADMIN_PASSWORD = s;
+        nextAdminPass = s;
+        nextSecretsPreview.ADMIN_PASSWORD = s;
         secretUpdates.ADMIN_PASSWORD = s;
       }
     }
 
+    const validation = validateConfig(rawCandidate, { env: nextSecretsPreview });
+    if (!validation.ok) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: false,
+        error: validation.errors[0],
+        errors: validation.errors,
+        warnings: validation.warnings,
+      }));
+      return;
+    }
+
+    const nextConfig = normalizeConfig(rawCandidate);
+    Object.assign(secrets, secretUpdates);
+    activeProxyKey = nextProxyKey;
+    activeAdminPass = nextAdminPass;
     config = nextConfig;
-    cooldownUntil.clear();
-    judgePenalties.clear();
-    cooldownHistory.clear();
-    rrCursors.clear();
-    stressRoundRobinLanes.clear();
     persistCooldowns();
 
     let note = 'Applied live';
@@ -1495,9 +1734,9 @@ export function createSwitchProxy({
       note = `Applied live, save warning: ${err.message}`;
     }
 
-    recordEvent('config', `${note} (${config.lanes.length} lane(s), ${config.providers.length} provider(s))`);
+    recordEvent('config', `${note} (${config.lanes.length} lane(s), ${config.providers.length} provider(s))${validation.warnings.length ? ` · ${validation.warnings.length} warning(s)` : ''}`);
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, message: note, health: buildHealthPayload() }));
+    res.end(JSON.stringify({ ok: true, message: note, warnings: validation.warnings, health: buildHealthPayload() }));
   }
 
   async function handleSavePreset(req, res) {
@@ -1676,6 +1915,38 @@ export function createSwitchProxy({
         const group = prov.id === 'openrouter' ? (rawId.endsWith(':free') ? 'OpenRouter Free' : 'OpenRouter Paid') : `${prov.label} Models`;
         candidates.push({ id: `${prov.id}:${rawId}`, displayName: m.name || rawId, group });
       }
+      if (prov.id === 'ollama' || baseUrl.includes(':11434')) {
+        const ollamaRoot = baseUrl.replace(/\/v1\/?$/, '');
+        const capLimit = Math.min(candidates.length, 25);
+        await Promise.all(candidates.slice(0, capLimit).map(async (c) => {
+          const rawName = c.id.startsWith(`${prov.id}:`) ? c.id.slice(prov.id.length + 1) : c.id;
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 2500);
+          try {
+            const showRes = await fetchImpl(`${ollamaRoot}/api/show`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: rawName }),
+              signal: ctrl.signal,
+            });
+            if (!showRes || !showRes.ok) return;
+            const showData = await showRes.json();
+            const capsArr = Array.isArray(showData?.capabilities) ? showData.capabilities : [];
+            const supportsTools = capsArr.includes('tools');
+            let contextWindow = null;
+            const info = showData?.model_info && typeof showData.model_info === 'object' ? showData.model_info : {};
+            for (const [k, v] of Object.entries(info)) {
+              if (k.endsWith('.context_length') && Number.isFinite(Number(v)) && Number(v) > 0) {
+                contextWindow = Number(v);
+                break;
+              }
+            }
+            c.capabilities = { supportsTools, ...(contextWindow ? { contextWindow } : {}) };
+          } catch {} finally {
+            clearTimeout(t);
+          }
+        }));
+      }
       candidates.sort((a, b) => a.id.localeCompare(b.id));
       const groups = {};
       for (const c of candidates) (groups[c.group] ||= []).push(c);
@@ -1841,6 +2112,56 @@ export function createSwitchProxy({
     }
     if (req.method === 'GET' && urlPath === '/api/discover-models') {
       await handleDiscoverModels(req, res);
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/debug/route') {
+      const raw = await readRequestBody(req);
+      let input = {};
+      try { input = JSON.parse(raw || '{}'); } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+        return;
+      }
+      const routePath = String(input.path || '');
+      const pathMatch = routePath.match(/^\/(?:v1\/)?lanes\/([^/]+)\/chat\/completions$/);
+      const pathLaneId = pathMatch ? decodeURIComponent(pathMatch[1]) : String(input.pathLaneId || '');
+      const route = resolveRoute(
+        config,
+        { pathLaneId, headers: input.headers || {}, body: input.body || {} },
+        {
+          buildCandidateChain: (ch, reqCaps) => {
+            const currentTime = now();
+            return resolveLaneTargets(ch).map((t, idx) => {
+              const until = cooldownUntil.get(cooldownKey(t)) || 0;
+              const caps = getTargetCapabilities(t, ch);
+              const compat = checkCapabilityCompatibility(caps, reqCaps);
+              return {
+                index: idx,
+                provider: t.provider,
+                model: t.model,
+                bypassed: bypassedModels.has(t.model),
+                cooldownRemainingSeconds: Math.max(0, Math.ceil((until - currentTime) / 1000)),
+                status: bypassedModels.has(t.model) ? 'bypassed' : until > currentTime ? 'cooldown' : 'ready',
+                capabilities: caps,
+                compatible: compat.compatible,
+                incompatibleReasons: compat.reasons,
+              };
+            });
+          },
+        }
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: true,
+        selectedChannel: route.selectedChannel ? route.selectedChannel.id : null,
+        selectedChannelLabel: route.selectedChannel ? route.selectedChannel.label : null,
+        matchedBy: route.matchedBy,
+        matchedRule: route.matchedRule,
+        taskHint: route.taskHint,
+        ignoredSignals: route.ignoredSignals,
+        capabilities: route.capabilities,
+        candidateChain: route.candidateChain,
+      }));
       return;
     }
 
@@ -2069,6 +2390,8 @@ const DASHBOARD_HTML = `<!doctype html>
       <div class="row" id="save-preset-row" style="border-top:1px solid var(--border);padding-top:10px;display:none;">
         <input id="preset-name-input" type="text" placeholder="Preset name (e.g. smoke-test)" style="max-width:260px;" />
         <button type="button" class="secondary" onclick="saveInspectedAsPreset()">Save as Test Preset</button>
+        <button type="button" class="secondary" onclick="copyInspectedAsCurl(this)">Copy as curl</button>
+        <button type="button" class="secondary" onclick="exportInspectedJsonl()">Export JSONL</button>
         <span class="sub" id="save-preset-msg"></span>
       </div>
     </div>
@@ -2482,6 +2805,40 @@ const DASHBOARD_HTML = `<!doctype html>
       const data = await res.json();
       msg.textContent = data.ok ? 'Saved preset "' + label + '"!' : (data.error || 'Failed');
       if (data.ok && data.health) render(data.health);
+    }
+
+    function copyInspectedAsCurl(btn) {
+      if (!currentInspectEv?.inspect?.rawPayload) return;
+      const ins = currentInspectEv.inspect;
+      const url = window.location.origin + '/v1/lanes/' + encodeURIComponent(ins.laneId || 'default') + '/chat/completions';
+      const payload = JSON.stringify(ins.rawPayload).replace(/'/g, "'\\\\''");
+      const cmd = "curl -sS '" + url + "' -H 'Content-Type: application/json' -H 'Authorization: Bearer <PROXY_API_KEY>' -d '" + payload + "'";
+      copyField(cmd, btn);
+      const msg = document.getElementById('save-preset-msg');
+      if (msg) msg.textContent = 'Copied curl command (key redacted).';
+    }
+
+    function exportInspectedJsonl() {
+      const events = (lastHealth?.recentEvents || []).filter(ev => ev.inspect);
+      const lines = events.map(ev => JSON.stringify({
+        ts: ev.timestamp,
+        requestId: ev.requestId || ev.id,
+        channel: ev.lane || ev.inspect?.laneId || '',
+        matchedBy: ev.matchedBy || '',
+        model: ev.model || ev.inspect?.model || '',
+        status: ev.inspect?.status || ev.status || null,
+        latencyMs: ev.ms || ev.inspect?.ms || null,
+        degraded: Boolean(ev.degraded),
+        degradedReason: ev.degradedReason || '',
+        type: ev.type,
+        message: ev.message,
+      })).join('\\n') + '\\n';
+      const blob = new Blob([lines], { type: 'application/x-ndjson' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'subswitch-events.jsonl';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
 
     function switchConfigTab(tab, btn) {

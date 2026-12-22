@@ -14,6 +14,7 @@ import {
 } from './config.mjs';
 import { createSwitchProxy } from './proxy.mjs';
 import { createUpdateChecker } from './updates.mjs';
+import { validateConfig } from './validate.mjs';
 
 const APP_VERSION = '2.3.0';
 
@@ -27,6 +28,20 @@ const mergedEnv = { ...process.env, ...fileEnv };
 
 const port = Number(mergedEnv.PORT || 8787);
 const host = mergedEnv.HOST || '0.0.0.0';
+
+if (process.argv.includes('--check')) {
+  const rawCfg = readJsonFile(configFilePath, null);
+  const candidate = rawCfg ?? loadOrMigrateConfig({ configFilePath, fileEnv }).config;
+  const result = validateConfig(candidate, { env: mergedEnv });
+  for (const w of result.warnings) console.warn(`[check] WARN: ${w}`);
+  for (const e of result.errors) console.error(`[check] ERROR: ${e}`);
+  if (result.ok) {
+    console.log(`[check] OK: ${configFilePath} (${result.warnings.length} warning(s))`);
+    process.exit(0);
+  }
+  console.error(`[check] FAILED: ${result.errors.length} error(s), ${result.warnings.length} warning(s)`);
+  process.exit(1);
+}
 
 const { config, migrated, created } = loadOrMigrateConfig({ configFilePath, fileEnv });
 

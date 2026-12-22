@@ -14,6 +14,7 @@
   },
   "homepage": "https://github.com/Floating4-ai/subswitch",
   "scripts": {
-    "start": "node src/server.mjs"
+    "start": "node src/server.mjs",
+    "test": "node --test"
   }
 }

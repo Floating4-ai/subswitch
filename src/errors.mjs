@@ -1,0 +1,179 @@
+/**
+ * Pure 6-class upstream error taxonomy for SUB/SWITCH.
+ *
+ * Maps every upstream failure (HTTP status + response body, or thrown error)
+ * deterministically to routing and cooldown decisions without side effects.
+ */
+
+export const ERROR_CLASSES = Object.freeze({
+  RATE_LIMIT: 'RATE_LIMIT',
+  TRANSIENT_UPSTREAM: 'TRANSIENT_UPSTREAM',
+  CONTEXT_LENGTH: 'CONTEXT_LENGTH',
+  CONTENT_FILTER: 'CONTENT_FILTER',
+  INVALID_REQUEST: 'INVALID_REQUEST',
+  AUTH_CONFIG: 'AUTH_CONFIG',
+});
+
+const RATE_LIMIT_RE = /\b(resource_exhausted|rate_limit(?:_exceeded)?|rate limit|insufficient_quota|quota|too many requests)\b/i;
+const CONTEXT_LENGTH_RE = /\b(context_length_exceeded|context length|maximum context|token limit|too many tokens|prompt is too long|reduce the length|context window)\b/i;
+const CONTENT_FILTER_RE = /\b(content_filter|content filter|safety|blocked by|moderation|policy violation|prohibited_content)\b/i;
+
+function extractFinishReason(bodyText) {
+  if (!bodyText || typeof bodyText !== 'string') return '';
+  try {
+    const parsed = JSON.parse(bodyText);
+    const reason = parsed?.choices?.[0]?.finish_reason;
+    return typeof reason === 'string' ? reason.toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+function extractErrorCodeOrType(bodyText) {
+  if (!bodyText || typeof bodyText !== 'string') return '';
+  try {
+    const parsed = JSON.parse(bodyText);
+    const err = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+    return [err?.code, err?.type, err?.status]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join(' ')
+      .toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Classify an upstream LLM response or network/timeout error into one of 6 classes.
+ *
+ * @param {object} input
+ * @param {number} [input.status=0] - HTTP status code (0 for network/abort errors).
+ * @param {string} [input.bodyText=''] - Raw upstream response body text.
+ * @param {Error|null} [input.error=null] - Thrown error for network/timeout failures.
+ * @param {boolean} [input.cooldownOn503=true] - Whether HTTP 503 triggers a short cooldown.
+ * @param {number} [input.candidateContextWindow=0] - Context window of the failed target (if known).
+ * @param {number} [input.nextMaxContextWindow=0] - Largest context window among remaining candidates (if known).
+ * @returns {{
+ *   errorClass: string,
+ *   shouldCooldown: boolean,
+ *   cooldownKind: 'none'|'rate_limit'|'short'|'long',
+ *   shouldFailover: boolean,
+ *   triggerAlert: boolean,
+ *   reason: string,
+ * }}
+ */
+export function classifyUpstreamError({
+  status = 0,
+  bodyText = '',
+  error = null,
+  cooldownOn503 = true,
+  candidateContextWindow = 0,
+  nextMaxContextWindow = 0,
+} = {}) {
+  const numStatus = Number(status) || 0;
+  const text = typeof bodyText === 'string' ? bodyText : String(bodyText ?? '');
+  const lower = text.toLowerCase();
+  const codeMeta = extractErrorCodeOrType(text);
+  const finishReason = extractFinishReason(text);
+
+  // 1. Network / connection / TTFB timeout errors
+  if (numStatus === 0 || error) {
+    const errMsg = String(error?.message || error?.name || text || 'network_error');
+    const isTimeout = error?.name === 'AbortError' || /timeout|timed out|etimedout/i.test(errMsg);
+    return {
+      errorClass: ERROR_CLASSES.TRANSIENT_UPSTREAM,
+      shouldCooldown: false,
+      cooldownKind: 'none',
+      shouldFailover: true,
+      triggerAlert: false,
+      reason: isTimeout ? 'timeout' : 'network_error',
+    };
+  }
+
+  // 2. RATE_LIMIT: HTTP 429 or quota/rate-limit signals on 403/503/body
+  if (
+    numStatus === 429 ||
+    codeMeta.includes('rate_limit') ||
+    codeMeta.includes('insufficient_quota') ||
+    codeMeta.includes('resource_exhausted') ||
+    ((numStatus === 403 || numStatus === 503 || numStatus === 400) && RATE_LIMIT_RE.test(lower))
+  ) {
+    return {
+      errorClass: ERROR_CLASSES.RATE_LIMIT,
+      shouldCooldown: true,
+      cooldownKind: 'rate_limit',
+      shouldFailover: true,
+      triggerAlert: false,
+      reason: numStatus === 429 ? '429' : 'rate_limit',
+    };
+  }
+
+  // 3. CONTENT_FILTER: finish_reason or explicit filter refusal (pass through, do not failover)
+  if (
+    finishReason === 'content_filter' ||
+    codeMeta.includes('content_filter') ||
+    ((numStatus === 200 || numStatus === 400 || numStatus === 422) && CONTENT_FILTER_RE.test(lower))
+  ) {
+    return {
+      errorClass: ERROR_CLASSES.CONTENT_FILTER,
+      shouldCooldown: false,
+      cooldownKind: 'none',
+      shouldFailover: false,
+      triggerAlert: false,
+      reason: 'content_filter',
+    };
+  }
+
+  // 4. CONTEXT_LENGTH: conditional failover only when a larger-context target is available
+  if (
+    (numStatus === 400 || numStatus === 413 || numStatus === 422) &&
+    (codeMeta.includes('context_length') || CONTEXT_LENGTH_RE.test(lower))
+  ) {
+    const hasLargerTarget =
+      Number(nextMaxContextWindow) > 0 &&
+      Number(nextMaxContextWindow) > Number(candidateContextWindow || 0);
+    return {
+      errorClass: ERROR_CLASSES.CONTEXT_LENGTH,
+      shouldCooldown: false,
+      cooldownKind: 'none',
+      shouldFailover: hasLargerTarget,
+      triggerAlert: false,
+      reason: 'context_window',
+    };
+  }
+
+  // 5. AUTH_CONFIG: bad key, forbidden, or missing model ID
+  if (numStatus === 401 || numStatus === 403 || numStatus === 404) {
+    return {
+      errorClass: ERROR_CLASSES.AUTH_CONFIG,
+      shouldCooldown: true,
+      cooldownKind: 'long',
+      shouldFailover: true,
+      triggerAlert: true,
+      reason: String(numStatus),
+    };
+  }
+
+  // 6. TRANSIENT_UPSTREAM: 5xx server errors
+  if (numStatus >= 500 && numStatus <= 599) {
+    const shouldCooldown = numStatus === 503 && Boolean(cooldownOn503);
+    return {
+      errorClass: ERROR_CLASSES.TRANSIENT_UPSTREAM,
+      shouldCooldown,
+      cooldownKind: shouldCooldown ? 'short' : 'none',
+      shouldFailover: true,
+      triggerAlert: false,
+      reason: String(numStatus),
+    };
+  }
+
+  // 7. INVALID_REQUEST: remaining 4xx errors fail fast
+  return {
+    errorClass: ERROR_CLASSES.INVALID_REQUEST,
+    shouldCooldown: false,
+    cooldownKind: 'none',
+    shouldFailover: false,
+    triggerAlert: false,
+    reason: numStatus >= 400 ? String(numStatus) : 'invalid_request',
+  };
+}

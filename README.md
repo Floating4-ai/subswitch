@@ -68,7 +68,10 @@ bash install-subswitch-lxc.sh
 
 It creates an unprivileged `subswitch` system user, installs the repo under `/opt/subswitch`, and configures a hardened `/etc/systemd/system/subswitch.service` (`ProtectSystem=strict`, `ReadWritePaths=/opt/subswitch/data`, `NoNewPrivileges=true`).
 
-## Works Great With
+## Non-Goals & Trust Boundary
+- **No external dependencies or persistence stacks** — no `node_modules/`, databases, Redis, SQLite, vector stores, embeddings, or billing/multi-tenancy.
+- **No tool-call execution ledger** — SUB/SWITCH retries *LLM inference requests*, never *tool executions*. Tool execution and side-effect idempotency live strictly in the client or agent runtime.
+- **No hot-path LLM calls** — routing, capability checks, and error classification are deterministic, pure Node.js logic.
 
 ## Works Great With
 

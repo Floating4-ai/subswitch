@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyUpstreamError, ERROR_CLASSES } from '../src/errors.mjs';
+
+test('classifies HTTP 429 as RATE_LIMIT with cooldown and failover', () => {
+  const res = classifyUpstreamError({ status: 429, bodyText: '{"error":{"message":"Too many requests"}}' });
+  assert.equal(res.errorClass, ERROR_CLASSES.RATE_LIMIT);
+  assert.equal(res.shouldCooldown, true);
+  assert.equal(res.cooldownKind, 'rate_limit');
+  assert.equal(res.shouldFailover, true);
+});
+
+test('classifies quota exhaustion on 403/503 as RATE_LIMIT', () => {
+  for (const status of [403, 503]) {
+    const res = classifyUpstreamError({
+      status,
+      bodyText: JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' } }),
+    });
+    assert.equal(res.errorClass, ERROR_CLASSES.RATE_LIMIT);
+    assert.equal(res.shouldCooldown, true);
+    assert.equal(res.shouldFailover, true);
+  }
+});
+
+test('classifies 5xx and network/timeout errors as TRANSIENT_UPSTREAM', () => {
+  const r502 = classifyUpstreamError({ status: 502, bodyText: 'Bad Gateway' });
+  assert.equal(r502.errorClass, ERROR_CLASSES.TRANSIENT_UPSTREAM);
+  assert.equal(r502.shouldCooldown, false);
+  assert.equal(r502.shouldFailover, true);
+
+  const r503On = classifyUpstreamError({ status: 503, bodyText: 'overloaded', cooldownOn503: true });
+  assert.equal(r503On.errorClass, ERROR_CLASSES.TRANSIENT_UPSTREAM);
+  assert.equal(r503On.shouldCooldown, true);
+  assert.equal(r503On.cooldownKind, 'short');
+  assert.equal(r503On.shouldFailover, true);
+
+  const r503Off = classifyUpstreamError({ status: 503, bodyText: 'overloaded', cooldownOn503: false });
+  assert.equal(r503Off.shouldCooldown, false);
+
+  const timeoutErr = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+  const rTimeout = classifyUpstreamError({ status: 0, error: timeoutErr });
+  assert.equal(rTimeout.errorClass, ERROR_CLASSES.TRANSIENT_UPSTREAM);
+  assert.equal(rTimeout.shouldFailover, true);
+  assert.equal(rTimeout.reason, 'timeout');
+});
+
+test('classifies CONTEXT_LENGTH with conditional failover based on nextMaxContextWindow', () => {
+  const noLarger = classifyUpstreamError({
+    status: 400,
+    bodyText: '{"error":{"code":"context_length_exceeded","message":"Maximum context length exceeded"}}',
+    candidateContextWindow: 128000,
+    nextMaxContextWindow: 32000,
+  });
+  assert.equal(noLarger.errorClass, ERROR_CLASSES.CONTEXT_LENGTH);
+  assert.equal(noLarger.shouldCooldown, false);
+  assert.equal(noLarger.shouldFailover, false);
+
+  const hasLarger = classifyUpstreamError({
+    status: 400,
+    bodyText: '{"error":{"code":"context_length_exceeded","message":"Maximum context length exceeded"}}',
+    candidateContextWindow: 32000,
+    nextMaxContextWindow: 128000,
+  });
+  assert.equal(hasLarger.errorClass, ERROR_CLASSES.CONTEXT_LENGTH);
+  assert.equal(hasLarger.shouldCooldown, false);
+  assert.equal(hasLarger.shouldFailover, true);
+});
+
+test('classifies CONTENT_FILTER without cooldown or failover', () => {
+  const byBody = classifyUpstreamError({
+    status: 400,
+    bodyText: '{"error":{"code":"content_filter","message":"Output blocked by safety policy"}}',
+  });
+  assert.equal(byBody.errorClass, ERROR_CLASSES.CONTENT_FILTER);
+  assert.equal(byBody.shouldCooldown, false);
+  assert.equal(byBody.shouldFailover, false);
+
+  const byFinish = classifyUpstreamError({
+    status: 200,
+    bodyText: JSON.stringify({ choices: [{ finish_reason: 'content_filter' }] }),
+  });
+  assert.equal(byFinish.errorClass, ERROR_CLASSES.CONTENT_FILTER);
+  assert.equal(byFinish.shouldFailover, false);
+});
+
+test('classifies generic 400/422 as INVALID_REQUEST fail-fast', () => {
+  const res = classifyUpstreamError({ status: 400, bodyText: '{"error":{"message":"Invalid JSON schema"}}' });
+  assert.equal(res.errorClass, ERROR_CLASSES.INVALID_REQUEST);
+  assert.equal(res.shouldCooldown, false);
+  assert.equal(res.shouldFailover, false);
+});
+
+test('classifies 401/403/404 as AUTH_CONFIG with long cooldown, alert, and failover', () => {
+  for (const status of [401, 403, 404]) {
+    const res = classifyUpstreamError({ status, bodyText: '{"error":{"message":"Unauthorized"}}' });
+    assert.equal(res.errorClass, ERROR_CLASSES.AUTH_CONFIG);
+    assert.equal(res.shouldCooldown, true);
+    assert.equal(res.cooldownKind, 'long');
+    assert.equal(res.shouldFailover, true);
+    assert.equal(res.triggerAlert, true);
+  }
+});

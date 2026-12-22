@@ -87,7 +87,9 @@ export function writeEnvFile(filePath, updates) {
     if (!seen.has(key)) out.push(`${key}=${val}`);
   }
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, `${out.join('\n').replace(/\n+$/, '')}\n`, 'utf8');
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${out.join('\n').replace(/\n+$/, '')}\n`, 'utf8');
+  fs.renameSync(tmpPath, filePath);
 }
 
 export function readJsonFile(filePath, fallback = null) {
@@ -101,7 +103,9 @@ export function readJsonFile(filePath, fallback = null) {
 
 export function writeJsonFile(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmpPath, filePath);
 }
 
 export function normalizeSlug(value, fallback = 'lane') {
@@ -131,6 +135,29 @@ function normalizeOnExhausted(val) {
   const s = String(val || '').trim().toLowerCase();
   if (s === 'return_503' || s === '503') return 'return_503';
   return 'fallback_local';
+}
+
+function normalizeCapabilityPolicy(val) {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'strict') return 'strict';
+  return 'best-effort';
+}
+
+function normalizeModelCapabilities(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [model, caps] of Object.entries(raw)) {
+    const key = String(model || '').trim();
+    if (!key || !caps || typeof caps !== 'object') continue;
+    const entry = {};
+    if (typeof caps.supportsTools === 'boolean') entry.supportsTools = caps.supportsTools;
+    if (typeof caps.supportsJson === 'boolean') entry.supportsJson = caps.supportsJson;
+    if (Number.isFinite(Number(caps.contextWindow)) && Number(caps.contextWindow) > 0) {
+      entry.contextWindow = Math.round(Number(caps.contextWindow));
+    }
+    if (Object.keys(entry).length > 0) out[key] = entry;
+  }
+  return out;
 }
 
 function splitCsv(val) {
@@ -242,6 +269,8 @@ export function normalizeLane(raw, idx = 0) {
     models,
     strategy: normalizeStrategy(raw.strategy),
     onExhausted: normalizeOnExhausted(raw.onExhausted),
+    capabilityPolicy: normalizeCapabilityPolicy(raw.capabilityPolicy),
+    modelCapabilities: normalizeModelCapabilities(raw.modelCapabilities),
     timeoutMs: Number.isFinite(Number(raw.timeoutMs)) && Number(raw.timeoutMs) >= 1000 ? Number(raw.timeoutMs) : 120_000,
     judgeModel: String(raw.judgeModel || '').trim(),
     features: {
@@ -334,6 +363,7 @@ export function normalizeConfig(raw = {}) {
     },
     lanes,
     taskRules,
+    modelCapabilities: normalizeModelCapabilities(raw.modelCapabilities),
   };
 }
 
