@@ -20,7 +20,7 @@ import { classifyUpstreamError, ERROR_CLASSES } from './errors.mjs';
 import { resolveRoute, inspectRequestCapabilities, MATCHED_BY } from './router.mjs';
 import { validateConfig } from './validate.mjs';
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -2295,7 +2295,7 @@ const DASHBOARD_HTML = `<!doctype html>
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v2.3.0</span>
+          <span id="app-version" class="badge">v2.4.0</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -2594,7 +2594,7 @@ const DASHBOARD_HTML = `<!doctype html>
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.3.0');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.4.0');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';

@@ -16,7 +16,7 @@ import { createSwitchProxy } from './proxy.mjs';
 import { createUpdateChecker } from './updates.mjs';
 import { validateConfig } from './validate.mjs';
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 
 const envFilePath = path.resolve(process.env.ENV_FILE_PATH || '.env');
 const configFilePath = path.resolve(process.env.CONFIG_FILE_PATH || './data/config.json');
