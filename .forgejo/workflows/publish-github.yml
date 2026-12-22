@@ -1,0 +1,105 @@
+name: Publish Release to GitHub
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish-github:
+    runs-on: docker
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Push release commit and tag to GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          TARGET_REPO: Floating4-ai/subswitch
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "Missing secret GH_PUBLISH_TOKEN in Forgejo repo settings."
+            exit 1
+          fi
+          git remote add github "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git" 2>/dev/null \
+            || git remote set-url github "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git"
+          git push github "HEAD:refs/heads/main" "refs/tags/${TAG_NAME}"
+
+      - name: Create or update GitHub Release with Forgejo notes
+        env:
+          GH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+          TARGET_REPO: Floating4-ai/subswitch
+        run: |
+          node - << 'EOF'
+          const token = process.env.GH_TOKEN;
+          const repo = process.env.TARGET_REPO;
+          const tag = process.env.TAG_NAME;
+          const name = process.env.RELEASE_NAME || tag;
+          const body = process.env.RELEASE_BODY || '';
+          const prerelease = process.env.IS_PRERELEASE === 'true';
+
+          const headers = {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'Content-Type': 'application/json',
+            'User-Agent': 'forgejo-publish-github',
+          };
+
+          async function run() {
+            const payload = JSON.stringify({
+              tag_name: tag,
+              name,
+              body,
+              draft: false,
+              prerelease,
+            });
+
+            const createRes = await fetch(`https://api.github.com/repos/${repo}/releases`, {
+              method: 'POST',
+              headers,
+              body: payload,
+            });
+
+            if (createRes.ok) {
+              const created = await createRes.json();
+              console.log(`Created GitHub Release: ${created.html_url}`);
+              return;
+            }
+
+            if (createRes.status === 422) {
+              const existingRes = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, {
+                headers,
+              });
+              if (!existingRes.ok) {
+                throw new Error(`Release exists but lookup failed: HTTP ${existingRes.status}`);
+              }
+              const existing = await existingRes.json();
+              const updateRes = await fetch(`https://api.github.com/repos/${repo}/releases/${existing.id}`, {
+                method: 'PATCH',
+                headers,
+                body: payload,
+              });
+              if (!updateRes.ok) {
+                throw new Error(`Failed to update existing release: HTTP ${updateRes.status} ${await updateRes.text()}`);
+              }
+              const updated = await updateRes.json();
+              console.log(`Updated GitHub Release: ${updated.html_url}`);
+              return;
+            }
+
+            throw new Error(`GitHub Release API failed: HTTP ${createRes.status} ${await createRes.text()}`);
+          }
+
+          run().catch((err) => {
+            console.error(err.message);
+            process.exit(1);
+          });
+          EOF
