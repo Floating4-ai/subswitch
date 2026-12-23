@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a bug or unexpected routing/failover behavior in SUB/SWITCH.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Never paste API keys, passwords, or private prompts.**
+
+  - type: input
+    id: version
+    attributes:
+      label: SUB/SWITCH & Node.js Version
+      placeholder: "e.g. subswitch v2.4.0, Node v20.19.2"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Configure channel with ...
+        2. Send request to `/v1/chat/completions` with ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs / response headers
+      description: Include relevant `x-switch-*` response headers, `node src/server.mjs --check` output, or `/api/debug/route` output (redact secrets).
+      render: text
