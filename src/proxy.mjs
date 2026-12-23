@@ -2413,7 +2413,10 @@ const DASHBOARD_HTML = `<!doctype html>
       <div id="tab-lanes" class="form-grid">
         <div class="row" style="justify-content:space-between;">
           <span class="sub">Click a channel to expand. Each exposes <code>/v1/lanes/&lt;id&gt;/chat/completions</code> (or <code>x-switch-lane</code> / <code>model</code> alias).</span>
-          <button type="button" class="secondary" onclick="addNewLane()">+ Add Channel</button>
+          <div class="row" style="gap:6px;">
+            <button type="button" class="secondary" onclick="autoAssignAllLaneColors()">Auto-assign Colors</button>
+            <button type="button" class="secondary" onclick="addNewLane()">+ Add Channel</button>
+          </div>
         </div>
         <datalist id="bus-datalist"></datalist>
         <div id="lanes-editor-list" class="form-grid"></div>
@@ -2567,6 +2570,105 @@ const DASHBOARD_HTML = `<!doctype html>
     function fmtUptime(s) { const h=Math.floor(s/3600), m=Math.floor((s%3600)/60), r=s%60; return h>0 ? h+'h '+m+'m' : (m>0 ? m+'m '+r+'s' : r+'s'); }
     function fmtTok(n) { const v=Number(n||0); return v>=1e6 ? (v/1e6).toFixed(1)+'M' : (v>=1e3 ? (v/1e3).toFixed(1)+'k' : String(v)); }
     const PROV_PALETTE = ['#2dd4bf','#f472b6','#a78bfa','#38bdf8','#4ade80','#fbbf24','#f87171','#818cf8'];
+    const STATUS_HUE_BANDS = [[0,14],[348,360],[34,56],[140,168]];
+    function hexToHue(hex) {
+      const raw = String(hex || '').trim().replace(/^#/, '');
+      if (!/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw)) return null;
+      const full = raw.length === 3 ? raw.split('').map(c => c + c).join('') : raw;
+      const r = parseInt(full.slice(0,2), 16) / 255;
+      const g = parseInt(full.slice(2,4), 16) / 255;
+      const b = parseInt(full.slice(4,6), 16) / 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+      if (d < 0.08) return null;
+      let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+      h = Math.round(h * 60);
+      return h < 0 ? h + 360 : h;
+    }
+    function hslToHex(h, s, l) {
+      const hue = ((h % 360) + 360) % 360;
+      const sat = Math.max(0, Math.min(100, s)) / 100;
+      const lig = Math.max(0, Math.min(100, l)) / 100;
+      const c = (1 - Math.abs(2 * lig - 1)) * sat;
+      const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+      const m = lig - c / 2;
+      let r = 0, g = 0, b = 0;
+      if (hue < 60) { r = c; g = x; } else if (hue < 120) { r = x; g = c; }
+      else if (hue < 180) { g = c; b = x; } else if (hue < 240) { g = x; b = c; }
+      else if (hue < 300) { r = x; b = c; } else { r = c; b = x; }
+      const tx = v => Math.round((v + m) * 255).toString(16).padStart(2, '0');
+      return '#' + tx(r) + tx(g) + tx(b);
+    }
+    function toPickerHex(val) {
+      const raw = String(val || '').trim();
+      if (/^#[0-9a-f]{6}$/i.test(raw)) return raw;
+      if (/^#[0-9a-f]{3}$/i.test(raw)) return '#' + raw.slice(1).split('').map(c => c + c).join('');
+      return '#60a5fa';
+    }
+    const CHANNEL_PALETTE = ['#38bdf8','#f472b6','#a78bfa','#2dd4bf','#fb7185','#818cf8','#e879f9','#67e8f9','#f9a8d4','#93c5fd'];
+    function pickDistinctColor(existingColors, opts) {
+      const s = opts?.saturation ?? 72, l = opts?.lightness ?? 68;
+      const usedSet = new Set((existingColors || []).map(c => String(c || '').trim().toLowerCase()).filter(Boolean));
+      const used = (existingColors || []).map(hexToHue).filter(h => h !== null);
+      if (!used.length) return CHANNEL_PALETTE[0];
+      const unused = CHANNEL_PALETTE.filter(c => !usedSet.has(c.toLowerCase()));
+      if (unused.length > 0) {
+        let bestColor = unused[0], bestMin = -1;
+        for (const hex of unused) {
+          const ch = hexToHue(hex);
+          if (ch === null) continue;
+          let minDist = 180;
+          for (const uh of used) {
+            const d = Math.abs(ch - uh) % 360;
+            const dist = d > 180 ? 360 - d : d;
+            if (dist < minDist) minDist = dist;
+          }
+          if (minDist > bestMin) { bestMin = minDist; bestColor = hex; }
+        }
+        return bestColor;
+      }
+      let bestHue = 205, bestScore = -Infinity;
+      for (let cand = 0; cand < 360; cand += 5) {
+        let minDist = 180;
+        for (const uh of used) {
+          const d = Math.abs(cand - uh) % 360;
+          const dist = d > 180 ? 360 - d : d;
+          if (dist < minDist) minDist = dist;
+        }
+        const pen = STATUS_HUE_BANDS.some(([lo, hi]) => cand >= lo && cand <= hi) ? 35 : 0;
+        if (minDist - pen > bestScore) { bestScore = minDist - pen; bestHue = cand; }
+      }
+      return hslToHex(bestHue, s, l);
+    }
+    function setLaneColor(idx, val, rerender) {
+      if (!draftLanes[idx]) return;
+      draftLanes[idx].color = val;
+      if (rerender) renderLanesEditor();
+    }
+    function autoColorLane(idx) {
+      if (!draftLanes[idx]) return;
+      const used = draftLanes.filter((_, j) => j !== idx).map(l => l.color);
+      draftLanes[idx].color = pickDistinctColor(used);
+      renderLanesEditor();
+    }
+    function autoAssignAllLaneColors() {
+      const assigned = [];
+      draftLanes.forEach(l => {
+        l.color = pickDistinctColor(assigned);
+        assigned.push(l.color);
+      });
+      renderLanesEditor();
+    }
+    function setProvColor(idx, val, rerender) {
+      if (!draftProviders[idx]) return;
+      draftProviders[idx].color = val;
+      if (rerender) renderProvidersEditor();
+    }
+    function autoColorProvider(idx) {
+      if (!draftProviders[idx]) return;
+      const used = [...draftProviders.filter((_, j) => j !== idx).map(p => p.color), ...draftLanes.map(l => l.color)];
+      draftProviders[idx].color = pickDistinctColor(used);
+      renderProvidersEditor();
+    }
     function genProvColor(id) {
       const s = String(id || '').trim().toLowerCase();
       let h = 0;
@@ -2940,7 +3042,7 @@ const DASHBOARD_HTML = `<!doctype html>
             + '<option value="priority" ' + (l.strategy==='priority'?'selected':'') + '>Priority (Fixed)</option>'
             + '<option value="round_robin" ' + (l.strategy==='round_robin'?'selected':'') + '>Round-Robin</option>'
             + '</select></div>'
-            + '<div><label>Badge Color</label><input type="text" value="' + esc(l.color) + '" oninput="draftLanes[' + i + '].color=this.value" /></div>'
+            + '<div><label>Badge Color</label><div class="row" style="flex-wrap:nowrap;gap:6px;"><input type="color" value="' + esc(toPickerHex(l.color)) + '" oninput="setLaneColor(' + i + ',this.value,true)" style="width:36px;height:34px;padding:2px;flex:0 0 auto;cursor:pointer;" /><input type="text" value="' + esc(l.color) + '" oninput="setLaneColor(' + i + ',this.value,false)" /><button type="button" class="mini" onclick="autoColorLane(' + i + ')" style="flex:0 0 auto;">Auto</button></div></div>'
             + '</div>'
             + '<div><label>Signal Chain (comma-separated models)</label><input value="' + esc((l.models||[]).join(',')) + '" data-idx="' + i + '" data-field="models" oninput="updateLaneCsv(this)" /></div>'
             + '<details><summary>Advanced options (timeout, exhausted behavior, aliases, features)</summary>'
@@ -2965,7 +3067,8 @@ const DASHBOARD_HTML = `<!doctype html>
     function setDefaultLane(idx) { draftLanes.forEach((l, i) => l.isDefault = i === idx); renderLanesEditor(); }
     function addNewLane() {
       const n = draftLanes.length + 1;
-      draftLanes.push({ id:'channel-'+n, label:'Channel '+n, bus:'', color:'#a78bfa', isDefault:false, aliases:[], models:[], strategy:'priority', onExhausted:'fallback_local', timeoutMs:120000, judgeModel:'', features:{ stripThoughtTags:true, spokenCleanup:false, stripCloudflareResponseFormat:false, normalizeResponseModel:false, pinToolCallModel:true, enableAsyncJudge:false }, taskOverrides:{}, testPresets:[] });
+      const used = [...draftProviders.map(p => p.color), ...draftLanes.map(l => l.color)];
+      draftLanes.push({ id:'channel-'+n, label:'Channel '+n, bus:'', color:pickDistinctColor(used), isDefault:false, aliases:[], models:[], strategy:'priority', onExhausted:'fallback_local', timeoutMs:120000, judgeModel:'', features:{ stripThoughtTags:true, spokenCleanup:false, stripCloudflareResponseFormat:false, normalizeResponseModel:false, pinToolCallModel:true, enableAsyncJudge:false }, taskOverrides:{}, testPresets:[] });
       expandedLanes.add(draftLanes.length - 1);
       renderLanesEditor(); syncDiscoverSelects();
     }
@@ -3029,12 +3132,13 @@ const DASHBOARD_HTML = `<!doctype html>
         function renderProvidersEditor() {
       document.getElementById('providers-editor-list').innerHTML = draftProviders.map((p, i) => {
         const pc = (p.color && p.color !== '#9aa4b2') ? p.color : genProvColor(p.id);
+        const swatch = toPickerHex(pc);
         return '<div class="lane-editor" style="border-left:3px solid ' + esc(pc) + ';">'
           + '<div class="row" style="justify-content:space-between;"><strong>' + esc(p.label) + ' <code style="color:' + esc(pc) + ';border:1px solid ' + esc(pc) + '44;">' + esc(p.id) + ':</code></strong>'
           + '<span class="key-badge ' + (p.hasApiKey?'set':'unset') + '">' + (p.hasApiKey?'Configured':'Not set') + '</span></div>'
           + '<div class="grid">'
           + '<div><label>Label</label><input value="' + esc(p.label) + '" oninput="draftProviders[' + i + '].label=this.value" /></div>'
-          + '<div><label>Color</label><input type="text" value="' + esc(pc) + '" oninput="draftProviders[' + i + '].color=this.value" /></div>'
+          + '<div><label>Color</label><div class="row" style="flex-wrap:nowrap;gap:6px;"><input type="color" value="' + esc(swatch) + '" oninput="setProvColor(' + i + ',this.value,true)" style="width:36px;height:34px;padding:2px;flex:0 0 auto;cursor:pointer;" /><input type="text" value="' + esc(pc) + '" oninput="setProvColor(' + i + ',this.value,false)" /><button type="button" class="mini" onclick="autoColorProvider(' + i + ')" style="flex:0 0 auto;">Auto</button></div></div>'
           + (p.type === 'cloudflare'
             ? '<div><label>' + esc(p.accountIdEnv||'CLOUDFLARE_ACCOUNT_ID') + '</label><input value="' + esc(p.accountId||'') + '" oninput="draftProviders[' + i + '].accountId=this.value" /></div>'
             : '<div><label>Base URL</label><input value="' + esc(p.baseUrl||'') + '" oninput="draftProviders[' + i + '].baseUrl=this.value" /></div>')
@@ -3045,7 +3149,8 @@ const DASHBOARD_HTML = `<!doctype html>
 
     function addCustomProvider() {
       const n = draftProviders.length + 1;
-      draftProviders.push({ id:'custom-'+n, label:'Custom '+n, type:'openai', baseUrl:'https://api.example.com/v1', apiKeyEnv:'CUSTOM_'+n+'_API_KEY', accountIdEnv:'', color:genProvColor('custom-'+n), quirks:{}, hasApiKey:false, maskedApiKey:'', newApiKey:'' });
+      const used = [...draftProviders.map(p => p.color), ...draftLanes.map(l => l.color)];
+      draftProviders.push({ id:'custom-'+n, label:'Custom '+n, type:'openai', baseUrl:'https://api.example.com/v1', apiKeyEnv:'CUSTOM_'+n+'_API_KEY', accountIdEnv:'', color:pickDistinctColor(used), quirks:{}, hasApiKey:false, maskedApiKey:'', newApiKey:'' });
       renderProvidersEditor(); syncDiscoverSelects();
     }
 

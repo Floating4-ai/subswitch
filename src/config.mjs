@@ -206,7 +206,131 @@ export const PROVIDER_COLOR_PALETTE = [
   '#818cf8',
 ];
 
-export function generateProviderColor(id) {
+const RESERVED_STATUS_HUE_BANDS = [
+  [0, 14],
+  [348, 360],
+  [34, 56],
+  [140, 168],
+];
+
+function circularHueDistance(a, b) {
+  const d = Math.abs(a - b) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
+/** Extract HSL hue (0-360) from a #rrggbb/#rgb hex string, or null if invalid/achromatic. */
+export function hexToHue(hex) {
+  const raw = String(hex || '').trim().replace(/^#/, '');
+  if (!/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw)) return null;
+  const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
+  const r = parseInt(full.slice(0, 2), 16) / 255;
+  const g = parseInt(full.slice(2, 4), 16) / 255;
+  const b = parseInt(full.slice(4, 6), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  if (delta < 0.08) return null;
+  let h = 0;
+  if (max === r) h = ((g - b) / delta) % 6;
+  else if (max === g) h = (b - r) / delta + 2;
+  else h = (r - g) / delta + 4;
+  h = Math.round(h * 60);
+  return h < 0 ? h + 360 : h;
+}
+
+/** Convert HSL (h: 0-360, s/l: 0-100) to #rrggbb hex. */
+export function hslToHex(h, s, l) {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = Math.max(0, Math.min(100, s)) / 100;
+  const lig = Math.max(0, Math.min(100, l)) / 100;
+  const c = (1 - Math.abs(2 * lig - 1)) * sat;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = lig - c / 2;
+  let r = 0; let g = 0; let b = 0;
+  if (hue < 60) { r = c; g = x; }
+  else if (hue < 120) { r = x; g = c; }
+  else if (hue < 180) { g = c; b = x; }
+  else if (hue < 240) { g = x; b = c; }
+  else if (hue < 300) { r = x; b = c; }
+  else { r = c; b = x; }
+  const toHex = (v) => Math.round((v + m) * 255).toString(16).padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function isInReservedStatusBand(hue) {
+  return RESERVED_STATUS_HUE_BANDS.some(([lo, hi]) => hue >= lo && hue <= hi);
+}
+
+export const CHANNEL_COLOR_PALETTE = [
+  '#38bdf8', // sky blue
+  '#f472b6', // rose pink
+  '#a78bfa', // violet
+  '#2dd4bf', // teal
+  '#fb7185', // coral
+  '#818cf8', // indigo
+  '#e879f9', // orchid
+  '#67e8f9', // cyan
+  '#f9a8d4', // blush
+  '#93c5fd', // ice blue
+];
+
+/**
+ * Pick a dark-theme readable color that is perceptually distinct from already-assigned
+ * colors, preferring curated non-status palette entries before falling back to HSL spacing.
+ */
+export function pickDistinctColor(existingColors = [], { saturation = 72, lightness = 68 } = {}) {
+  const usedHues = [];
+  const usedSet = new Set();
+  for (const c of existingColors) {
+    const clean = String(c || '').trim().toLowerCase();
+    if (clean) usedSet.add(clean);
+    const h = hexToHue(c);
+    if (h !== null) usedHues.push(h);
+  }
+  if (usedHues.length === 0) return CHANNEL_COLOR_PALETTE[0];
+
+  const unused = CHANNEL_COLOR_PALETTE.filter((c) => !usedSet.has(c.toLowerCase()));
+  if (unused.length > 0) {
+    let bestColor = unused[0];
+    let bestMinDist = -1;
+    for (const hex of unused) {
+      const ch = hexToHue(hex);
+      if (ch === null) continue;
+      let minDist = 180;
+      for (const uh of usedHues) {
+        const d = circularHueDistance(ch, uh);
+        if (d < minDist) minDist = d;
+      }
+      if (minDist > bestMinDist) {
+        bestMinDist = minDist;
+        bestColor = hex;
+      }
+    }
+    return bestColor;
+  }
+
+  let bestHue = 205;
+  let bestScore = -Infinity;
+  for (let candidate = 0; candidate < 360; candidate += 5) {
+    let minDist = 180;
+    for (const uh of usedHues) {
+      const d = circularHueDistance(candidate, uh);
+      if (d < minDist) minDist = d;
+    }
+    const penalty = isInReservedStatusBand(candidate) ? 35 : 0;
+    const score = minDist - penalty;
+    if (score > bestScore) {
+      bestScore = score;
+      bestHue = candidate;
+    }
+  }
+  return hslToHex(bestHue, saturation, lightness);
+}
+
+export function generateProviderColor(id, existingColors = []) {
+  if (Array.isArray(existingColors) && existingColors.length > 0) {
+    return pickDistinctColor(existingColors);
+  }
   const s = String(id || '').trim().toLowerCase();
   let hash = 0;
   for (let i = 0; i < s.length; i += 1) {
@@ -263,7 +387,7 @@ export function normalizeLane(raw, idx = 0) {
     id,
     label,
     bus: String(raw.bus || '').trim(),
-    color: String(raw.color || '#60a5fa').trim(),
+    color: String(raw.color || '').trim(),
     isDefault: Boolean(raw.isDefault),
     aliases,
     models,
@@ -324,6 +448,22 @@ export function normalizeConfig(raw = {}) {
     if (l.isDefault) {
       if (defaultSeen) l.isDefault = false;
       defaultSeen = true;
+    }
+  }
+
+  const assignedLaneColors = [];
+  for (const l of lanes) {
+    const rawC = String(l.color || '').trim();
+    if (rawC && rawC !== '#9aa4b2') {
+      assignedLaneColors.push(rawC);
+    }
+  }
+  const provColors = providers.map((p) => p.color).filter(Boolean);
+  for (const l of lanes) {
+    const rawC = String(l.color || '').trim();
+    if (!rawC || rawC === '#9aa4b2') {
+      l.color = pickDistinctColor([...provColors, ...assignedLaneColors]);
+      assignedLaneColors.push(l.color);
     }
   }
 

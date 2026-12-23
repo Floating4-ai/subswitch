@@ -2,7 +2,7 @@
 
 Zero-dependency (**Node >= 20**, **no `node_modules/`**) OpenAI-compatible LLM failover proxy and routing switchboard. Pool multiple providers and models into named **lanes**, survive `429` rate limits and upstream outages in-flight, and inspect or test every call from a built-in web dashboard.
 
-![SUB/SWITCH Dashboard Screenshot Placeholder](docs/dashboard-placeholder.png)
+![SUB/SWITCH v2.4.0 Dashboard Screenshot](docs/dashboard-placeholder.png)
 
 ```text
   Your Apps (chat, coding agents, n8n, Paperless-AI, ...)
