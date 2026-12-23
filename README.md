@@ -32,12 +32,10 @@ Zero-dependency (**Node >= 20**, **no `node_modules/`**) OpenAI-compatible LLM f
   4. Optional fallback **`taskRules`** in your local `data/config.json` (empty by default — case-insensitive substring rules for apps that cannot send custom headers)
   5. Default lane on plain `/v1/chat/completions`
 - **Global cooldowns** — tracks `429` / quota cooldowns across lanes by `baseUrl|model` and persists them across restarts.
-- **Per-lane policies** — Priority, Round-Robin, or Auto stress rotation; `503 + Retry-After` or optional local Ollama fallback; custom timeouts and output cleanup.
-- **Live dashboard** — provider color coding, grouped lane headers, **Connect an App** copy-card, Call Inspector with **Save as Test Preset**, built-in protocol diagnostics, model discovery, and optional SMTP alerts.
+- **Per-lane policies** — Priority, Round-Robin, or Auto stress rotation; `capabilityPolicy` (`strict` or `best-effort`); `503 + Retry-After` or optional local Ollama fallback; custom timeouts and output cleanup.
+- **Live dashboard** — provider color coding, grouped lane headers, **Connect an App** copy-card, Call Inspector (**Save as Test Preset**, **Copy as `curl`**, **Export JSONL**), built-in protocol diagnostics, model discovery (including Ollama `/api/show`), and optional SMTP alerts.
 - **Zero telemetry** — no phone-home tracking. An optional update checker is **off by default**.
 - **Optional Ollama** — local Ollama is never required. Keep embeddings pointed directly at Ollama or your client app's local embedder (split-brain).
-
-DISCORD HELP AND DISCUSSION: https://discord.gg/ESSvUSUjd
 
 ## Quick Start
 
@@ -73,6 +71,15 @@ It creates an unprivileged `subswitch` system user, installs the repo under `/op
 - **No tool-call execution ledger** — SUB/SWITCH retries *LLM inference requests*, never *tool executions*. Tool execution and side-effect idempotency live strictly in the client or agent runtime.
 - **No hot-path LLM calls** — routing, capability checks, and error classification are deterministic, pure Node.js logic.
 
+## CLI, Diagnostics & Observability
+- **Validate config:** Run `node src/server.mjs --check` to verify `data/config.json`, provider secrets, and guardrail warnings without starting the server.
+- **Safe config reloads:** Dashboard edits write atomically (temp-file rename) and hot-reload without clearing active provider cooldowns.
+- **Pre-first-chunk streaming failover:** On SSE streams (`stream: true`), failover occurs only before the first chunk is sent to the client.
+- **Response headers:** Every `/v1/chat/completions` response includes `x-switch-request-id`, `x-switch-matched-by`, `x-switch-provider`, `x-switch-model-used`, `x-switch-fallback`, `x-switch-chain-index`, and `x-switch-degraded` (plus `x-switch-degraded-reason` when degraded).
+- **Dry-run route debugger:** `POST /api/debug/route` accepts `{ path, headers, body }` and returns the matched lane, overridden/ignored signals, inferred capabilities, and live candidate chain with cooldown timers.
+- **Structured JSONL logs:** Set `LOG_FORMAT=jsonl` in `.env` (or the environment) for redacted structured log lines including per-attempt failover history (`attempts[]`).
+- **Tests:** Run `npm test` (uses Node's built-in `node --test` runner).
+
 ## Works Great With
 
 - **Chat & Research:** Open WebUI, LibreChat, Open Notebook, `aichat`, AnythingLLM, LobeChat, Cherry Studio, Jan, Chatbox, Big-AGI, Msty, ChatALL.
@@ -102,6 +109,13 @@ SUBSWITCH_UPDATE_URL=<your-github-releases-latest-or-version-json-url>
 ```
 
 When a newer version is available, a subtle **`Update available: vX.Y.Z`** pill appears in the dashboard header.
+
+## Community & Policies
+- **Discord:** [Help and discussion](https://discord.gg/ESSvUSUjd)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- **Security Policy:** [SECURITY.md](SECURITY.md)
+- **Accessibility:** [ACCESSIBILITY.md](ACCESSIBILITY.md)
 
 ## Support
 - **Ko-fi:** `floating4`
