@@ -2231,8 +2231,7 @@ const DASHBOARD_HTML = `<!doctype html>
     .msg.err { color:var(--red); }
     .events { max-height:300px; overflow-y:auto; display:grid; gap:6px; }
     .event { display:flex; gap:10px; align-items:baseline; font-size:0.83rem; padding:6px 10px; background:#12151b; border-radius:6px; border:1px solid #1f2430; }
-    .event.inspectable { cursor:pointer; }
-    .event.inspectable:hover { border-color:#3a4356; background:#151922; }
+    .event button.inspect-btn { align-self:center; flex:0 0 auto; }
     .event-time { color:var(--muted); font-family:ui-monospace,monospace; font-size:0.76rem; white-space:nowrap; }
     .tag { font-size:0.7rem; font-weight:700; text-transform:uppercase; padding:2px 6px; border-radius:4px; white-space:nowrap; }
     .tag.success, .tag.recovery { background:rgba(52,211,153,0.15); color:var(--green); }
@@ -2724,11 +2723,11 @@ const DASHBOARD_HTML = `<!doctype html>
       renderConnectCard(data);
       document.getElementById('events-list').innerHTML = filtered.map(ev => {
         const hasIns = Boolean(ev.inspect);
-        return '<div class="event' + (hasIns ? ' inspectable' : '') + '"' + (hasIns ? ' data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)"' : '') + '>'
+        return '<div class="event">'
           + '<span class="event-time">' + new Date(ev.timestamp).toLocaleTimeString() + '</span>'
           + '<span class="tag ' + esc(ev.type) + '">' + esc(labelMap[ev.type] || ev.type) + '</span>'
           + '<span style="flex:1;">' + esc(ev.message) + '</span>'
-          + (hasIns ? '<span class="tag config" style="font-size:0.65rem;">Inspect</span>' : '')
+          + (hasIns ? '<button type="button" class="mini inspect-btn" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
           + '</div>';
       }).join('');
     }
