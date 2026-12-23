@@ -66,6 +66,8 @@ curl http://localhost:8787/v1/chat/completions \
 - **Zero telemetry** — no phone-home tracking. An optional update checker is **off by default**.
 - **Optional Ollama** — local Ollama is never required. Keep embeddings pointed directly at Ollama or your client app's local embedder (split-brain).
 
+![SUB/SWITCH v2.4.0 Dashboard Screenshot](docs/dashboard-placeholder.png)
+
 ## Quick Start
 
 ### Option 1: Docker Compose (Recommended)
