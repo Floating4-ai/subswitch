@@ -17,8 +17,9 @@ import { createSwitchProxy } from './proxy.mjs';
 import { createUpdateChecker } from './updates.mjs';
 import { validateConfig } from './validate.mjs';
 import { replayJsonlRecords } from './replay.mjs';
+import { buildTrustBoundaryReport } from './security.mjs';
 
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.8.0';
 
 const envFilePath = path.resolve(process.env.ENV_FILE_PATH || '.env');
 const configFilePath = path.resolve(process.env.CONFIG_FILE_PATH || './data/config.json');
@@ -37,6 +38,18 @@ if (process.argv.includes('--check')) {
   const result = validateConfig(candidate, { env: mergedEnv });
   for (const w of result.warnings) console.warn(`[check] WARN: ${w}`);
   for (const e of result.errors) console.error(`[check] ERROR: ${e}`);
+  const trustReport = buildTrustBoundaryReport(candidate, { env: mergedEnv });
+  console.log(`[check] Trust boundary: ${trustReport.credentialBearingTargets.length} credential-bearing target(s), ${trustReport.callerInfluencableRoutes.length} route(s), ${trustReport.taskRulesCount} task rule(s), ${trustReport.privateNetworkTargets.length} private/local target(s)`);
+  for (const t of trustReport.credentialBearingTargets) {
+    console.log(`[check]   cred-target: ${t.provider} -> ${t.baseUrl} (${t.configuredCount}/${t.keySources.length} key(s) configured)`);
+  }
+  for (const r of trustReport.callerInfluencableRoutes) {
+    const aliasStr = r.aliases.length > 0 ? r.aliases.join(', ') : '-';
+    console.log(`[check]   route: ${r.channel} aliases=[${aliasStr}] taskOverrides=${r.taskOverridesCount}`);
+  }
+  for (const p of trustReport.privateNetworkTargets) {
+    console.log(`[check]   private-target: ${p.provider} -> ${p.baseUrl} (${p.note})`);
+  }
   if (result.ok) {
     console.log(`[check] OK: ${configFilePath} (${result.warnings.length} warning(s))`);
     process.exit(0);
@@ -108,7 +121,7 @@ const updateChecker = createUpdateChecker({
   url: String(mergedEnv.SUBSWITCH_UPDATE_URL || '').trim(),
 });
 
-const { server } = createSwitchProxy({
+const { server, gracefulShutdown } = createSwitchProxy({
   initialConfig: config,
   initialSecrets,
   initialEvents,
@@ -116,6 +129,15 @@ const { server } = createSwitchProxy({
   proxyApiKey: mergedEnv.PROXY_API_KEY || '',
   adminPassword: mergedEnv.ADMIN_PASSWORD || '',
   port,
+  auditFilePath: mergedEnv.AUDIT_LOG_PATH || '',
+  admissionLimits: {
+    maxGlobal: Number(mergedEnv.MAX_IN_FLIGHT_GLOBAL || 0),
+    maxStream: Number(mergedEnv.MAX_IN_FLIGHT_STREAM || 0),
+    maxNonStream: Number(mergedEnv.MAX_IN_FLIGHT_NON_STREAM || 0),
+    maxPerChannel: Number(mergedEnv.MAX_IN_FLIGHT_PER_CHANNEL || 0),
+    maxQueueDepth: Number(mergedEnv.MAX_QUEUE_DEPTH || 0),
+    maxQueueWaitMs: Number(mergedEnv.MAX_QUEUE_WAIT_MS || 1000),
+  },
   updateChecker,
   onSaveConfig: (nextConfig) => writeJsonFile(configFilePath, nextConfig),
   onSaveSecrets: (updates) => writeEnvFile(envFilePath, updates),
@@ -139,3 +161,11 @@ server.listen(port, host, () => {
     console.log(`[subswitch] Lane "${lane.id}" (${lane.label})${tag}: ${lane.models.join(' -> ') || '(no models)'}`);
   }
 });
+
+const drainTimeoutMs = Math.max(500, Number(mergedEnv.DRAIN_TIMEOUT_MS || 10_000));
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    console.log(`[subswitch] Received ${sig}, draining (timeout=${drainTimeoutMs}ms)...`);
+    void gracefulShutdown({ drainTimeoutMs }).finally(() => process.exit(0));
+  });
+}

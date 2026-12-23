@@ -3,6 +3,20 @@ import crypto from 'node:crypto';
 export const DEFAULT_OTLP_MAX_QUEUE = 500;
 export const DEFAULT_OTLP_FLUSH_MS = 5000;
 export const DEFAULT_OTLP_TIMEOUT_MS = 2000;
+export const GENAI_SEMCONV_REV = '2026-12';
+
+/**
+ * Isolated GenAI semantic convention mapping (Development stability).
+ * All gen_ai.* attribute names live here so x-switch-* headers remain stable.
+ */
+export const GENAI_ATTRS = {
+  PROVIDER_NAME: 'gen_ai.provider.name',
+  REQUEST_MODEL: 'gen_ai.request.model',
+  RESPONSE_MODEL: 'gen_ai.response.model',
+  OPERATION_NAME: 'gen_ai.operation.name',
+  TTFT_MS: 'client.operation.time_to_first_chunk',
+  TPOT_MS: 'client.operation.time_per_output_chunk',
+};
 
 function toHexId(bytes) {
   return crypto.randomBytes(bytes).toString('hex');
@@ -72,6 +86,7 @@ export function createOtlpExporter({
    * with sibling CLIENT spans (kind: 3) for each upstream attempt.
    */
   function recordRequestTrace({
+    traceId: explicitTraceId = '',
     requestId = '',
     channel = '',
     matchedBy = '',
@@ -83,7 +98,7 @@ export function createOtlpExporter({
     attempts = [],
   } = {}) {
     if (!enabled) return null;
-    const traceId = toHexId(16);
+    const traceId = /^[0-9a-f]{32}$/.test(explicitTraceId) ? explicitTraceId : toHexId(16);
     const rootSpanId = toHexId(8);
     const rootSpan = {
       traceId,
@@ -120,6 +135,11 @@ export function createOtlpExporter({
           'subswitch.request_id': requestId,
           'subswitch.provider': att?.provider || '',
           'subswitch.model': att?.model || '',
+          [GENAI_ATTRS.PROVIDER_NAME]: att?.provider || '',
+          [GENAI_ATTRS.REQUEST_MODEL]: att?.model || '',
+          [GENAI_ATTRS.OPERATION_NAME]: 'chat',
+          ...(Number.isFinite(att?.ttftMs) ? { [GENAI_ATTRS.TTFT_MS]: att.ttftMs } : {}),
+          ...(Number.isFinite(att?.tpotMs) ? { [GENAI_ATTRS.TPOT_MS]: att.tpotMs } : {}),
           'subswitch.credential_id': att?.credentialId || '',
           'http.status_code': att?.status ?? 0,
           'subswitch.error_class': att?.errorClass || '',
@@ -140,7 +160,7 @@ export function createOtlpExporter({
       resourceSpans: [
         {
           resource: {
-            attributes: toOtlpAttributes({ 'service.name': serviceName }),
+            attributes: toOtlpAttributes({ 'service.name': serviceName, 'subswitch.semconv.rev': GENAI_SEMCONV_REV }),
           },
           scopeSpans: [
             {

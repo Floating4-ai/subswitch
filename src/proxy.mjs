@@ -20,10 +20,15 @@ import { classifyUpstreamError, ERROR_CLASSES } from './errors.mjs';
 import { resolveRoute, inspectRequestCapabilities, MATCHED_BY } from './router.mjs';
 import { validateConfig } from './validate.mjs';
 import { createIdempotencyLedger, deriveAuthIdentity } from './idempotency.mjs';
+import { scanCallerRequest, stripForbiddenCallerKeys, createAuditLog } from './security.mjs';
+import { createAdmissionController } from './admission.mjs';
+import { createToolCallAccumulator } from './tool_calls.mjs';
+import { createToolLedger, deriveLineage, dedupeToolResults } from './tool_ledger.mjs';
+import { createSessionAffinityStore, orderCandidatesForAffinity, computeCacheEconomics } from './affinity.mjs';
 import { validateJsonAgainstSchema } from './schema.mjs';
 import { createOtlpExporter } from './otlp.mjs';
 
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.8.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -265,6 +270,7 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
               committed: false,
               reason: 'stream_error_pre_chunk',
               errorMessage: chunkObj.error.message || JSON.stringify(chunkObj.error),
+              reasoningDropped: reasoningBytes > 0,
               reader,
             };
           }
@@ -460,6 +466,9 @@ export function createSwitchProxy({
   idempotencyTtlMs = 3_600_000,
   otlpEndpoint = '',
   otlpFetchImpl = globalThis.fetch,
+  auditFilePath = '',
+  toolLedgerFilePath = '',
+  admissionLimits = null,
   logger = console,
 }) {
   let config = normalizeConfig(initialConfig);
@@ -474,6 +483,21 @@ export function createSwitchProxy({
   const idempotencyLedger = createIdempotencyLedger({ filePath: idempotencyFilePath, maxEntries: idempotencyMaxEntries, ttlMs: idempotencyTtlMs, now });
   const activeOtlpEndpoint = String(otlpEndpoint || secrets.OTEL_EXPORTER_OTLP_ENDPOINT || process.env.OTEL_EXPORTER_OTLP_ENDPOINT || '').trim();
   const otlpExporter = createOtlpExporter({ endpoint: activeOtlpEndpoint, fetchImpl: otlpFetchImpl });
+  const auditLog = createAuditLog({ filePath: auditFilePath, now });
+  const toolLedger = createToolLedger({ filePath: toolLedgerFilePath, now });
+  const affinityStore = createSessionAffinityStore({ now });
+  const traceIndex = new Map();
+  const MAX_TRACE_INDEX = 500;
+  function recordTraceEntry(entry) {
+    if (!entry || !entry.traceId) return;
+    traceIndex.delete(entry.traceId);
+    traceIndex.set(entry.traceId, entry);
+    while (traceIndex.size > MAX_TRACE_INDEX) {
+      traceIndex.delete(traceIndex.keys().next().value);
+    }
+  }
+  const admissionCfg = { ...(config.admission || {}), ...(admissionLimits || {}) };
+  const admission = createAdmissionController(admissionCfg);
   const bypassedModels = new Set();
   const toolCallExtraContentCache = new Map();
   const toolCallModelCache = new Map();
@@ -1411,6 +1435,10 @@ export function createSwitchProxy({
           maskedSmtpPass: maskSecret(secrets.SMTP_PASS),
         },
       },
+      admission: admission.getSnapshot(),
+      inFlight: admission.getSnapshot().inFlightGlobal,
+      queueDepth: admission.getSnapshot().queueDepth,
+      shedCount: admission.getSnapshot().shedCount,
       judgeStatus: {
         inFlight: judgeInFlight,
         lastJudgeAt: lastJudgeAt ? new Date(lastJudgeAt).toISOString() : null,
@@ -1456,6 +1484,20 @@ export function createSwitchProxy({
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="SUB/SWITCH"', 'Content-Type': 'text/plain' });
     res.end('Authentication required');
     return false;
+  }
+
+  function detectStatefulRequest(payloadObj) {
+    if (!payloadObj || typeof payloadObj !== 'object') return { stateful: false, reason: '' };
+    if (payloadObj.previous_response_id !== undefined && payloadObj.previous_response_id !== null && String(payloadObj.previous_response_id).trim() !== '') {
+      return { stateful: true, reason: 'previous_response_id' };
+    }
+    if (payloadObj.conversation !== undefined && payloadObj.conversation !== null && String(payloadObj.conversation).trim() !== '') {
+      return { stateful: true, reason: 'conversation' };
+    }
+    if (payloadObj.store === true) {
+      return { stateful: true, reason: 'store' };
+    }
+    return { stateful: false, reason: '' };
   }
 
   function estimateTargetCost(target, lane, inputTokens, outputTokens) {
@@ -1531,18 +1573,38 @@ export function createSwitchProxy({
     const baselineCost = primaryCostInfo.known ? primaryCostInfo.estimatedCost : null;
     let cumulativeEstimatedSpend = 0;
     let costBlocked = false;
+    const stateInfo = detectStatefulRequest(payload);
+    const rawContPolicy = String(meta.continuityPolicy || lane.continuityPolicy || 'best-effort').toLowerCase();
+    const continuityPolicy = ['preserve', 'best-effort', 'stateless-only'].includes(rawContPolicy) ? rawContPolicy : 'best-effort';
+    const primaryProvider = candidates[0]?.provider || '';
+    let continuityUnportable = false;
+    let reasoningStateDropped = false;
+    const sessionAffinityKey = String(meta.sessionAffinityKey || '').trim();
+    const affinityPin = sessionAffinityKey ? affinityStore.get(sessionAffinityKey) : null;
+    const orderedCandidates = affinityPin ? orderCandidatesForAffinity(candidates, affinityPin) : candidates;
+    const attemptedTargets = new Set();
     let lastErrorStatus = 502;
     let lastErrorBody = JSON.stringify({ error: { message: `All upstream targets failed for lane "${lane.id}"` } });
     let lastContentType = 'application/json';
     const requestPreview = buildRequestPreview(payload);
 
-    for (let i = 0; i < candidates.length; i += 1) {
+    for (let i = 0; i < orderedCandidates.length; i += 1) {
       if (attemptedCount >= maxAttemptsCap) {
         skippedReasons.push(`maxAttempts (${maxAttemptsCap}) reached`);
         lastDegradedReason = lastDegradedReason || 'max_attempts_reached';
         break;
       }
-      const target = candidates[i];
+      const target = orderedCandidates[i];
+      const targetDedupKey = `${target.baseUrl}|${target.model}`;
+      if (attemptedTargets.has(targetDedupKey)) continue;
+      if (stateInfo.stateful && continuityPolicy === 'preserve' && primaryProvider && target.provider !== primaryProvider) {
+        continuityUnportable = true;
+        lastDegradedReason = 'continuity_unportable';
+        skippedReasons.push(`${target.model}: skipped (continuity_unportable: ${stateInfo.reason})`);
+        attempts.push({ provider: target.provider, model: target.model, status: null, errorClass: 'CONTINUITY_UNPORTABLE', latencyMs: 0, cooldownTriggered: false, skipped: true, reason: 'continuity_unportable' });
+        recordEvent('config', `[${laneTag}] Skipped cross-provider ${target.model} (continuityPolicy=preserve for ${stateInfo.reason})`, { model: target.model, lane: lane.id, requestId });
+        continue;
+      }
       if (skipGeminiForThoughtSig && target.providerType === 'gemini') {
         skippedReasons.push(`${target.model}: skipped (non-Gemini tool history)`);
         continue;
@@ -1625,6 +1687,7 @@ export function createSwitchProxy({
         if (isHalfOpenProbe) probeInFlight.set(credKey, now() + PROBE_LEASE_MS);
 
         attemptedCount += 1;
+        attemptedTargets.add(targetDedupKey);
         if (targetCost.known) cumulativeEstimatedSpend += targetCost.estimatedCost;
         const outgoingBody = JSON.stringify(sanitizePayloadForTarget(payload, credTarget, lane));
         const headers = { 'Content-Type': 'application/json' };
@@ -1656,6 +1719,7 @@ export function createSwitchProxy({
                 'Content-Type': 'application/json',
                 'X-Proxy-Lane': lane.id,
                 'x-switch-request-id': requestId,
+            'x-switch-trace-id': /^[0-9a-f]{32}$/.test(meta.traceId || '') ? meta.traceId : '',
                 'x-switch-matched-by': matchedBy,
                 'x-switch-degraded': 'true',
                 'x-switch-degraded-reason': 'idempotency_state_unknown',
@@ -1717,7 +1781,9 @@ export function createSwitchProxy({
             attempts,
             ...(logBodies ? { requestBody: payload } : {}),
           });
+          const reqTraceId = /^[0-9a-f]{32}$/.test(meta.traceId || '') ? meta.traceId : crypto.randomBytes(16).toString('hex');
           otlpExporter.recordRequestTrace({
+            traceId: reqTraceId,
             requestId,
             channel: lane.id,
             matchedBy,
@@ -1727,6 +1793,17 @@ export function createSwitchProxy({
             degraded: isDegraded,
             degradedReason,
             attempts,
+          });
+          recordTraceEntry({
+            traceId: reqTraceId,
+            requestId,
+            channel: lane.id,
+            matchedBy,
+            status: upstreamRes.status,
+            degraded: isDegraded,
+            degradedReason,
+            attempts,
+            createdAt: new Date(now()).toISOString(),
           });
 
           let ev;
@@ -1744,6 +1821,7 @@ export function createSwitchProxy({
             'X-Proxy-Model': credTarget.model,
             'X-Proxy-Lane': lane.id,
             'x-switch-request-id': requestId,
+            'x-switch-trace-id': /^[0-9a-f]{32}$/.test(meta.traceId || '') ? meta.traceId : '',
             'x-switch-matched-by': matchedBy,
             'x-switch-provider': credTarget.provider,
             'x-switch-model-used': credTarget.model,
@@ -1752,6 +1830,39 @@ export function createSwitchProxy({
             'x-switch-chain-index': String(i),
             'x-switch-degraded': String(isDegraded),
           };
+          let continuity = 'preserved';
+          let continuityReason = '';
+          if (reasoningStateDropped && isFallback) {
+            continuity = 'degraded';
+            continuityReason = 'reasoning_state_dropped';
+          } else if (stateInfo.stateful && continuityPolicy === 'best-effort' && primaryProvider && credTarget.provider !== primaryProvider) {
+            continuity = 'degraded';
+            continuityReason = stateInfo.reason;
+          }
+          let affinityOutcome = 'none';
+          if (sessionAffinityKey) {
+            if (affinityPin && credTarget.model === affinityPin.model && credTarget.baseUrl === affinityPin.baseUrl) {
+              affinityOutcome = 'hit';
+            } else if (affinityPin) {
+              affinityOutcome = 'broken';
+            } else {
+              affinityOutcome = 'miss';
+            }
+            affinityStore.set(sessionAffinityKey, {
+              baseUrl: credTarget.baseUrl,
+              model: credTarget.model,
+              credentialId: cred.id,
+              provider: credTarget.provider,
+            });
+          }
+          resHeaders['x-switch-affinity'] = affinityOutcome;
+          resHeaders['x-switch-continuity'] = continuity;
+          if (ev) ev.affinity = affinityOutcome;
+          if (continuityReason) resHeaders['x-switch-continuity-reason'] = continuityReason;
+          if (ev) {
+            ev.continuity = continuity;
+            if (continuityReason) ev.continuityReason = continuityReason;
+          }
           if (degradedReason) resHeaders['x-switch-degraded-reason'] = degradedReason;
           if (upstreamRes.headers.get('cache-control')) resHeaders['Cache-Control'] = upstreamRes.headers.get('cache-control');
 
@@ -1762,6 +1873,7 @@ export function createSwitchProxy({
             sseState = await probeSseBeforeCommit(upstreamRes, { doStripThought });
             if (!sseState.committed) {
               try { Promise.resolve(sseState.reader?.cancel?.()).catch(() => {}); } catch {}
+              if (sseState.reasoningDropped) reasoningStateDropped = true;
               lastDegradedReason = sseState.reason;
               const failMs = now() - attemptStarted;
               recordModelError(lane.id, credTarget.model);
@@ -1868,6 +1980,7 @@ export function createSwitchProxy({
               'X-Proxy-Model': credTarget.model,
               'X-Proxy-Lane': lane.id,
               'x-switch-request-id': requestId,
+            'x-switch-trace-id': /^[0-9a-f]{32}$/.test(meta.traceId || '') ? meta.traceId : '',
               'x-switch-matched-by': matchedBy,
               'x-switch-provider': credTarget.provider,
               'x-switch-model-used': credTarget.model,
@@ -1901,7 +2014,29 @@ export function createSwitchProxy({
 
     ls.failedRequests += 1;
     digestState.failures += 1;
-    emitJsonlLog({ requestId, channel: lane.id, matchedBy, provider: null, modelUsed: null, fallback: false, degraded: true, degradedReason: lastDegradedReason || 'exhausted', attempts, ...(logBodies ? { requestBody: payload } : {}) });
+    const exhTraceId = /^[0-9a-f]{32}$/.test(meta.traceId || '') ? meta.traceId : crypto.randomBytes(16).toString('hex');
+    const exhStatus = (lane.onExhausted === 'return_503' || (capabilityPolicy === 'strict' && attemptedCount === 0)) ? 503 : lastErrorStatus;
+    otlpExporter.recordRequestTrace({ traceId: exhTraceId, requestId, channel: lane.id, matchedBy, startTimeMs: traceStartedMs, endTimeMs: now(), status: exhStatus, degraded: true, degradedReason: lastDegradedReason || 'exhausted', attempts });
+    recordTraceEntry({ traceId: exhTraceId, requestId, channel: lane.id, matchedBy, status: exhStatus, degraded: true, degradedReason: lastDegradedReason || 'exhausted', attempts, createdAt: new Date(now()).toISOString() });
+    emitJsonlLog({ requestId, traceId: exhTraceId, channel: lane.id, matchedBy, provider: null, modelUsed: null, fallback: false, degraded: true, degradedReason: lastDegradedReason || 'exhausted', attempts, ...(logBodies ? { requestBody: payload } : {}) });
+    if (continuityUnportable && stateInfo.stateful && continuityPolicy === 'preserve') {
+      return {
+        status: 409,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Proxy-Lane': lane.id,
+          'x-switch-request-id': requestId,
+          'x-switch-matched-by': matchedBy,
+          'x-switch-fallback': 'false',
+          'x-switch-degraded': 'true',
+          'x-switch-degraded-reason': 'continuity_unportable',
+          'x-switch-continuity': 'lost',
+          'x-switch-continuity-reason': stateInfo.reason,
+        },
+        body: JSON.stringify({ error: { message: `Cross-provider failover blocked for stateful request (${stateInfo.reason}) under continuityPolicy=preserve`, type: 'continuity_unportable', request_id: requestId, reason: stateInfo.reason } }),
+        sse: false,
+      };
+    }
     if (costBlocked && (attemptedCount === 0 || lastDegradedReason === 'fallback_cost_limit_exceeded')) {
       return {
         status: 502,
@@ -1955,6 +2090,59 @@ export function createSwitchProxy({
   }
 
   async function handleChatCompletions(req, res, pathLaneId = '') {
+    const globalSlot = await admission.acquireGlobal(req);
+    if (!globalSlot.ok) {
+      if (globalSlot.reason === 'client_disconnected') return;
+      res.writeHead(globalSlot.status, {
+        'Content-Type': 'application/json',
+        'Retry-After': String(globalSlot.retryAfterSec),
+        'x-switch-shed': 'true',
+      });
+      res.end(JSON.stringify({
+        error: {
+          message: globalSlot.reason === 'shutting_down'
+            ? 'Server is shutting down'
+            : `Overloaded (${globalSlot.reason})`,
+          type: globalSlot.reason === 'shutting_down' ? 'shutting_down' : 'overloaded',
+          retry_after_seconds: globalSlot.retryAfterSec,
+        },
+      }));
+      return;
+    }
+    let detailSlot = null;
+    const releaseAllSlots = () => {
+      try { detailSlot?.release?.(); } catch {}
+      try { globalSlot.release(); } catch {}
+    };
+    res.once('finish', releaseAllSlots);
+    res.once('close', releaseAllSlots);
+    res.once('error', releaseAllSlots);
+    try {
+      await handleChatCompletionsInner(req, res, pathLaneId, (meta) => {
+        detailSlot = admission.acquireDetail(meta);
+        if (!detailSlot.ok) {
+          res.writeHead(detailSlot.status, {
+            'Content-Type': 'application/json',
+            'Retry-After': String(detailSlot.retryAfterSec),
+            'x-switch-shed': 'true',
+          });
+          res.end(JSON.stringify({
+            error: {
+              message: `Overloaded (${detailSlot.reason})`,
+              type: 'overloaded',
+              retry_after_seconds: detailSlot.retryAfterSec,
+            },
+          }));
+          return false;
+        }
+        return true;
+      });
+    } finally {
+      if (!res.headersSent || res.writableEnded) releaseAllSlots();
+    }
+  }
+
+  async function handleChatCompletionsInner(req, res, pathLaneId = '', acquireDetailFn = () => true) {
     const rawBody = await readRequestBody(req);
     let payload;
     try {
@@ -1965,10 +2153,61 @@ export function createSwitchProxy({
       return;
     }
 
+    const reqUrlObj = new URL(req.url || '/v1/chat/completions', 'http://localhost');
+    const secScan = scanCallerRequest({
+      body: payload,
+      query: reqUrlObj.searchParams,
+      pathSegments: reqUrlObj.pathname.split('/').filter(Boolean),
+      headers: req.headers,
+    });
+    if (!secScan.ok) {
+      const hasUrlModel = secScan.violations.some((v) => v.key === 'model_url_scheme');
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        error: {
+          message: hasUrlModel
+            ? 'URL-valued model identifiers are not allowed'
+            : `Forbidden caller parameter(s): ${secScan.violations.map((v) => `${v.surface}:${v.path}`).join(', ')}`,
+          type: hasUrlModel ? 'invalid_request_error' : 'forbidden_parameter',
+          violations: secScan.violations,
+        },
+      }));
+      return;
+    }
+    payload = stripForbiddenCallerKeys(payload);
+    const reqLineage = deriveLineage({ headers: req.headers, body: payload });
+    let dedupedToolResults = 0;
+    if (Array.isArray(payload.messages) && payload.messages.length > 0) {
+      const dedupeRes = dedupeToolResults(payload.messages);
+      if (!dedupeRes.ok) {
+        for (const c of dedupeRes.conflicts) {
+          toolLedger.markAmbiguous({ lineage: reqLineage, tool_call_id: c.tool_call_id, reason: 'conflicting_duplicate_tool_result' });
+        }
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          error: {
+            message: 'Conflicting duplicate role:"tool" messages for the same tool_call_id',
+            type: 'ambiguous_tool_result',
+            conflicts: dedupeRes.conflicts,
+          },
+        }));
+        return;
+      }
+      payload = { ...payload, messages: dedupeRes.messages };
+      dedupedToolResults = dedupeRes.dedupedCount;
+      for (const m of payload.messages) {
+        if (m && m.role === 'tool' && m.tool_call_id) {
+          toolLedger.recordResultObserved({ lineage: reqLineage, tool_call_id: m.tool_call_id, content: m.content ?? '' });
+        }
+      }
+    }
+
     const route = resolveRoute(config, { pathLaneId, headers: req.headers, body: payload });
     const lane = route.selectedChannel || getDefaultLane();
     const taskHint = route.taskHint;
+    if (!acquireDetailFn({ isStream: Boolean(payload.stream), channelId: lane.id })) return;
     const requestId = crypto.randomUUID();
+    const traceId = crypto.randomBytes(16).toString('hex');
     const laneBase = lane.bus ? `${lane.bus} / ${lane.label}` : lane.label;
 
     const rawIdempKey = String(req.headers['idempotency-key'] || '').trim();
@@ -2023,6 +2262,9 @@ export function createSwitchProxy({
       requestId,
       matchedBy: route.matchedBy,
       idempotencyKey: idempotencyScopedKey,
+      continuityPolicy: req.headers['x-switch-continuity-policy'] || '',
+      sessionAffinityKey: String(req.headers['x-switch-session-id'] || (lane.sessionAffinity && payload.prompt_cache_key ? payload.prompt_cache_key : '') || '').trim(),
+      traceId,
     });
     if (idempotencyScopedKey) {
       if (result.upstreamRes) {
@@ -2050,21 +2292,38 @@ export function createSwitchProxy({
       let inThought = pre ? pre.inThought : false;
       let sseAcc = '';
       let sseTokens = 0;
-      const toolCallArgsByIndex = new Map();
+      const toolCallAcc = createToolCallAccumulator();
+      let toolCallWindowExceeded = false;
       let headersFlushed = false;
+      const streamStartMs = now();
+      let sseTtftMs = null;
       let streamError = null;
       const pendingLines = pre ? pre.pendingLines.slice() : [];
 
       const recordToolCallArgDeltas = (chunkObj) => {
-        const tcs = chunkObj?.choices?.[0]?.delta?.tool_calls;
-        if (!Array.isArray(tcs)) return;
-        for (const tc of tcs) {
-          const idx = Number.isInteger(tc?.index) ? tc.index : 0;
-          const args = tc?.function?.arguments;
-          if (typeof args === 'string') {
-            toolCallArgsByIndex.set(idx, (toolCallArgsByIndex.get(idx) || '') + args);
+        const choices = Array.isArray(chunkObj?.choices) ? chunkObj.choices : [];
+        let modified = false;
+        for (const ch of choices) {
+          const choiceIdx = Number.isInteger(ch?.index) ? ch.index : 0;
+          const tcs = ch?.delta?.tool_calls;
+          if (!Array.isArray(tcs)) continue;
+          for (const tc of tcs) {
+            const resAcc = toolCallAcc.pushDelta(choiceIdx, tc);
+            if (!resAcc.ok) {
+              toolCallWindowExceeded = true;
+              streamError = resAcc.error || 'tool_call_window_exceeded';
+              recordEvent('error', `[${laneBase}] MALFORMED_TOOL_CALL on ${target.model} (${streamError})`, { model: target.model, lane: lane.id, requestId, errorClass: 'MALFORMED_TOOL_CALL' });
+              const err = new Error(streamError);
+              err.code = 'TOOL_CALL_WINDOW_EXCEEDED';
+              throw err;
+            }
+            if (resAcc.rewritten && tc && typeof tc === 'object') {
+              tc.index = resAcc.canonicalIndex;
+              modified = true;
+            }
           }
         }
+        return modified;
       };
 
       if (pre?.initialChunkObj) {
@@ -2082,6 +2341,9 @@ export function createSwitchProxy({
       const flushHeadersAndPending = () => {
         if (headersFlushed) return;
         headersFlushed = true;
+        if (dedupedToolResults > 0) result.headers['x-switch-deduped-tool-results'] = String(dedupedToolResults);
+        if (sseTtftMs === null) sseTtftMs = Math.max(0, now() - streamStartMs);
+        result.headers['x-switch-ttft-ms'] = String(sseTtftMs);
         res.writeHead(result.status, result.headers);
         for (const pLine of pendingLines) res.write(pLine);
         pendingLines.length = 0;
@@ -2110,7 +2372,7 @@ export function createSwitchProxy({
                   throw new Error(streamError);
                 }
                 rememberToolCallMetadata(chunkObj, target.model);
-                recordToolCallArgDeltas(chunkObj);
+                const tcRewritten = recordToolCallArgDeltas(chunkObj);
                 if (chunkObj?.usage) {
                   const tok = extractTokens(chunkObj);
                   sseTokens += tok;
@@ -2137,6 +2399,11 @@ export function createSwitchProxy({
                   if (!headersFlushed && (c.length > 0 || hasToolDelta)) flushHeadersAndPending();
                   continue;
                 }
+                if (tcRewritten) {
+                  emitLine(`data: ${JSON.stringify(chunkObj)}\n`);
+                  if (!headersFlushed && (hasContentDelta || hasToolDelta)) flushHeadersAndPending();
+                  continue;
+                }
                 if (!headersFlushed && (hasContentDelta || hasToolDelta)) flushHeadersAndPending();
               } catch (parseOrStreamErr) {
                 if (streamError) throw parseOrStreamErr;
@@ -2161,6 +2428,7 @@ export function createSwitchProxy({
           res.writeHead(502, {
             'Content-Type': 'application/json',
             'x-switch-request-id': requestId,
+            'x-switch-trace-id': /^[0-9a-f]{32}$/.test(meta.traceId || '') ? meta.traceId : '',
             'x-switch-matched-by': matchedBy,
             'x-switch-provider': target.provider,
             'x-switch-model-used': target.model,
@@ -2170,22 +2438,24 @@ export function createSwitchProxy({
           res.end(JSON.stringify({ error: { message: `Stream failed before first chunk (${target.model}): ${errMsg}`, type: 'upstream_stream_error', retryable: false } }));
           return;
         }
-        res.write(`event: error\ndata: ${JSON.stringify({ error: { message: `Stream interrupted on ${target.model}: ${errMsg}`, type: 'upstream_failed_mid_stream', retryable: false } })}\n\n`);
+        const errType = toolCallWindowExceeded ? 'tool_call_window_exceeded' : 'upstream_failed_mid_stream';
+        res.write(`event: error\ndata: ${JSON.stringify({ error: { message: `Stream interrupted on ${target.model}: ${errMsg}`, type: errType, retryable: false } })}\n\n`);
       } finally {
-        let malformedToolCall = false;
-        if (!streamError && toolCallArgsByIndex.size > 0) {
-          for (const [idx, argStr] of toolCallArgsByIndex.entries()) {
-            const trimmed = argStr.trim();
-            if (!trimmed) continue;
-            try {
-              JSON.parse(trimmed);
-            } catch {
-              malformedToolCall = true;
-              recordEvent('error', `[${laneBase}] MALFORMED_TOOL_CALL on ${target.model} (tool_calls[${idx}] invalid JSON arguments)`, { model: target.model, lane: lane.id, requestId, errorClass: 'MALFORMED_TOOL_CALL' });
-            }
+        let malformedToolCall = toolCallWindowExceeded;
+        const tcSummary = toolCallAcc.finalize();
+        if (!streamError && tcSummary.calls.length > 0) {
+          for (const c of tcSummary.calls) {
+            if (c.id) toolLedger.recordEmitted({ lineage: reqLineage, tool_call_id: c.id, name: c.name, args: c.arguments });
+          }
+        }
+        if (!streamError && tcSummary.malformed.length > 0) {
+          malformedToolCall = true;
+          for (const bad of tcSummary.malformed) {
+            recordEvent('error', `[${laneBase}] MALFORMED_TOOL_CALL on ${target.model} (tool_calls[${bad.canonicalIndex}] invalid JSON arguments)`, { model: target.model, lane: lane.id, requestId, errorClass: 'MALFORMED_TOOL_CALL' });
           }
         }
         if (ev) {
+          ev.toolCallConformance = tcSummary.conformance;
           if (malformedToolCall) ev.malformedToolCall = true;
           ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: streamError ? 502 : upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload };
           if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
@@ -2202,6 +2472,12 @@ export function createSwitchProxy({
     try {
       parsedObj = JSON.parse(rawText);
       rememberToolCallMetadata(parsedObj, target.model);
+      const emittedCalls = parsedObj?.choices?.[0]?.message?.tool_calls;
+      if (Array.isArray(emittedCalls)) {
+        for (const tc of emittedCalls) {
+          if (tc?.id) toolLedger.recordEmitted({ lineage: reqLineage, tool_call_id: tc.id, name: tc.function?.name || '', args: tc.function?.arguments || '' });
+        }
+      }
       if (parsedObj?.usage) {
         msgTokens = extractTokens(parsedObj);
         recordModelTokens(lane.id, target.model, msgTokens);
@@ -2216,6 +2492,7 @@ export function createSwitchProxy({
 
     const finalText = sanitizeJsonResponse(normalizedText, { doStripThought, doSpokenCleanup });
     const outHeaders = { ...result.headers };
+    if (dedupedToolResults > 0) outHeaders['x-switch-deduped-tool-results'] = String(dedupedToolResults);
     const finishReason = String(parsedObj?.choices?.[0]?.finish_reason || '').toLowerCase();
     const msgContent = parsedObj?.choices?.[0]?.message?.content;
 
@@ -2360,7 +2637,11 @@ export function createSwitchProxy({
     let note = 'Applied live';
     try {
       if (onSaveConfig) await onSaveConfig(config);
-      if (onSaveSecrets && Object.keys(secretUpdates).length > 0) await onSaveSecrets(secretUpdates);
+      auditLog.record({ actor: 'admin', action: 'config_reload', target: 'config.json' });
+      if (onSaveSecrets && Object.keys(secretUpdates).length > 0) {
+        await onSaveSecrets(secretUpdates);
+        auditLog.record({ actor: 'admin', action: 'secrets_update', target: '.env', details: { keys: Object.keys(secretUpdates) } });
+      }
       note = Object.keys(secretUpdates).length > 0
         ? 'Saved config.json and updated .env secrets'
         : 'Saved config.json and applied live';
@@ -2633,6 +2914,18 @@ export function createSwitchProxy({
     const wantsJson = queryString.includes('format=json');
     const acceptsHtml = (req.headers.accept || '').includes('text/html');
 
+    if (req.method === 'GET' && (urlPath === '/health/liveness' || urlPath === '/health/live')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
+    if (req.method === 'GET' && urlPath === '/health/ready') {
+      const ready = !admission.isShuttingDown();
+      res.writeHead(ready ? 200 : 503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: ready ? 'ready' : 'shutting_down' }));
+      return;
+    }
+
     if (req.method === 'GET' && (urlPath === '/favicon.ico' || urlPath === '/favicon.png')) {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
       res.end(FAVICON_PNG);
@@ -2697,9 +2990,58 @@ export function createSwitchProxy({
       rrCursors.clear();
       stressRoundRobinLanes.clear();
       persistCooldowns();
+      auditLog.record({ actor: 'admin', action: 'cooldown_clear', target: 'all' });
       recordEvent('config', 'Manually cleared all model cooldowns and Judge penalties');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, health: buildHealthPayload() }));
+      return;
+    }
+    const traceDebugMatch = urlPath.match(/^\/api\/debug\/trace\/([0-9a-f]{32})$/i);
+    if (req.method === 'GET' && traceDebugMatch) {
+      const tid = traceDebugMatch[1].toLowerCase();
+      const rec = traceIndex.get(tid);
+      if (!rec) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'traceId not found' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, trace: rec }));
+      return;
+    }
+    const toolCallMatch = urlPath.match(/^\/api\/tool-calls\/([^/]+)$/);
+    if (req.method === 'GET' && toolCallMatch) {
+      const id = decodeURIComponent(toolCallMatch[1]);
+      const entry = toolLedger.getByToolCallId(id);
+      if (!entry) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'tool_call_id not found' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, ...entry }));
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/ledger/resolve') {
+      let body = {};
+      try { body = JSON.parse((await readRequestBody(req)) || '{}'); } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+        return;
+      }
+      const resolved = toolLedger.resolveEntry({
+        tool_call_id: body.tool_call_id,
+        resolution: body.resolution || 'resolved',
+        note: body.note || '',
+      });
+      if (!resolved) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'tool_call_id not found' }));
+        return;
+      }
+      auditLog.record({ actor: 'admin', action: 'ledger_resolve', target: resolved.tool_call_id, details: { resolution: resolved.resolution, note: resolved.resolutionNote } });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, entry: toolLedger.getByToolCallId(resolved.tool_call_id) }));
       return;
     }
     if (req.method === 'POST' && urlPath === '/api/reset-stats') {
@@ -2765,6 +3107,65 @@ export function createSwitchProxy({
       await handleDiscoverModels(req, res);
       return;
     }
+    if (req.method === 'POST' && urlPath === '/api/debug/test-target') {
+      let body = {};
+      try { body = JSON.parse((await readRequestBody(req)) || '{}'); } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, errorClass: 'protocol_mismatch', hint: 'Send a valid JSON body with { provider, model } or { target }.' }));
+        return;
+      }
+      const rawTarget = String(body.target || '').trim();
+      const provId = String(body.provider || (rawTarget.includes(':') ? rawTarget.slice(0, rawTarget.indexOf(':')) : '')).trim();
+      const rawModel = String(body.model || (rawTarget.includes(':') ? rawTarget.slice(rawTarget.indexOf(':') + 1) : rawTarget)).trim();
+      const prov = config.providers.find((pr) => pr.id === provId);
+      if (!prov || !prov.baseUrl) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, errorClass: 'model_not_found', hint: `Configured provider "${provId || '(empty)'}" not found or missing baseUrl.` }));
+        return;
+      }
+      const creds = getProviderCredentials(prov);
+      const apiKey = creds[0]?.key || '';
+      const t0 = now();
+      try {
+        const hdrs = { 'Content-Type': 'application/json' };
+        if (apiKey) hdrs.Authorization = `Bearer ${apiKey}`;
+        const probeRes = await fetchImpl(`${prov.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ model: rawModel, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }),
+          signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(5000) : undefined,
+        });
+        const latencyMs = Math.max(0, now() - t0);
+        if (probeRes.ok) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, status: probeRes.status, provider: prov.id, model: rawModel, latencyMs, errorClass: null, hint: 'Connection verified.' }));
+          return;
+        }
+        let errorClass = 'upstream_error';
+        let hint = 'Upstream returned an error. Check provider status and logs.';
+        if (probeRes.status === 401 || probeRes.status === 403) {
+          errorClass = 'auth';
+          hint = 'Check API key environment variable and permissions.';
+        } else if (probeRes.status === 404) {
+          errorClass = 'model_not_found';
+          hint = `Verify model ID "${rawModel}" is available on provider "${prov.id}".`;
+        } else if (probeRes.status === 429 || probeRes.status === 402) {
+          errorClass = 'rate_limited';
+          hint = 'Provider rate limit or quota hit; wait or add a backup credential.';
+        } else if (probeRes.status === 400 || probeRes.status === 415 || probeRes.status === 422) {
+          errorClass = 'protocol_mismatch';
+          hint = 'Endpoint rejected the OpenAI chat payload format; verify baseUrl ends with /v1.';
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, status: probeRes.status, provider: prov.id, model: rawModel, latencyMs, errorClass, hint }));
+        return;
+      } catch (err) {
+        const latencyMs = Math.max(0, now() - t0);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, status: 0, provider: prov.id, model: rawModel, latencyMs, errorClass: 'unreachable', hint: `Could not reach ${prov.baseUrl} (${err?.message || 'network error'}).` }));
+        return;
+      }
+    }
     if (req.method === 'POST' && urlPath === '/api/debug/route') {
       const raw = await readRequestBody(req);
       let input = {};
@@ -2829,6 +3230,14 @@ export function createSwitchProxy({
         ignoredSignals: route.ignoredSignals,
         capabilities: route.capabilities,
         candidateChain: route.candidateChain,
+        explanationText: (() => {
+          const chName = route.selectedChannel ? route.selectedChannel.label : 'no channel';
+          const skipped = (route.candidateChain || []).filter((c) => c.contextSkipped || c.status === 'cooling' || c.compatible === false).map((c) => `${c.model} (${c.contextSkipped ? 'context_window' : c.status})`);
+          const firstReady = (route.candidateChain || []).find((c) => c.compatible && c.status === 'ready');
+          const skipPart = skipped.length > 0 ? ` Skipped: ${skipped.join(', ')}.` : '';
+          const pickPart = firstReady ? ` First ready candidate: ${firstReady.model}.` : ' No ready candidate available.';
+          return `Matched channel "${chName}" via ${route.matchedBy || 'default'}.${skipPart}${pickPart}`;
+        })(),
       }));
       return;
     }
@@ -2837,7 +3246,31 @@ export function createSwitchProxy({
     res.end(JSON.stringify({ error: { message: `Not found: ${req.method} ${urlPath}` } }));
   });
 
-  return { server, cooldownUntil, buildHealthPayload, otlpExporter };
+  let shutdownPromise = null;
+  function gracefulShutdown({ drainTimeoutMs = 10_000 } = {}) {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      admission.beginShutdown();
+      const closeDone = new Promise((resolve) => {
+        if (!server.listening) return resolve();
+        server.close(() => resolve());
+      });
+      if (typeof server.closeIdleConnections === 'function') {
+        try { server.closeIdleConnections(); } catch {}
+      }
+      const drainRes = await admission.waitForDrain(drainTimeoutMs);
+      if (!drainRes.drained && typeof server.closeAllConnections === 'function') {
+        try { server.closeAllConnections(); } catch {}
+      }
+      await Promise.race([closeDone, new Promise((r) => setTimeout(r, 250).unref?.())]);
+      try { await otlpExporter.flush(); } catch {}
+      try { otlpExporter.close(); } catch {}
+      return { drained: drainRes.drained, remaining: drainRes.remaining || 0 };
+    })();
+    return shutdownPromise;
+  }
+
+  return { server, cooldownUntil, buildHealthPayload, otlpExporter, auditLog, admission, gracefulShutdown, toolLedger, affinityStore };
 }
 
 const FAVICON_PNG = Buffer.from(
@@ -2962,7 +3395,7 @@ const DASHBOARD_HTML = `<!doctype html>
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v2.6.0</span>
+          <span id="app-version" class="badge">v2.8.0</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -3031,8 +3464,10 @@ const DASHBOARD_HTML = `<!doctype html>
         <div class="row" style="gap:10px;">
           <h2 style="margin:0;">Monitor · Recent Activity</h2>
           <div class="row" style="gap:4px;">
-            <button type="button" class="filter-btn active" id="mon-mode-stream" onclick="setMonitorMode('stream')">Stream</button>
-            <button type="button" class="filter-btn" id="mon-mode-chains" onclick="setMonitorMode('chains')">Chains</button>
+            <span role="tablist" aria-label="Monitor view mode" style="display:inline-flex;gap:4px;">
+            <button type="button" role="tab" aria-selected="true" class="filter-btn active" id="mon-mode-stream" onclick="setMonitorMode('stream')">Stream</button>
+            <button type="button" role="tab" aria-selected="false" class="filter-btn" id="mon-mode-chains" onclick="setMonitorMode('chains')">Chains</button>
+            </span>
           </div>
         </div>
         <div class="row" id="event-filter-bar"></div>
@@ -3239,6 +3674,10 @@ const DASHBOARD_HTML = `<!doctype html>
     let eventFilter = 'all';
     let monitorMode = 'stream';
     function setMonitorMode(m) {
+      const bs = document.getElementById('mon-mode-stream');
+      const bc = document.getElementById('mon-mode-chains');
+      if (bs) bs.setAttribute('aria-selected', m === 'stream' ? 'true' : 'false');
+      if (bc) bc.setAttribute('aria-selected', m === 'chains' ? 'true' : 'false');
       monitorMode = m === 'chains' ? 'chains' : 'stream';
       const sBtn = document.getElementById('mon-mode-stream');
       const cBtn = document.getElementById('mon-mode-chains');
@@ -3378,7 +3817,7 @@ const DASHBOARD_HTML = `<!doctype html>
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.6.0');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.8.0');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';
@@ -3521,11 +3960,14 @@ const DASHBOARD_HTML = `<!doctype html>
               + '<span class="event-time">' + new Date(ev.timestamp).toLocaleTimeString() + '</span>'
               + '<span class="tag ' + esc(ev.type) + '">' + esc(labelMap[ev.type] || ev.type) + '</span>'
               + '<span style="flex:1;">' + esc(ev.message) + '</span>'
-              + (hasIns ? '<button type="button" class="mini inspect-btn" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
+              + (hasIns ? '<button type="button" class="mini inspect-btn" aria-label="Inspect request ' + esc(String(ev.requestId || ev.id).slice(0, 8)) + ' on ' + esc(ev.lane || 'default') + '" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
               + '</div>';
           }).join('');
+          const degEv = items.find(ev => ev.degraded || ev.continuity === 'degraded');
+          const degReason = degEv ? (degEv.degradedReason || degEv.continuityReason || 'degraded') : '';
+          const degPill = degEv ? ' <span class="badge" style="background:#3a2b10;color:#fbbf24;border:1px solid #92400e;margin-left:6px;">DEGRADED · ' + esc(degReason) + '</span>' : '';
           return '<div style="display:grid;gap:4px;padding:6px;border:1px solid #262b36;border-radius:8px;background:#101318;">'
-            + '<div class="sub" style="font-size:0.74rem;">Chain <code>' + esc(shortId) + '</code> · ' + items.length + (items.length === 1 ? ' event' : ' events') + '</div>'
+            + '<div class="sub" style="font-size:0.74rem;">Chain <code>' + esc(shortId) + '</code> · ' + items.length + (items.length === 1 ? ' event' : ' events') + degPill + '</div>'
             + rows + '</div>';
         }).join('');
       } else {
@@ -3535,7 +3977,7 @@ const DASHBOARD_HTML = `<!doctype html>
             + '<span class="event-time">' + new Date(ev.timestamp).toLocaleTimeString() + '</span>'
             + '<span class="tag ' + esc(ev.type) + '">' + esc(labelMap[ev.type] || ev.type) + '</span>'
             + '<span style="flex:1;">' + esc(ev.message) + '</span>'
-            + (hasIns ? '<button type="button" class="mini inspect-btn" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
+            + (hasIns ? '<button type="button" class="mini inspect-btn" aria-label="Inspect request ' + esc(String(ev.requestId || ev.id).slice(0, 8)) + ' on ' + esc(ev.lane || 'default') + '" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
             + '</div>';
         }).join('');
       }
@@ -3749,7 +4191,7 @@ const DASHBOARD_HTML = `<!doctype html>
             + '<option value="priority" ' + (l.strategy==='priority'?'selected':'') + '>Priority (Fixed)</option>'
             + '<option value="round_robin" ' + (l.strategy==='round_robin'?'selected':'') + '>Round-Robin</option>'
             + '</select></div>'
-            + '<div><label>Badge Color</label><div class="row" style="flex-wrap:nowrap;gap:6px;"><input type="color" value="' + esc(toPickerHex(l.color)) + '" oninput="setLaneColor(' + i + ',this.value,true)" style="width:36px;height:34px;padding:2px;flex:0 0 auto;cursor:pointer;" /><input type="text" value="' + esc(l.color) + '" oninput="setLaneColor(' + i + ',this.value,false)" /><button type="button" class="mini" onclick="autoColorLane(' + i + ')" style="flex:0 0 auto;">Auto</button></div></div>'
+            + '<div><label>Badge Color</label><div class="row" style="flex-wrap:nowrap;gap:6px;"><input type="color" value="' + esc(toPickerHex(l.color)) + '" oninput="setLaneColor(' + i + ',this.value,true)" style="width:36px;height:34px;padding:2px;flex:0 0 auto;cursor:pointer;" /><input type="text" aria-label="Custom hex color" value="' + esc(l.color) + '" oninput="setLaneColor(' + i + ',this.value,false)" /><button type="button" class="mini" aria-label="Auto color" onclick="autoColorLane(' + i + ')" style="flex:0 0 auto;">Auto</button></div></div>'
             + '</div>'
             + '<div><label>Signal Chain (comma-separated models)</label><input value="' + esc((l.models||[]).join(',')) + '" data-idx="' + i + '" data-field="models" oninput="updateLaneCsv(this)" /></div>'
             + '<details><summary>Advanced options (timeout, exhausted behavior, aliases, features)</summary>'
@@ -3845,7 +4287,7 @@ const DASHBOARD_HTML = `<!doctype html>
           + '<span class="key-badge ' + (p.hasApiKey?'set':'unset') + '">' + (p.hasApiKey?'Configured':'Not set') + '</span></div>'
           + '<div class="grid">'
           + '<div><label>Label</label><input value="' + esc(p.label) + '" oninput="draftProviders[' + i + '].label=this.value" /></div>'
-          + '<div><label>Color</label><div class="row" style="flex-wrap:nowrap;gap:6px;"><input type="color" value="' + esc(swatch) + '" oninput="setProvColor(' + i + ',this.value,true)" style="width:36px;height:34px;padding:2px;flex:0 0 auto;cursor:pointer;" /><input type="text" value="' + esc(pc) + '" oninput="setProvColor(' + i + ',this.value,false)" /><button type="button" class="mini" onclick="autoColorProvider(' + i + ')" style="flex:0 0 auto;">Auto</button></div></div>'
+          + '<div><label>Color</label><div class="row" style="flex-wrap:nowrap;gap:6px;"><input type="color" value="' + esc(swatch) + '" oninput="setProvColor(' + i + ',this.value,true)" style="width:36px;height:34px;padding:2px;flex:0 0 auto;cursor:pointer;" /><input type="text" aria-label="Custom hex color" value="' + esc(pc) + '" oninput="setProvColor(' + i + ',this.value,false)" /><button type="button" class="mini" aria-label="Auto color" onclick="autoColorProvider(' + i + ')" style="flex:0 0 auto;">Auto</button></div></div>'
           + (p.type === 'cloudflare'
             ? '<div><label>' + esc(p.accountIdEnv||'CLOUDFLARE_ACCOUNT_ID') + '</label><input value="' + esc(p.accountId||'') + '" oninput="draftProviders[' + i + '].accountId=this.value" /></div>'
             : '<div><label>Base URL</label><input value="' + esc(p.baseUrl||'') + '" oninput="draftProviders[' + i + '].baseUrl=this.value" /></div>')

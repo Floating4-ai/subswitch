@@ -367,12 +367,18 @@ function normalizeModelPricing(raw) {
     if (!key || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const inputPer1M = Number(entry.inputPer1M);
     const outputPer1M = Number(entry.outputPer1M);
+    const cacheReadPer1M = Number(entry.cacheReadPer1M);
+    const cacheWritePer1M = Number(entry.cacheWritePer1M);
     const hasIn = entry.inputPer1M !== undefined && Number.isFinite(inputPer1M) && inputPer1M >= 0;
     const hasOut = entry.outputPer1M !== undefined && Number.isFinite(outputPer1M) && outputPer1M >= 0;
-    if (!hasIn && !hasOut) continue;
+    const hasCacheRead = entry.cacheReadPer1M !== undefined && Number.isFinite(cacheReadPer1M) && cacheReadPer1M >= 0;
+    const hasCacheWrite = entry.cacheWritePer1M !== undefined && Number.isFinite(cacheWritePer1M) && cacheWritePer1M >= 0;
+    if (!hasIn && !hasOut && !hasCacheRead && !hasCacheWrite) continue;
     out[key] = {
       inputPer1M: hasIn ? inputPer1M : 0,
       outputPer1M: hasOut ? outputPer1M : 0,
+      ...(hasCacheRead ? { cacheReadPer1M } : {}),
+      ...(hasCacheWrite ? { cacheWritePer1M } : {}),
     };
   }
   return out;
@@ -456,6 +462,10 @@ export function normalizeLane(raw, idx = 0) {
       : {}),
     ...(raw.maxFallbackCostMultiple !== undefined && Number.isFinite(Number(raw.maxFallbackCostMultiple)) && Number(raw.maxFallbackCostMultiple) > 0
       ? { maxFallbackCostMultiple: Number(raw.maxFallbackCostMultiple) }
+      : {}),
+    ...(raw.sessionAffinity === true ? { sessionAffinity: true } : {}),
+    ...(typeof raw.continuityPolicy === 'string' && ['preserve', 'best-effort', 'stateless-only'].includes(raw.continuityPolicy.toLowerCase())
+      ? { continuityPolicy: raw.continuityPolicy.toLowerCase() }
       : {}),
     timeoutMs: Number.isFinite(Number(raw.timeoutMs)) && Number(raw.timeoutMs) >= 1000 ? Number(raw.timeoutMs) : 120_000,
     judgeModel: String(raw.judgeModel || '').trim(),
