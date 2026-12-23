@@ -1,8 +1,25 @@
 # SUB/SWITCH
 
-Zero-dependency (**Node >= 20**, **no `node_modules/`**) OpenAI-compatible LLM failover proxy and routing switchboard. Pool multiple providers and models into named **lanes**, survive `429` rate limits and upstream outages in-flight, and inspect or test every call from a built-in web dashboard.
+Pool your free-tier Gemini, Groq, OpenRouter, and Ollama keys behind one OpenAI-compatible endpoint. Survive `429`s without touching your client code.
 
-![SUB/SWITCH v2.4.0 Dashboard Screenshot](docs/dashboard-placeholder.png)
+Zero-dependency (**Node >= 20**, **no `node_modules/`**), MIT-licensed LLM failover proxy and routing switchboard with zero database and zero telemetry.
+
+> **Note:** Not affiliated with the `subswitch` npm package by `dean0x` (subscription-routing proxy for Claude Code/Codex).
+
+![SUB/SWITCH failover demo](docs/demo.gif)
+
+### 30-Second Quickstart
+
+```bash
+git clone https://github.com/Floating4-ai/subswitch
+cd subswitch && cp .env.example .env   # add at least one provider key
+node src/server.mjs                    # no npm install required
+
+# In another terminal (or via Docker: ghcr.io/floating4-ai/subswitch:latest)
+curl http://localhost:8787/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"default","messages":[{"role":"user","content":"Hello"}]}'
+```
 
 ```text
   Your Apps (chat, coding agents, n8n, Paperless-AI, ...)
@@ -21,6 +38,18 @@ Zero-dependency (**Node >= 20**, **no `node_modules/`**) OpenAI-compatible LLM f
                          ▼ (optional)
                     Local Ollama
 ```
+
+## How It Compares
+
+| Proxy | Dependencies | Database required | Runtime / RAM | Telemetry | Streaming failover | Local Ollama fallback |
+| --- | --- | --- | --- | --- | --- | --- |
+| **SUB/SWITCH** | None (`node_modules/`-free) | No (JSON files) | Node.js >= 20 | None (update check off by default) | Pre-first-chunk only | Optional, capability-aware |
+| **LiteLLM** | Python package tree | Postgres (for UI/virtual keys/spend logs) | Python + Postgres stack (higher footprint) | Opt-in callbacks/integrations | Yes | Supported via model list |
+| **Portkey Gateway** | npm/Bun packages | No (stateless gateway) | Node.js / Workers / Docker | Optional (managed/logging) | Yes (fallback/retry config) | Supported |
+| **OmniRoute** | npm packages | Built-in persistence / encrypted store | Node.js / Docker / Electron | Local dashboard & analytics | Yes (circuit breakers + fallback) | Supported |
+| **FreeLLMAPI** | Desktop/app runtime | Local encrypted key store | Desktop/local app | Local usage analytics | Automatic fallback | Supported |
+
+*Table compares default self-hosted architectures; verify each project's docs for the latest feature flags and RAM numbers.*
 
 ## Key Features
 - **Zero external npm dependencies** — runs on built-in Node.js APIs only. No `npm install`.

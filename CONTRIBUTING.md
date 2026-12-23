@@ -30,7 +30,8 @@ node src/server.mjs --check
 ## Making Changes
 
 1. Open an issue first for larger behavioral or contract changes so we can agree on scope.
-2. Keep pull requests small, focused, and easy to review.
-3. Add or update unit tests in `tests/` using `node:test` and `node:assert/strict` for any new routing, validation, error classification, streaming, or wire-header behavior.
-4. Keep OpenAI JSON response bodies pristine—proxy metadata belongs in `x-switch-*` HTTP response headers, not injected custom JSON fields.
-5. Update `README.md` if you change flags, env vars, endpoints, or defaults.
+2. Looking for a starting point? Check the repository's `good first issue` label on GitHub.
+3. Keep pull requests small, focused, and easy to review. We aim for a **<48-hour first response** on all new issues and PRs.
+4. Add or update unit tests in `tests/` using `node:test` and `node:assert/strict` for any new routing, validation, error classification, streaming, or wire-header behavior.
+5. Keep OpenAI JSON response bodies pristine—proxy metadata belongs in `x-switch-*` HTTP response headers, not injected custom JSON fields.
+6. Update `README.md` if you change flags, env vars, endpoints, or defaults.
