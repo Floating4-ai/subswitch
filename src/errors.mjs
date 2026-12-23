@@ -7,6 +7,7 @@
 
 export const ERROR_CLASSES = Object.freeze({
   RATE_LIMIT: 'RATE_LIMIT',
+  QUOTA_EXHAUSTED: 'QUOTA_EXHAUSTED',
   TRANSIENT_UPSTREAM: 'TRANSIENT_UPSTREAM',
   CONTEXT_LENGTH: 'CONTEXT_LENGTH',
   CONTENT_FILTER: 'CONTENT_FILTER',
@@ -14,7 +15,8 @@ export const ERROR_CLASSES = Object.freeze({
   AUTH_CONFIG: 'AUTH_CONFIG',
 });
 
-const RATE_LIMIT_RE = /\b(resource_exhausted|rate_limit(?:_exceeded)?|rate limit|insufficient_quota|quota|too many requests)\b/i;
+const QUOTA_EXHAUSTED_RE = /\b(free_quota|plan_limit_reached|insufficient_balance|insufficient_quota|quota_exceeded)\b/i;
+const RATE_LIMIT_RE = /\b(resource_exhausted|rate_limit(?:_exceeded)?|rate limit|quota|too many requests)\b/i;
 const CONTEXT_LENGTH_RE = /\b(context_length_exceeded|context length|maximum context|token limit|too many tokens|prompt is too long|reduce the length|context window)\b/i;
 const CONTENT_FILTER_RE = /\b(content_filter|content filter|safety|blocked by|moderation|policy violation|prohibited_content)\b/i;
 
@@ -90,11 +92,26 @@ export function classifyUpstreamError({
     };
   }
 
-  // 2. RATE_LIMIT: HTTP 429 or quota/rate-limit signals on 403/503/body
+  // 2. QUOTA_EXHAUSTED: HTTP 402 or explicit quota/balance exhaustion keywords (cools credential, not model)
+  if (
+    numStatus === 402 ||
+    QUOTA_EXHAUSTED_RE.test(codeMeta) ||
+    ((numStatus === 429 || numStatus === 403 || numStatus === 503 || numStatus === 400) && QUOTA_EXHAUSTED_RE.test(lower))
+  ) {
+    return {
+      errorClass: ERROR_CLASSES.QUOTA_EXHAUSTED,
+      shouldCooldown: true,
+      cooldownKind: 'credential',
+      shouldFailover: true,
+      triggerAlert: false,
+      reason: numStatus === 402 ? '402' : 'quota_exhausted',
+    };
+  }
+
+  // 3. RATE_LIMIT: HTTP 429 or rate-limit signals on 403/503/body
   if (
     numStatus === 429 ||
     codeMeta.includes('rate_limit') ||
-    codeMeta.includes('insufficient_quota') ||
     codeMeta.includes('resource_exhausted') ||
     ((numStatus === 403 || numStatus === 503 || numStatus === 400) && RATE_LIMIT_RE.test(lower))
   ) {

@@ -232,7 +232,7 @@ test('capabilityPolicy strict returns 503 while best-effort serves with degraded
   }
 });
 
-test('SSE streaming boundary handles pre-first-chunk and post-first-chunk errors cleanly', async () => {
+test('SSE streaming boundary fails over on pre-commit error and terminates mid-stream error without [DONE]', async () => {
   let callNum = 0;
   const fetchMock = async () => {
     callNum += 1;
@@ -253,24 +253,21 @@ test('SSE streaming boundary handles pre-first-chunk and post-first-chunk errors
   });
   const baseUrl = await listenOnEphemeralPort(server);
   try {
-    const preRes = await fetch(`${baseUrl}/v1/chat/completions`, {
+    // First candidate throws before commit -> fails over to second candidate, which commits "hello " then drops mid-stream
+    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stream: true, messages: [{ role: 'user', content: 'hi' }] }),
     });
-    assert.equal(preRes.status, 502);
-    assert.equal(preRes.headers.get('x-switch-degraded-reason'), 'stream_error_pre_chunk');
-
-    const postRes = await fetch(`${baseUrl}/v1/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stream: true, messages: [{ role: 'user', content: 'hi' }] }),
-    });
-    assert.equal(postRes.status, 200);
-    const body = await postRes.text();
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-switch-fallback'), 'true');
+    assert.equal(res.headers.get('x-switch-degraded-reason'), 'stream_error_pre_chunk');
+    const body = await res.text();
     assert.ok(body.includes('"content":"hello "'));
     assert.ok(body.includes('event: error'));
-    assert.ok(body.includes('data: [DONE]'));
+    assert.ok(!body.includes('data: [DONE]'), 'mid-stream error must not emit [DONE]');
+    assert.ok(body.includes('upstream_failed_mid_stream'));
+    assert.ok(body.includes('"retryable":false'));
     assert.equal(callNum, 2);
   } finally {
     await closeServer(server);

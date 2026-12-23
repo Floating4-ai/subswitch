@@ -56,6 +56,12 @@ export function validateConfig(cfg, { env = null } = {}) {
       errors.push('maxEvents must be a number between 20 and 500.');
     }
   }
+  if (cfg.ingressIdleTimeoutMs !== undefined) {
+    const n = Number(cfg.ingressIdleTimeoutMs);
+    if (!Number.isFinite(n) || n < 1000) {
+      errors.push('ingressIdleTimeoutMs must be a number >= 1000 (1s).');
+    }
+  }
 
   // Providers
   const providerIds = new Set();
@@ -239,6 +245,71 @@ export function validateConfig(cfg, { env = null } = {}) {
         const lowerLane = r.lane.trim().toLowerCase();
         if (!seenLaneIds.has(lowerLane) && !seenAliases.has(lowerLane)) {
           errors.push(`taskRules[${i}] targets unknown channel or alias "${r.lane}".`);
+        }
+      }
+    }
+  }
+
+  // DFS cycle detection across channel aliases / fallback / redirect targets
+  const graph = new Map();
+  for (const lane of cfg.lanes) {
+    if (!lane || typeof lane !== 'object') continue;
+    const id = String(lane.id || '').trim().toLowerCase();
+    if (!id) continue;
+    const edges = [];
+    for (const alias of toAliasList(lane.aliases)) {
+      const a = alias.toLowerCase();
+      if (a && a !== id && seenLaneIds.has(a)) edges.push(a);
+    }
+    if (isNonEmptyString(lane.fallbackChannel)) {
+      const fb = lane.fallbackChannel.trim().toLowerCase();
+      if (fb) edges.push(fb);
+    }
+    if (isNonEmptyString(lane.redirectTo)) {
+      const rd = lane.redirectTo.trim().toLowerCase();
+      if (rd) edges.push(rd);
+    }
+    if (lane.taskOverrides && typeof lane.taskOverrides === 'object') {
+      for (const target of Object.values(lane.taskOverrides)) {
+        const t = String(target || '').trim().toLowerCase();
+        if (t && seenLaneIds.has(t)) edges.push(t);
+      }
+    }
+    if (edges.length > 0) graph.set(id, edges);
+  }
+  const color = new Map(); // 0=unvisited, 1=visiting, 2=visited
+  const dfsCycle = (node, trail) => {
+    color.set(node, 1);
+    for (const next of (graph.get(node) || [])) {
+      const state = color.get(next) || 0;
+      if (state === 1) {
+        const cycleStart = trail.indexOf(next);
+        const cyclePath = [...trail.slice(cycleStart >= 0 ? cycleStart : 0), next].join(' -> ');
+        errors.push(`Channel routing cycle detected: ${cyclePath}.`);
+        return;
+      }
+      if (state === 0) dfsCycle(next, [...trail, next]);
+    }
+    color.set(node, 2);
+  };
+  for (const node of graph.keys()) {
+    if ((color.get(node) || 0) === 0) dfsCycle(node, [node]);
+  }
+
+  // Ingress idle timeout budget check (soft warning)
+  const ingressIdleTimeoutMs = Number(cfg.ingressIdleTimeoutMs);
+  if (Number.isFinite(ingressIdleTimeoutMs) && ingressIdleTimeoutMs >= 1000) {
+    for (const lane of cfg.lanes) {
+      if (!lane || typeof lane !== 'object') continue;
+      const laneId = String(lane.id || '').trim();
+      const firstByteTimeoutMs = Number(lane.firstByteTimeoutMs ?? lane.timeoutMs ?? 120_000);
+      const maxAttempts = Number(lane.maxAttempts ?? toModelList(lane.models).length);
+      if (Number.isFinite(firstByteTimeoutMs) && Number.isFinite(maxAttempts) && maxAttempts > 0) {
+        const worstCaseMs = firstByteTimeoutMs * maxAttempts;
+        if (worstCaseMs >= ingressIdleTimeoutMs) {
+          warnings.push(
+            `Channel "${laneId}" worst-case timeout (${worstCaseMs}ms = ${firstByteTimeoutMs}ms x ${maxAttempts}) >= ingressIdleTimeoutMs (${ingressIdleTimeoutMs}ms).`
+          );
         }
       }
     }

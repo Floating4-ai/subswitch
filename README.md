@@ -81,6 +81,12 @@ docker compose up -d
 
 The container image is published to `ghcr.io/floating4-ai/subswitch:latest` (uncomment `build: .` in `docker-compose.yml` to build locally).
 
+Or run directly with `docker run`:
+
+```bash
+docker run -d -p 8787:8787 --env-file .env -v ./data:/app/data ghcr.io/floating4-ai/subswitch:latest
+```
+
 ### Option 2: No-Docker (Node >= 20, no `npm install` needed)
 ```bash
 git clone https://github.com/Floating4-ai/subswitch

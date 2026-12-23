@@ -19,8 +19,11 @@ import { LANE_TEMPLATES } from './templates.mjs';
 import { classifyUpstreamError, ERROR_CLASSES } from './errors.mjs';
 import { resolveRoute, inspectRequestCapabilities, MATCHED_BY } from './router.mjs';
 import { validateConfig } from './validate.mjs';
+import { createIdempotencyLedger, deriveAuthIdentity } from './idempotency.mjs';
+import { validateJsonAgainstSchema } from './schema.mjs';
+import { createOtlpExporter } from './otlp.mjs';
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.6.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -42,6 +45,7 @@ const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'parallel_tool_calls',
   'response_format',
   'reasoning_effort',
+  'prompt_cache_key',
 ]);
 
 const BUILTIN_TEST_PRESETS = {
@@ -220,18 +224,176 @@ function sanitizeJsonResponse(rawText, { doStripThought = true, doSpokenCleanup 
   }
 }
 
-/** Parse upstream Retry-After header or JSON retryDelay into milliseconds. */
-export function parseRetryAfterMs(retryAfterHeader, fallbackMs, bodyText = '') {
+export const MAX_COOLDOWN_TTL_MS = 3_600_000;
+export const PROBE_LEASE_MS = 30_000;
+export const MAX_REASONING_BUFFER_BYTES = 16_384;
+
+/**
+ * Buffer an SSE stream until first disqualifying content (non-empty answer content
+ * or tool_calls delta), or until reasoning buffer cap is hit.
+ * Allows clean failover on keepalive-only, reasoning-only, zero-content terminal,
+ * or pre-commit error streams.
+ */
+async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxReasoningBytes = MAX_REASONING_BUFFER_BYTES } = {}) {
+  const reader = upstreamRes.body.getReader();
+  const decoder = new TextDecoder();
+  let sseBuffer = '';
+  let inThought = false;
+  let reasoningBytes = 0;
+  let sawContentOrTool = false;
+  let sawTerminal = false;
+  const pendingLines = [];
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+      const lines = sseBuffer.split(/\r?\n/);
+      sseBuffer = lines.pop() || '';
+      for (const line of lines) {
+        if (line.startsWith('data: ') && line !== 'data: [DONE]') {
+          let chunkObj = null;
+          try {
+            chunkObj = JSON.parse(line.slice(6));
+          } catch {
+            pendingLines.push(`${line}\n`);
+            continue;
+          }
+          if (chunkObj?.error) {
+            return {
+              committed: false,
+              reason: 'stream_error_pre_chunk',
+              errorMessage: chunkObj.error.message || JSON.stringify(chunkObj.error),
+              reader,
+            };
+          }
+          const choice = chunkObj?.choices?.[0];
+          const delta = choice?.delta;
+          const finishReason = choice?.finish_reason;
+          const hasToolDelta = delta && Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0;
+          const reasoningText = (typeof delta?.reasoning_content === 'string' ? delta.reasoning_content : '')
+            + (typeof delta?.reasoning === 'string' ? delta.reasoning : '');
+
+          let c = typeof delta?.content === 'string' ? delta.content : '';
+          if (typeof delta?.content === 'string' && doStripThought && c.includes('<thought>')) {
+            inThought = true;
+            c = c.split('<thought>')[0];
+          }
+          if (typeof delta?.content === 'string' && inThought) {
+            if (c.includes('</thought>')) {
+              inThought = false;
+              c = c.split('</thought>').slice(1).join('</thought>').replace(/^\s+/, '');
+            } else {
+              c = '';
+            }
+          }
+          if (typeof delta?.content === 'string') delta.content = c;
+
+          pendingLines.push(`data: ${JSON.stringify(chunkObj)}\n`);
+
+          if (c.length > 0 || hasToolDelta) {
+            sawContentOrTool = true;
+            return {
+              committed: true,
+              reader,
+              decoder,
+              pendingLines,
+              sseBuffer,
+              inThought,
+              initialChunkObj: chunkObj,
+            };
+          }
+          if (reasoningText.length > 0) {
+            reasoningBytes += Buffer.byteLength(reasoningText, 'utf8');
+            if (reasoningBytes >= maxReasoningBytes) {
+              return {
+                committed: true,
+                reader,
+                decoder,
+                pendingLines,
+                sseBuffer,
+                inThought,
+                initialChunkObj: chunkObj,
+              };
+            }
+          }
+          if (finishReason === 'stop') {
+            sawTerminal = true;
+          }
+        } else if (line === 'data: [DONE]') {
+          sawTerminal = true;
+          pendingLines.push(`${line}\n`);
+          break;
+        } else {
+          pendingLines.push(`${line}\n`);
+        }
+      }
+      if (sawTerminal && !sawContentOrTool) break;
+    }
+  } catch (err) {
+    return {
+      committed: false,
+      reason: 'stream_error_pre_chunk',
+      errorMessage: err?.message || 'Upstream stream interrupted before commit',
+      reader,
+    };
+  }
+
+  return {
+    committed: false,
+    reason: 'zero_content_stream',
+    errorMessage: 'Upstream stream ended with empty content and no tool_calls',
+    reader,
+  };
+}
+
+/**
+ * Derive a non-secret credential identifier from an explicit label or short sha256 prefix.
+ * Raw API keys are never returned, logged, or persisted.
+ */
+export function deriveCredentialId(apiKey, explicitId = '') {
+  const cleanId = String(explicitId || '').trim();
+  if (cleanId) return cleanId;
+  const raw = String(apiKey || '').trim();
+  if (!raw) return 'default';
+  return `k_${crypto.createHash('sha256').update(raw).digest('hex').slice(0, 8)}`;
+}
+
+/**
+ * Apply symmetric jitter (±pct, default ±25%) to a non-header cooldown duration.
+ */
+export function applyCooldownJitter(ms, { jitterPct = 0.25, rand = Math.random, maxMs = MAX_COOLDOWN_TTL_MS } = {}) {
+  const base = Math.max(1000, Number(ms) || 1000);
+  const spread = (Number(rand()) * 2 - 1) * jitterPct;
+  return Math.min(maxMs, Math.max(1000, Math.round(base * (1 + spread))));
+}
+
+/**
+ * Parse upstream Retry-After header (delta-seconds or IMF-fixdate) or JSON retryDelay.
+ * Treats future header values as a floor, adds positive jitter (never retries earlier),
+ * and clamps to maxCooldownMs.
+ */
+export function parseRetryAfterMs(
+  retryAfterHeader,
+  fallbackMs,
+  bodyText = '',
+  { positiveJitterPct = 0.15, rand = Math.random, maxCooldownMs = MAX_COOLDOWN_TTL_MS, nowMs = Date.now() } = {}
+) {
+  let parsedMs = null;
   if (retryAfterHeader) {
     const seconds = Number(retryAfterHeader);
-    if (Number.isFinite(seconds) && seconds >= 0) return Math.max(1000, Math.ceil(seconds * 1000));
-    const dateMs = Date.parse(retryAfterHeader);
-    if (Number.isFinite(dateMs)) {
-      const delta = dateMs - Date.now();
-      return delta > 0 ? delta : fallbackMs;
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      parsedMs = Math.max(1000, Math.ceil(seconds * 1000));
+    } else {
+      const dateMs = Date.parse(retryAfterHeader);
+      if (Number.isFinite(dateMs)) {
+        const delta = dateMs - nowMs;
+        if (delta > 0) parsedMs = delta;
+      }
     }
   }
-  if (bodyText) {
+  if (parsedMs === null && bodyText) {
     try {
       const parsed = JSON.parse(bodyText);
       const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
@@ -239,12 +401,19 @@ export function parseRetryAfterMs(retryAfterHeader, fallbackMs, bodyText = '') {
       for (const d of details) {
         if (typeof d?.retryDelay === 'string') {
           const m = d.retryDelay.match(/^(\d+(?:\.\d+)?)s$/);
-          if (m) return Math.max(1000, Math.ceil(Number(m[1]) * 1000));
+          if (m) {
+            parsedMs = Math.max(1000, Math.ceil(Number(m[1]) * 1000));
+            break;
+          }
         }
       }
     } catch {}
   }
-  return fallbackMs;
+  if (parsedMs !== null) {
+    const extra = Math.max(0, Number(rand())) * positiveJitterPct;
+    return Math.min(maxCooldownMs, Math.max(1000, Math.ceil(parsedMs * (1 + extra))));
+  }
+  return applyCooldownJitter(fallbackMs, { jitterPct: 0.25, rand, maxMs: maxCooldownMs });
 }
 
 /** Return true when an upstream HTTP status/body indicates rate limiting or quota exhaustion. */
@@ -286,6 +455,11 @@ export function createSwitchProxy({
   onCooldownsChange = null,
   fetchImpl = fetch,
   now = () => Date.now(),
+  idempotencyFilePath = '',
+  idempotencyMaxEntries = 2000,
+  idempotencyTtlMs = 3_600_000,
+  otlpEndpoint = '',
+  otlpFetchImpl = globalThis.fetch,
   logger = console,
 }) {
   let config = normalizeConfig(initialConfig);
@@ -295,6 +469,11 @@ export function createSwitchProxy({
 
   const startedAt = now();
   const cooldownUntil = new Map();
+  const probeInFlight = new Map();
+  const credentialLastFailed = new Map();
+  const idempotencyLedger = createIdempotencyLedger({ filePath: idempotencyFilePath, maxEntries: idempotencyMaxEntries, ttlMs: idempotencyTtlMs, now });
+  const activeOtlpEndpoint = String(otlpEndpoint || secrets.OTEL_EXPORTER_OTLP_ENDPOINT || process.env.OTEL_EXPORTER_OTLP_ENDPOINT || '').trim();
+  const otlpExporter = createOtlpExporter({ endpoint: activeOtlpEndpoint, fetchImpl: otlpFetchImpl });
   const bypassedModels = new Set();
   const toolCallExtraContentCache = new Map();
   const toolCallModelCache = new Map();
@@ -351,6 +530,27 @@ export function createSwitchProxy({
       ...(laneCaps[target.model] || {}),
       ...(laneCaps[target.upstreamModel] || {}),
     };
+  }
+
+  function computeLaneContextFloor(lane) {
+    if (Number.isFinite(Number(lane?.contextFloor)) && Number(lane.contextFloor) > 0) {
+      return Math.round(Number(lane.contextFloor));
+    }
+    const targets = resolveLaneTargets(lane);
+    if (targets.length === 0) return null;
+    let floor = Infinity;
+    for (const t of targets) {
+      const caps = getTargetCapabilities(t, lane);
+      const win = Number(caps?.contextWindow);
+      if (!Number.isFinite(win) || win <= 0) return null; // omit over guessing
+      if (win < floor) floor = win;
+    }
+    return Number.isFinite(floor) ? Math.round(floor) : null;
+  }
+
+  function extractCachedTokens(obj) {
+    const v = obj?.usage?.prompt_tokens_details?.cached_tokens;
+    return Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0;
   }
 
   function checkCapabilityCompatibility(caps, reqCaps) {
@@ -429,12 +629,29 @@ export function createSwitchProxy({
     return String(secrets[prov.apiKeyEnv] || '').trim();
   }
 
+  function getProviderCredentials(prov) {
+    if (!prov) return [{ id: 'default', key: '' }];
+    if (Array.isArray(prov.apiKeys) && prov.apiKeys.length > 0) {
+      const out = [];
+      for (let i = 0; i < prov.apiKeys.length; i += 1) {
+        const entry = prov.apiKeys[i];
+        const key = String(entry.key || (entry.env ? secrets[entry.env] : '') || '').trim();
+        if (!key) continue;
+        out.push({ id: deriveCredentialId(key, entry.id), key });
+      }
+      if (out.length > 0) return out;
+    }
+    const single = getProviderApiKey(prov);
+    return [{ id: deriveCredentialId(single, ''), key: single }];
+  }
+
   function resolveModelSpec(rawModel) {
     const spec = String(rawModel || '').trim();
     for (const prov of config.providers) {
       const prefix = `${prov.id}:`;
       if (spec.toLowerCase().startsWith(prefix)) {
         const upstreamModel = spec.slice(prefix.length).trim();
+        const creds = getProviderCredentials(prov);
         return {
           provider: prov.id,
           providerType: prov.type,
@@ -442,13 +659,17 @@ export function createSwitchProxy({
           model: prov.id === 'gemini' ? upstreamModel : `${prov.id}:${upstreamModel}`,
           upstreamModel,
           baseUrl: getProviderBaseUrl(prov),
-          apiKey: getProviderApiKey(prov),
+          apiKey: creds[0]?.key || '',
+          credentialId: creds[0]?.id || 'default',
+          credentials: creds,
+          maxCredentialAttempts: prov.maxCredentialAttempts || 0,
           quirks: prov.quirks || {},
           cooldownMs: config.defaultCooldownMs,
         };
       }
     }
     const defaultProv = getProvider('gemini') || config.providers[0];
+    const defaultCreds = getProviderCredentials(defaultProv);
     return {
       provider: defaultProv ? defaultProv.id : 'gemini',
       providerType: defaultProv ? defaultProv.type : 'gemini',
@@ -456,7 +677,10 @@ export function createSwitchProxy({
       model: spec,
       upstreamModel: spec,
       baseUrl: getProviderBaseUrl(defaultProv),
-      apiKey: getProviderApiKey(defaultProv),
+      apiKey: defaultCreds[0]?.key || '',
+      credentialId: defaultCreds[0]?.id || 'default',
+      credentials: defaultCreds,
+      maxCredentialAttempts: defaultProv?.maxCredentialAttempts || 0,
       quirks: defaultProv?.quirks || {},
       cooldownMs: config.defaultCooldownMs,
     };
@@ -489,6 +713,74 @@ export function createSwitchProxy({
 
   function cooldownKey(target) {
     return `${target.baseUrl}|${target.model}`;
+  }
+
+  function credentialCooldownKey(target, credId) {
+    const cid = String(credId || target.credentialId || 'default').trim();
+    return `${target.baseUrl}|${target.model}|${cid}`;
+  }
+
+  function maybePromoteAggregateCooldown(target, currentTime) {
+    const creds = Array.isArray(target.credentials) && target.credentials.length > 0
+      ? target.credentials
+      : [{ id: target.credentialId || 'default', key: target.apiKey || '' }];
+    let minExpiry = Infinity;
+    for (const c of creds) {
+      const ck = credentialCooldownKey(target, c.id);
+      const until = cooldownUntil.get(ck) || 0;
+      if (until <= currentTime) return false;
+      if (until < minExpiry) minExpiry = until;
+    }
+    if (Number.isFinite(minExpiry)) {
+      cooldownUntil.set(cooldownKey(target), minExpiry);
+      return true;
+    }
+    return false;
+  }
+
+  function selectCredentialsForTarget(target, currentTime) {
+    const creds = Array.isArray(target.credentials) && target.credentials.length > 0
+      ? target.credentials
+      : [{ id: target.credentialId || 'default', key: target.apiKey || '' }];
+    const usable = [];
+    let coolingCount = 0;
+    let earliestExpiry = Infinity;
+    let probeBlocked = false;
+
+    for (const c of creds) {
+      const ck = credentialCooldownKey(target, c.id);
+      const until = cooldownUntil.get(ck) || 0;
+      if (until > currentTime) {
+        coolingCount += 1;
+        if (until < earliestExpiry) earliestExpiry = until;
+        continue;
+      }
+      if (until > 0 && until <= currentTime) {
+        const lease = probeInFlight.get(ck) || 0;
+        if (lease > currentTime) {
+          probeBlocked = true;
+          continue;
+        }
+        usable.push({ ...c, isProbe: true, lastFailed: credentialLastFailed.get(ck) || 0 });
+      } else {
+        usable.push({ ...c, isProbe: false, lastFailed: credentialLastFailed.get(ck) || 0 });
+      }
+    }
+
+    if (usable.length === 0) {
+      if (coolingCount === creds.length && Number.isFinite(earliestExpiry)) {
+        cooldownUntil.set(cooldownKey(target), earliestExpiry);
+        return { usable: [], aggregatePromoted: true, earliestExpiry, probeBlocked };
+      }
+      return { usable: [], aggregatePromoted: false, earliestExpiry, probeBlocked };
+    }
+
+    // Prefer healthy (never/least-recently-failed) credentials first
+    usable.sort((a, b) => a.lastFailed - b.lastFailed);
+    const cap = target.maxCredentialAttempts > 0
+      ? Math.min(usable.length, target.maxCredentialAttempts)
+      : Math.min(usable.length, 3);
+    return { usable: usable.slice(0, cap), aggregatePromoted: false, earliestExpiry, probeBlocked };
   }
 
   function persistCooldowns() {
@@ -924,7 +1216,7 @@ export function createSwitchProxy({
     };
   }
 
-  async function maybeTriggerAsyncJudge(lane, cooledTarget, retryMs, currentTime) {
+  async function maybeTriggerAsyncJudge(lane, cooledTarget, retryMs, currentTime, parentRequestId = '') {
     if (!lane.features?.enableAsyncJudge) return;
     try {
       const windowStart = currentTime - 900_000;
@@ -938,7 +1230,7 @@ export function createSwitchProxy({
 
       if (lane.strategy === 'auto' && !stressRoundRobinLanes.has(lane.id)) {
         stressRoundRobinLanes.add(lane.id);
-        recordEvent('config', `[${lane.label}] Sustained cooldown detected; switching Auto routing to Round-Robin`, { model: cooledTarget.model, lane: lane.id });
+        recordEvent('config', `[${lane.label}] Sustained cooldown detected; switching Auto routing to Round-Robin`, { model: cooledTarget.model, lane: lane.id, ...(parentRequestId ? { parentRequestId } : {}) });
         recordDigestWarning('ROUTING', `[${lane.label}] Auto routing switched to Round-Robin`);
       }
 
@@ -1019,7 +1311,7 @@ export function createSwitchProxy({
         }
       }
       lastJudgeSummary = demoted.length ? `Demoted: ${demoted.join(', ')}` : `All ${scores.length} sample(s) healthy`;
-      recordEvent('config', `[${lane.label}] Async Judge (${judgeTarget.model}): ${lastJudgeSummary}`, { model: judgeTarget.model, lane: lane.id });
+      recordEvent('config', `[${lane.label}] Async Judge (${judgeTarget.model}): ${lastJudgeSummary}`, { model: judgeTarget.model, lane: lane.id, ...(parentRequestId ? { parentRequestId } : {}) });
     } catch (err) {
       lastJudgeSummary = `Judge error: ${err.message}`;
     } finally {
@@ -1034,11 +1326,17 @@ export function createSwitchProxy({
       const remainingMs = Math.max(0, until - currentTime);
       const bypassed = bypassedModels.has(t.model);
       const s = map.get(t.model) || { hits: 0, errors: 0, totalMs: 0, tokens: 0 };
+      const poolSize = Array.isArray(t.credentials) ? t.credentials.length : 1;
+      const activeCredsCount = Array.isArray(t.credentials)
+        ? t.credentials.filter((c) => (cooldownUntil.get(credentialCooldownKey(t, c.id)) || 0) <= currentTime).length
+        : (remainingMs > 0 ? 0 : 1);
       return {
         priority: idx + 1,
         provider: t.provider,
         model: t.model,
         baseUrl: t.baseUrl,
+        poolSize,
+        readyCredentials: activeCredsCount,
         status: bypassed ? 'bypassed' : remainingMs > 0 ? 'cooldown' : 'ready',
         bypassed,
         judgePenalty: judgePenalties.get(t.model) || null,
@@ -1160,6 +1458,21 @@ export function createSwitchProxy({
     return false;
   }
 
+  function estimateTargetCost(target, lane, inputTokens, outputTokens) {
+    const map = lane?.modelPricing;
+    if (!map || typeof map !== 'object') return { known: false, estimatedCost: null };
+    const rawModel = String(target.model || '');
+    const colonBare = rawModel.includes(':') ? rawModel.slice(rawModel.indexOf(':') + 1) : '';
+    const slashBare = rawModel.includes('/') ? rawModel.split('/').pop() : '';
+    const qualified = target.provider && !rawModel.includes(':') ? `${target.provider}:${rawModel}` : '';
+    const entry = map[rawModel] || (qualified ? map[qualified] : null) || (colonBare ? map[colonBare] : null) || (slashBare ? map[slashBare] : null);
+    if (!entry || typeof entry !== 'object') return { known: false, estimatedCost: null };
+    const inRate = Number.isFinite(Number(entry.inputPer1M)) && Number(entry.inputPer1M) >= 0 ? Number(entry.inputPer1M) : 0;
+    const outRate = Number.isFinite(Number(entry.outputPer1M)) && Number(entry.outputPer1M) >= 0 ? Number(entry.outputPer1M) : 0;
+    const est = (Math.max(0, Number(inputTokens) || 0) * inRate + Math.max(0, Number(outputTokens) || 0) * outRate) / 1_000_000;
+    return { known: true, inputPer1M: inRate, outputPer1M: outRate, estimatedCost: est };
+  }
+
   async function executeLaneRequest(lane, taskHint, payload, authHeaderFallback = '', meta = {}) {
     const requestId = meta.requestId || crypto.randomUUID();
     const matchedBy = meta.matchedBy || MATCHED_BY.DEFAULT;
@@ -1174,6 +1487,7 @@ export function createSwitchProxy({
       : laneBase;
     const pinnedModel = lane.features?.pinToolCallModel ? findPinnedModel(payload) : null;
     const reqTime = now();
+    const traceStartedMs = reqTime;
     const { candidates, earliestUntil } = orderCandidates(lane, taskHint, pinnedModel, reqTime);
 
     if (candidates.length === 0) {
@@ -1206,12 +1520,28 @@ export function createSwitchProxy({
     let skipGeminiForThoughtSig = false;
     let lastDegradedReason = '';
     let attemptedCount = 0;
+    const maxAttemptsCap = Number.isFinite(Number(lane.maxAttempts)) && Number(lane.maxAttempts) >= 1
+      ? Math.floor(Number(lane.maxAttempts))
+      : Infinity;
+    const outputMarginForCost = Math.max(0, Number(payload.max_completion_tokens ?? payload.max_tokens ?? 0) || 0);
+    const inputTokensForCost = reqCaps?.estimatedTokens || 0;
+    const primaryCostInfo = candidates.length > 0
+      ? estimateTargetCost(candidates[0], lane, inputTokensForCost, outputMarginForCost)
+      : { known: false, estimatedCost: null };
+    const baselineCost = primaryCostInfo.known ? primaryCostInfo.estimatedCost : null;
+    let cumulativeEstimatedSpend = 0;
+    let costBlocked = false;
     let lastErrorStatus = 502;
     let lastErrorBody = JSON.stringify({ error: { message: `All upstream targets failed for lane "${lane.id}"` } });
     let lastContentType = 'application/json';
     const requestPreview = buildRequestPreview(payload);
 
     for (let i = 0; i < candidates.length; i += 1) {
+      if (attemptedCount >= maxAttemptsCap) {
+        skippedReasons.push(`maxAttempts (${maxAttemptsCap}) reached`);
+        lastDegradedReason = lastDegradedReason || 'max_attempts_reached';
+        break;
+      }
       const target = candidates[i];
       if (skipGeminiForThoughtSig && target.providerType === 'gemini') {
         skippedReasons.push(`${target.model}: skipped (non-Gemini tool history)`);
@@ -1223,6 +1553,15 @@ export function createSwitchProxy({
       }
 
       const targetCaps = getTargetCapabilities(target, lane);
+      const outputMargin = Math.max(0, Number(payload.max_completion_tokens ?? payload.max_tokens ?? 0) || 0);
+      const totalEstimated = (reqCaps?.estimatedTokens || 0) + outputMargin;
+      if (Number.isFinite(targetCaps.contextWindow) && targetCaps.contextWindow > 0 && totalEstimated > targetCaps.contextWindow) {
+        lastDegradedReason = 'context_window';
+        skippedReasons.push(`${target.model}: skipped (context_window ${totalEstimated} > ${targetCaps.contextWindow})`);
+        attempts.push({ provider: target.provider, model: target.model, status: null, errorClass: ERROR_CLASSES.CONTEXT_LENGTH, latencyMs: 0, cooldownTriggered: false, skipped: true, reason: 'context_window' });
+        recordEvent('config', `[${laneTag}] Skipped ${target.model} (estimated ${totalEstimated} tokens > window ${targetCaps.contextWindow})`, { model: target.model, lane: lane.id, requestId });
+        continue;
+      }
       const compat = checkCapabilityCompatibility(targetCaps, reqCaps);
       let capDegradedReason = '';
       if (!compat.compatible) {
@@ -1237,206 +1576,348 @@ export function createSwitchProxy({
         capDegradedReason = compat.reasons[0] || 'capability_mismatch';
       }
 
-      attemptedCount += 1;
-      const outgoingBody = JSON.stringify(sanitizePayloadForTarget(payload, target, lane));
-      const headers = { 'Content-Type': 'application/json' };
-      if (target.apiKey) headers.Authorization = `Bearer ${target.apiKey}`;
-      else if (authHeaderFallback) headers.Authorization = authHeaderFallback;
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), lane.timeoutMs || 120_000);
-      const attemptStarted = now();
-
-      let upstreamRes;
-      try {
-        upstreamRes = await fetchImpl(`${target.baseUrl}/chat/completions`, { method: 'POST', headers, body: outgoingBody, signal: controller.signal });
-      } catch (err) {
-        clearTimeout(timer);
-        const cls = classifyUpstreamError({ status: 0, error: err });
-        lastDegradedReason = cls.reason;
-        const ms = now() - attemptStarted;
-        attempts.push({ provider: target.provider, model: target.model, status: 0, errorClass: cls.errorClass, latencyMs: ms, cooldownTriggered: false });
-        recordModelError(lane.id, target.model);
-        skippedReasons.push(`${target.model}: ${cls.reason}`);
-        recordEvent('error', `[${laneTag}] ${cls.errorClass} on ${target.model} (${ms}ms): ${err.message}`, { model: target.model, ms, lane: lane.id, requestId, errorClass: cls.errorClass });
-        lastErrorStatus = 502;
-        lastErrorBody = JSON.stringify({ error: { message: `Upstream error (${target.model}): ${err.message}` } });
-        continue;
-      }
-      clearTimeout(timer);
-
-      if (upstreamRes.ok) {
-        const ms = now() - attemptStarted;
-        attempts.push({ provider: target.provider, model: target.model, status: upstreamRes.status, errorClass: null, latencyMs: ms, cooldownTriggered: false });
-        recordModelHit(lane.id, target.model, ms);
-        ls.successfulRequests += 1;
-        digestState.successes += 1;
-        ls.lastActiveModel = target.model;
-        lastActiveModel = target.model;
-
-        const transport = [
-          payload.stream ? 'stream' : payload.response_format ? 'json' : 'chat',
-          Array.isArray(payload.tools) && payload.tools.length ? 'tools' : '',
-        ].filter(Boolean).join('+');
-
-        if (target.isLocalFallback) {
-          maybeSendCriticalAlert(`ollama_fallback:${lane.id}`, `Local fallback used (${lane.label})`, `Cloud targets were unavailable for "${lane.label}"; served by local Ollama (${target.model}).`, skippedReasons);
+      const targetCost = estimateTargetCost(target, lane, inputTokensForCost, outputMarginForCost);
+      if (targetCost.known) {
+        const exceedsMultiple = i > 0
+          && Number.isFinite(lane.maxFallbackCostMultiple)
+          && baselineCost !== null
+          && baselineCost > 0
+          && targetCost.estimatedCost > baselineCost * lane.maxFallbackCostMultiple;
+        const exceedsSpend = Number.isFinite(lane.maxChainSpend)
+          && (cumulativeEstimatedSpend + targetCost.estimatedCost) > lane.maxChainSpend;
+        if (exceedsMultiple || exceedsSpend) {
+          costBlocked = true;
+          lastDegradedReason = 'fallback_cost_limit_exceeded';
+          const detail = exceedsMultiple
+            ? `est $${targetCost.estimatedCost.toFixed(6)} > ${lane.maxFallbackCostMultiple}x baseline $${baselineCost.toFixed(6)}`
+            : `chain spend $${(cumulativeEstimatedSpend + targetCost.estimatedCost).toFixed(6)} > maxChainSpend $${lane.maxChainSpend.toFixed(6)}`;
+          skippedReasons.push(`${target.model}: skipped (fallback_cost_limit_exceeded: ${detail})`);
+          attempts.push({ provider: target.provider, model: target.model, status: null, errorClass: 'COST_LIMIT', latencyMs: 0, cooldownTriggered: false, skipped: true, reason: 'fallback_cost_limit_exceeded', estimatedCost: targetCost.estimatedCost });
+          recordEvent('config', `[${laneTag}] Skipped ${target.model} (fallback_cost_limit_exceeded: ${detail})`, { model: target.model, lane: lane.id, requestId });
+          continue;
         }
+      }
 
-        const isFallback = i > 0;
-        const isDegraded = isFallback || Boolean(target.isLocalFallback) || Boolean(capDegradedReason);
-        const degradedReason = isDegraded ? (capDegradedReason || lastDegradedReason || (target.isLocalFallback ? 'local_fallback' : 'fallback')) : '';
-
-        emitJsonlLog({
-          requestId,
-          channel: lane.id,
-          matchedBy,
-          provider: target.provider,
-          modelUsed: target.model,
-          fallback: isFallback,
-          chainIndex: i,
-          degraded: isDegraded,
-          degradedReason,
-          attempts,
-          ...(logBodies ? { requestBody: payload } : {}),
-        });
-
-        let ev;
-        if (isFallback) {
-          ls.failovers += 1;
-          digestState.failovers += 1;
-          lastSwapAt = new Date(now()).toISOString();
-          ev = recordEvent('failover', `[${laneTag}] failover to ${target.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: target.model, ms, lane: lane.id, taskHint, requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
+      const activeCreds = selectCredentialsForTarget(target, now());
+      if (activeCreds.usable.length === 0) {
+        if (activeCreds.aggregatePromoted) {
+          const aggDur = formatDurationSeconds(Math.max(0, activeCreds.earliestExpiry - now()) / 1000);
+          skippedReasons.push(`${target.model}: all credentials cooling (${aggDur})`);
+          attempts.push({ provider: target.provider, model: target.model, credentialId: null, status: null, errorClass: ERROR_CLASSES.QUOTA_EXHAUSTED, latencyMs: 0, cooldownTriggered: false, skipped: true, reason: 'all_credentials_cooling' });
+          recordEvent('rate_limit', `[${laneTag}] All credentials cooling for ${target.model}; promoted aggregate cooldown (${aggDur})`, { model: target.model, lane: lane.id, requestId });
         } else {
-          ev = recordEvent('success', `[${laneTag}] → ${target.model} (${ms}ms, ${transport})`, { model: target.model, ms, lane: lane.id, taskHint, requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
+          skippedReasons.push(`${target.model}: probe in flight`);
+          attempts.push({ provider: target.provider, model: target.model, credentialId: null, status: null, errorClass: ERROR_CLASSES.RATE_LIMIT, latencyMs: 0, cooldownTriggered: false, skipped: true, reason: 'probe_in_flight' });
         }
-
-        const resHeaders = {
-          'Content-Type': upstreamRes.headers.get('content-type') || 'application/json',
-          'X-Proxy-Model': target.model,
-          'X-Proxy-Lane': lane.id,
-          'x-switch-request-id': requestId,
-          'x-switch-matched-by': matchedBy,
-          'x-switch-provider': target.provider,
-          'x-switch-model-used': target.model,
-          'x-switch-fallback': String(isFallback),
-          'x-switch-chain-index': String(i),
-          'x-switch-degraded': String(isDegraded),
-        };
-        if (degradedReason) resHeaders['x-switch-degraded-reason'] = degradedReason;
-        if (upstreamRes.headers.get('cache-control')) resHeaders['Cache-Control'] = upstreamRes.headers.get('cache-control');
-
-        const isSse = resHeaders['Content-Type'].includes('text/event-stream');
-        return {
-          status: upstreamRes.status,
-          headers: resHeaders,
-          sse: isSse,
-          upstreamRes,
-          target,
-          ev,
-          ms,
-          requestPreview,
-          rawPayload: payload,
-          requestId,
-          matchedBy,
-          attempts,
-        };
-      }
-
-      const attemptMs = now() - attemptStarted;
-      const errorText = await upstreamRes.text();
-      lastErrorStatus = upstreamRes.status;
-      lastErrorBody = errorText;
-      lastContentType = upstreamRes.headers.get('content-type') || 'application/json';
-
-      if (upstreamRes.status === 400 && errorText.includes('thought_signature') && i < candidates.length - 1) {
-        skipGeminiForThoughtSig = true;
-        lastDegradedReason = 'missing_thought_signature';
-        attempts.push({ provider: target.provider, model: target.model, status: 400, errorClass: ERROR_CLASSES.INVALID_REQUEST, latencyMs: attemptMs, cooldownTriggered: false });
-        skippedReasons.push(`${target.model}: missing thought_signature`);
-        recordEvent('error', `[${laneTag}] ${target.model} missing thought_signature → skipping Gemini targets`, { model: target.model, status: 400, lane: lane.id, requestId });
         continue;
       }
 
-      const cls = classifyUpstreamError({
-        status: upstreamRes.status,
-        bodyText: errorText,
-        cooldownOn503: config.cooldownOn503 !== false,
-      });
-      lastDegradedReason = cls.reason;
+      for (let cIdx = 0; cIdx < activeCreds.usable.length; cIdx += 1) {
+        if (attemptedCount >= maxAttemptsCap) {
+          skippedReasons.push(`maxAttempts (${maxAttemptsCap}) reached`);
+          lastDegradedReason = lastDegradedReason || 'max_attempts_reached';
+          break;
+        }
+        const cred = activeCreds.usable[cIdx];
+        const credTarget = { ...target, apiKey: cred.key, credentialId: cred.id };
+        const credKey = credentialCooldownKey(credTarget, cred.id);
+        const isHalfOpenProbe = Boolean(cred.isProbe);
+        if (isHalfOpenProbe) probeInFlight.set(credKey, now() + PROBE_LEASE_MS);
 
-      if (cls.errorClass === ERROR_CLASSES.RATE_LIMIT) {
-        ls.rateLimitsHit += 1;
-        digestState.rateLimits += 1;
-        recordModelError(lane.id, target.model);
-        const retryMs = parseRetryAfterMs(upstreamRes.headers.get('retry-after'), target.cooldownMs, errorText);
-        const hitAt = now();
-        cooldownUntil.set(cooldownKey(target), hitAt + retryMs);
-        persistCooldowns();
-        attempts.push({ provider: target.provider, model: target.model, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: true });
-        const durLabel = formatDurationSeconds(retryMs / 1000);
-        skippedReasons.push(`${target.model}: ${upstreamRes.status} (${durLabel})`);
-        recordEvent('rate_limit', `[${laneTag}] Rate limit (${upstreamRes.status}) on ${target.model} → cooldown ${durLabel}`, { model: target.model, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass });
-        void maybeTriggerAsyncJudge(lane, target, retryMs, hitAt);
-        continue;
-      }
+        attemptedCount += 1;
+        if (targetCost.known) cumulativeEstimatedSpend += targetCost.estimatedCost;
+        const outgoingBody = JSON.stringify(sanitizePayloadForTarget(payload, credTarget, lane));
+        const headers = { 'Content-Type': 'application/json' };
+        if (credTarget.apiKey) headers.Authorization = `Bearer ${credTarget.apiKey}`;
+        else if (authHeaderFallback) headers.Authorization = authHeaderFallback;
 
-      if (cls.errorClass === ERROR_CLASSES.AUTH_CONFIG && i < candidates.length - 1) {
-        recordModelError(lane.id, target.model);
-        cooldownUntil.set(cooldownKey(target), now() + 3_600_000);
-        persistCooldowns();
-        attempts.push({ provider: target.provider, model: target.model, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: true });
-        skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status} (1h cooldown)`);
-        recordEvent('error', `[${laneTag}] HTTP ${upstreamRes.status} on ${target.model} → cooldown 1h, failing over`, { model: target.model, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass });
-        maybeSendCriticalAlert(`err_${upstreamRes.status}:${target.model}`, `HTTP ${upstreamRes.status} on ${target.model}`, `Placed ${target.model} in 1h cooldown.`, [`Lane: ${lane.label}`, errorText.replace(/\s+/g, ' ').slice(0, 220)]);
-        continue;
-      }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), lane.timeoutMs || 120_000);
+        const attemptStarted = now();
 
-      if (!cls.shouldFailover) {
-        ls.failedRequests += 1;
-        digestState.failures += 1;
-        recordModelError(lane.id, target.model);
-        attempts.push({ provider: target.provider, model: target.model, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: false });
-        emitJsonlLog({ requestId, channel: lane.id, matchedBy, provider: target.provider, modelUsed: target.model, fallback: i > 0, chainIndex: i, degraded: false, degradedReason: '', attempts, ...(logBodies ? { requestBody: payload } : {}) });
-        recordEvent('error', `[${laneTag}] ${cls.errorClass} (${upstreamRes.status}) from ${target.model}: ${errorText.replace(/\s+/g, ' ').slice(0, 240)}`, { model: target.model, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass, attempts });
-        return {
-          status: upstreamRes.status,
-          headers: {
-            'Content-Type': lastContentType,
-            'X-Proxy-Model': target.model,
+        if (meta.idempotencyKey) {
+          idempotencyLedger.update(meta.idempotencyKey, { transportState: 'sent', inferenceState: 'generating' });
+        }
+        let upstreamRes;
+        try {
+          upstreamRes = await fetchImpl(`${credTarget.baseUrl}/chat/completions`, { method: 'POST', headers, body: outgoingBody, signal: controller.signal });
+        } catch (err) {
+          clearTimeout(timer);
+          if (isHalfOpenProbe) probeInFlight.delete(credKey);
+          if (meta.idempotencyKey) {
+            idempotencyLedger.update(meta.idempotencyKey, { transportState: 'sent', inferenceState: 'unknown' });
+            const ms = now() - attemptStarted;
+            const cls = classifyUpstreamError({ status: 0, error: err });
+            recordModelError(lane.id, credTarget.model);
+            recordEvent('error', `[${laneTag}] ${cls.errorClass} on ${credTarget.model} (${ms}ms) with Idempotency-Key -> state UNKNOWN, not retrying: ${err.message}`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, requestId, errorClass: cls.errorClass });
+            return {
+              status: 502,
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Proxy-Lane': lane.id,
+                'x-switch-request-id': requestId,
+                'x-switch-matched-by': matchedBy,
+                'x-switch-degraded': 'true',
+                'x-switch-degraded-reason': 'idempotency_state_unknown',
+              },
+              body: JSON.stringify({ error: { message: `Upstream connection failed after send; inferenceState is unknown (${err.message})`, type: 'upstream_state_unknown', request_id: requestId, transportState: 'sent', inferenceState: 'unknown' } }),
+              sse: false,
+            };
+          }
+          const cls = classifyUpstreamError({ status: 0, error: err });
+          lastDegradedReason = cls.reason;
+          const ms = now() - attemptStarted;
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: 0, errorClass: cls.errorClass, latencyMs: ms, cooldownTriggered: false });
+          recordModelError(lane.id, credTarget.model);
+          skippedReasons.push(`${credTarget.model}: ${cls.reason}`);
+          recordEvent('error', `[${laneTag}] ${cls.errorClass} on ${credTarget.model} (${ms}ms): ${err.message}`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, requestId, errorClass: cls.errorClass });
+          lastErrorStatus = 502;
+          lastErrorBody = JSON.stringify({ error: { message: `Upstream error (${credTarget.model}): ${err.message}` } });
+          break;
+        }
+        clearTimeout(timer);
+        if (isHalfOpenProbe) probeInFlight.delete(credKey);
+
+        if (upstreamRes.ok) {
+          if (cooldownUntil.delete(credKey) || cooldownUntil.delete(cooldownKey(credTarget))) {
+            persistCooldowns();
+          }
+          const ms = now() - attemptStarted;
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: null, latencyMs: ms, cooldownTriggered: false });
+          recordModelHit(lane.id, credTarget.model, ms);
+          ls.successfulRequests += 1;
+          digestState.successes += 1;
+          ls.lastActiveModel = credTarget.model;
+          lastActiveModel = credTarget.model;
+
+          const transport = [
+            payload.stream ? 'stream' : payload.response_format ? 'json' : 'chat',
+            Array.isArray(payload.tools) && payload.tools.length ? 'tools' : '',
+          ].filter(Boolean).join('+');
+
+          if (credTarget.isLocalFallback) {
+            maybeSendCriticalAlert(`ollama_fallback:${lane.id}`, `Local fallback used (${lane.label})`, `Cloud targets were unavailable for "${lane.label}"; served by local Ollama (${credTarget.model}).`, skippedReasons);
+          }
+
+          const isFallback = i > 0 || cIdx > 0;
+          const isDegraded = isFallback || Boolean(credTarget.isLocalFallback) || Boolean(capDegradedReason);
+          const degradedReason = isDegraded ? (capDegradedReason || lastDegradedReason || (credTarget.isLocalFallback ? 'local_fallback' : 'fallback')) : '';
+
+          emitJsonlLog({
+            requestId,
+            channel: lane.id,
+            matchedBy,
+            provider: credTarget.provider,
+            modelUsed: credTarget.model,
+            credentialId: cred.id,
+            fallback: isFallback,
+            chainIndex: i,
+            degraded: isDegraded,
+            degradedReason,
+            attempts,
+            ...(logBodies ? { requestBody: payload } : {}),
+          });
+          otlpExporter.recordRequestTrace({
+            requestId,
+            channel: lane.id,
+            matchedBy,
+            startTimeMs: traceStartedMs,
+            endTimeMs: now(),
+            status: upstreamRes.status,
+            degraded: isDegraded,
+            degradedReason,
+            attempts,
+          });
+
+          let ev;
+          if (isFallback) {
+            ls.failovers += 1;
+            digestState.failovers += 1;
+            lastSwapAt = new Date(now()).toISOString();
+            ev = recordEvent('failover', `[${laneTag}] failover to ${credTarget.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, taskHint, requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
+          } else {
+            ev = recordEvent('success', `[${laneTag}] → ${credTarget.model} (${ms}ms, ${transport})`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, taskHint, requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
+          }
+
+          const resHeaders = {
+            'Content-Type': upstreamRes.headers.get('content-type') || 'application/json',
+            'X-Proxy-Model': credTarget.model,
             'X-Proxy-Lane': lane.id,
             'x-switch-request-id': requestId,
             'x-switch-matched-by': matchedBy,
-            'x-switch-provider': target.provider,
-            'x-switch-model-used': target.model,
-            'x-switch-fallback': String(i > 0),
+            'x-switch-provider': credTarget.provider,
+            'x-switch-model-used': credTarget.model,
+            'x-switch-credential-id': cred.id,
+            'x-switch-fallback': String(isFallback),
             'x-switch-chain-index': String(i),
-            'x-switch-degraded': 'false',
-          },
-          body: errorText,
-          sse: false,
-        };
-      }
+            'x-switch-degraded': String(isDegraded),
+          };
+          if (degradedReason) resHeaders['x-switch-degraded-reason'] = degradedReason;
+          if (upstreamRes.headers.get('cache-control')) resHeaders['Cache-Control'] = upstreamRes.headers.get('cache-control');
 
-      recordModelError(lane.id, target.model);
-      const shortCooldown = Boolean(cls.shouldCooldown && cls.cooldownKind === 'short');
-      attempts.push({ provider: target.provider, model: target.model, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: shortCooldown });
-      if (shortCooldown) {
-        const cdMs = Math.max(1000, Number(config.cooldown503Ms) || 30_000);
-        const durLabel = formatDurationSeconds(cdMs / 1000);
-        cooldownUntil.set(cooldownKey(target), now() + cdMs);
-        persistCooldowns();
-        skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status} (${durLabel})`);
-        recordEvent('error', `[${laneTag}] Upstream ${upstreamRes.status} on ${target.model} → cooldown ${durLabel}, trying next`, { model: target.model, status: upstreamRes.status, lane: lane.id, taskHint, requestId, errorClass: cls.errorClass });
-      } else {
-        skippedReasons.push(`${target.model}: HTTP ${upstreamRes.status}`);
-        recordEvent('error', `[${laneTag}] Upstream ${upstreamRes.status} on ${target.model}, trying next`, { model: target.model, status: upstreamRes.status, lane: lane.id, taskHint, requestId, errorClass: cls.errorClass });
+          const isSse = resHeaders['Content-Type'].includes('text/event-stream');
+          let sseState = null;
+          if (isSse && upstreamRes.body && typeof upstreamRes.body.getReader === 'function') {
+            const doStripThought = lane.features?.stripThoughtTags !== false;
+            sseState = await probeSseBeforeCommit(upstreamRes, { doStripThought });
+            if (!sseState.committed) {
+              try { Promise.resolve(sseState.reader?.cancel?.()).catch(() => {}); } catch {}
+              lastDegradedReason = sseState.reason;
+              const failMs = now() - attemptStarted;
+              recordModelError(lane.id, credTarget.model);
+              cooldownUntil.set(cooldownKey(credTarget), now() + applyCooldownJitter(Math.max(5000, Math.min(30_000, Number(config.cooldown503Ms) || 30_000))));
+              persistCooldowns();
+              attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: 502, errorClass: ERROR_CLASSES.TRANSIENT_UPSTREAM, latencyMs: failMs, cooldownTriggered: true, reason: sseState.reason });
+              skippedReasons.push(`${credTarget.model}: ${sseState.reason}`);
+              recordEvent('error', `[${laneTag}] Stream failed before commit on ${credTarget.model} (${sseState.reason}): ${sseState.errorMessage}`, { model: credTarget.model, credentialId: cred.id, ms: failMs, lane: lane.id, requestId, errorClass: ERROR_CLASSES.TRANSIENT_UPSTREAM });
+              lastErrorStatus = 502;
+              lastErrorBody = JSON.stringify({ error: { message: `Stream failed before commit (${credTarget.model}): ${sseState.errorMessage}`, type: sseState.reason } });
+              break;
+            }
+          }
+          return {
+            status: upstreamRes.status,
+            headers: resHeaders,
+            sse: isSse,
+            sseState,
+            upstreamRes,
+            target: credTarget,
+            ev,
+            ms,
+            requestPreview,
+            rawPayload: payload,
+            requestId,
+            matchedBy,
+            attempts,
+          };
+        }
+
+        const attemptMs = now() - attemptStarted;
+        const errorText = await upstreamRes.text();
+        lastErrorStatus = upstreamRes.status;
+        lastErrorBody = errorText;
+        lastContentType = upstreamRes.headers.get('content-type') || 'application/json';
+
+        if (upstreamRes.status === 400 && errorText.includes('thought_signature') && i < candidates.length - 1) {
+          skipGeminiForThoughtSig = true;
+          lastDegradedReason = 'missing_thought_signature';
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: 400, errorClass: ERROR_CLASSES.INVALID_REQUEST, latencyMs: attemptMs, cooldownTriggered: false });
+          skippedReasons.push(`${credTarget.model}: missing thought_signature`);
+          recordEvent('error', `[${laneTag}] ${credTarget.model} missing thought_signature → skipping Gemini targets`, { model: credTarget.model, status: 400, lane: lane.id, requestId });
+          break;
+        }
+
+        const cls = classifyUpstreamError({
+          status: upstreamRes.status,
+          bodyText: errorText,
+          cooldownOn503: config.cooldownOn503 !== false,
+        });
+        lastDegradedReason = cls.reason;
+
+        if (cls.errorClass === ERROR_CLASSES.QUOTA_EXHAUSTED || cls.errorClass === ERROR_CLASSES.RATE_LIMIT) {
+          ls.rateLimitsHit += 1;
+          digestState.rateLimits += 1;
+          recordModelError(lane.id, credTarget.model);
+          const retryMs = parseRetryAfterMs(upstreamRes.headers.get('retry-after'), credTarget.cooldownMs, errorText);
+          const hitAt = now();
+          cooldownUntil.set(credKey, hitAt + retryMs);
+          credentialLastFailed.set(credKey, hitAt);
+          const promoted = maybePromoteAggregateCooldown(credTarget, hitAt);
+          persistCooldowns();
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: true });
+          const durLabel = formatDurationSeconds(retryMs / 1000);
+          const label = cls.errorClass === ERROR_CLASSES.QUOTA_EXHAUSTED ? 'Quota exhausted' : 'Rate limit';
+          skippedReasons.push(`${credTarget.model}[${cred.id}]: ${upstreamRes.status} (${durLabel})`);
+          recordEvent('rate_limit', `[${laneTag}] ${label} (${upstreamRes.status}) on ${credTarget.model} [${cred.id}] → cooldown ${durLabel}${promoted ? ' (all creds cooling)' : ''}`, { model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass });
+          void maybeTriggerAsyncJudge(lane, credTarget, retryMs, hitAt, requestId);
+          if (cIdx < activeCreds.usable.length - 1) continue;
+          break;
+        }
+
+        if (cls.errorClass === ERROR_CLASSES.AUTH_CONFIG && (i < candidates.length - 1 || cIdx < activeCreds.usable.length - 1)) {
+          recordModelError(lane.id, credTarget.model);
+          const authCd = applyCooldownJitter(3_600_000);
+          const isKeyScoped = upstreamRes.status === 401 || upstreamRes.status === 403;
+          const cdKey = isKeyScoped && (credTarget.credentials?.length || 0) > 1 ? credKey : cooldownKey(credTarget);
+          const hitAt = now();
+          cooldownUntil.set(cdKey, hitAt + authCd);
+          if (isKeyScoped) {
+            credentialLastFailed.set(credKey, hitAt);
+            maybePromoteAggregateCooldown(credTarget, hitAt);
+          }
+          persistCooldowns();
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: true });
+          skippedReasons.push(`${credTarget.model}[${cred.id}]: HTTP ${upstreamRes.status} (1h cooldown)`);
+          recordEvent('error', `[${laneTag}] HTTP ${upstreamRes.status} on ${credTarget.model} [${cred.id}] → cooldown 1h, failing over`, { model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass });
+          maybeSendCriticalAlert(`err_${upstreamRes.status}:${credTarget.model}:${cred.id}`, `HTTP ${upstreamRes.status} on ${credTarget.model}`, `Placed ${credTarget.model} (${cred.id}) in 1h cooldown.`, [`Lane: ${lane.label}`, errorText.replace(/\s+/g, ' ').slice(0, 220)]);
+          if (isKeyScoped && cIdx < activeCreds.usable.length - 1) continue;
+          break;
+        }
+
+        if (!cls.shouldFailover) {
+          ls.failedRequests += 1;
+          digestState.failures += 1;
+          recordModelError(lane.id, credTarget.model);
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: false });
+          emitJsonlLog({ requestId, channel: lane.id, matchedBy, provider: credTarget.provider, modelUsed: credTarget.model, credentialId: cred.id, fallback: i > 0 || cIdx > 0, chainIndex: i, degraded: false, degradedReason: '', attempts, ...(logBodies ? { requestBody: payload } : {}) });
+          recordEvent('error', `[${laneTag}] ${cls.errorClass} (${upstreamRes.status}) from ${credTarget.model}: ${errorText.replace(/\s+/g, ' ').slice(0, 240)}`, { model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass, attempts });
+          return {
+            status: upstreamRes.status,
+            headers: {
+              'Content-Type': lastContentType,
+              'X-Proxy-Model': credTarget.model,
+              'X-Proxy-Lane': lane.id,
+              'x-switch-request-id': requestId,
+              'x-switch-matched-by': matchedBy,
+              'x-switch-provider': credTarget.provider,
+              'x-switch-model-used': credTarget.model,
+              'x-switch-credential-id': cred.id,
+              'x-switch-fallback': String(i > 0 || cIdx > 0),
+              'x-switch-chain-index': String(i),
+              'x-switch-degraded': 'false',
+            },
+            body: errorText,
+            sse: false,
+          };
+        }
+
+        recordModelError(lane.id, credTarget.model);
+        const shortCooldown = Boolean(cls.shouldCooldown && cls.cooldownKind === 'short');
+        attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: shortCooldown });
+        if (shortCooldown) {
+          const cdMs = applyCooldownJitter(Math.max(1000, Number(config.cooldown503Ms) || 30_000));
+          const durLabel = formatDurationSeconds(cdMs / 1000);
+          cooldownUntil.set(cooldownKey(credTarget), now() + cdMs);
+          persistCooldowns();
+          skippedReasons.push(`${credTarget.model}: HTTP ${upstreamRes.status} (${durLabel})`);
+          recordEvent('error', `[${laneTag}] Upstream ${upstreamRes.status} on ${credTarget.model} → cooldown ${durLabel}, trying next`, { model: credTarget.model, status: upstreamRes.status, lane: lane.id, taskHint, requestId, errorClass: cls.errorClass });
+        } else {
+          skippedReasons.push(`${credTarget.model}: HTTP ${upstreamRes.status}`);
+          recordEvent('error', `[${laneTag}] Upstream ${upstreamRes.status} on ${credTarget.model}, trying next`, { model: credTarget.model, status: upstreamRes.status, lane: lane.id, taskHint, requestId, errorClass: cls.errorClass });
+        }
+        break;
       }
     }
 
     ls.failedRequests += 1;
     digestState.failures += 1;
     emitJsonlLog({ requestId, channel: lane.id, matchedBy, provider: null, modelUsed: null, fallback: false, degraded: true, degradedReason: lastDegradedReason || 'exhausted', attempts, ...(logBodies ? { requestBody: payload } : {}) });
+    if (costBlocked && (attemptedCount === 0 || lastDegradedReason === 'fallback_cost_limit_exceeded')) {
+      return {
+        status: 502,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Proxy-Lane': lane.id,
+          'x-switch-request-id': requestId,
+          'x-switch-matched-by': matchedBy,
+          'x-switch-fallback': 'false',
+          'x-switch-degraded': 'true',
+          'x-switch-degraded-reason': 'fallback_cost_limit_exceeded',
+        },
+        body: JSON.stringify({ error: { message: `Fallback cost limit exceeded for lane "${lane.id}"`, type: 'fallback_cost_limit_exceeded', request_id: requestId, estimatedSpend: cumulativeEstimatedSpend } }),
+        sse: false,
+      };
+    }
     if (lane.onExhausted === 'return_503' || (capabilityPolicy === 'strict' && attemptedCount === 0)) {
       const retryAfterSec = 60;
       const reason = lastDegradedReason || (attemptedCount === 0 ? 'capability_mismatch' : 'exhausted');
@@ -1489,7 +1970,67 @@ export function createSwitchProxy({
     const taskHint = route.taskHint;
     const requestId = crypto.randomUUID();
     const laneBase = lane.bus ? `${lane.bus} / ${lane.label}` : lane.label;
-    const result = await executeLaneRequest(lane, taskHint, payload, req.headers.authorization || '', { requestId, matchedBy: route.matchedBy });
+
+    const rawIdempKey = String(req.headers['idempotency-key'] || '').trim();
+    let idempotencyScopedKey = '';
+    if (rawIdempKey) {
+      const authIdentity = deriveAuthIdentity(req.headers.authorization || '');
+      const endpoint = (req.url || '/v1/chat/completions').split('?')[0];
+      const sideEffectHint = req.headers['x-switch-side-effect-state'] || null;
+      const check = idempotencyLedger.begin({
+        authIdentity,
+        channelId: lane.id,
+        endpoint,
+        idempotencyKey: rawIdempKey,
+        payload,
+        requestId,
+        sideEffectState: sideEffectHint,
+      });
+      if (check.action === 'conflict_payload') {
+        res.writeHead(422, {
+          'Content-Type': 'application/json',
+          'x-switch-request-id': check.record.requestId,
+        });
+        res.end(JSON.stringify({
+          error: {
+            message: 'Idempotency-Key was already used with a different request payload',
+            type: 'idempotency_key_reused_with_different_payload',
+            original_request_id: check.record.requestId,
+          },
+        }));
+        return;
+      }
+      if (check.action === 'duplicate') {
+        res.writeHead(409, {
+          'Content-Type': 'application/json',
+          'x-switch-request-id': check.record.requestId,
+        });
+        res.end(JSON.stringify({
+          error: {
+            message: 'Duplicate request for Idempotency-Key',
+            type: 'duplicate_request',
+            original_request_id: check.record.requestId,
+            transportState: check.record.transportState,
+            inferenceState: check.record.inferenceState,
+          },
+        }));
+        return;
+      }
+      idempotencyScopedKey = check.scopedKey;
+    }
+
+    const result = await executeLaneRequest(lane, taskHint, payload, req.headers.authorization || '', {
+      requestId,
+      matchedBy: route.matchedBy,
+      idempotencyKey: idempotencyScopedKey,
+    });
+    if (idempotencyScopedKey) {
+      if (result.upstreamRes) {
+        idempotencyLedger.update(idempotencyScopedKey, { transportState: 'complete', inferenceState: 'complete' });
+      } else if (result.status !== 502) {
+        idempotencyLedger.update(idempotencyScopedKey, { transportState: 'complete', inferenceState: 'failed' });
+      }
+    }
 
     if (!result.upstreamRes) {
       res.writeHead(result.status, result.headers);
@@ -1502,15 +2043,41 @@ export function createSwitchProxy({
     const doSpokenCleanup = Boolean(lane.features?.spokenCleanup);
 
     if (result.sse && upstreamRes.body && typeof upstreamRes.body.getReader === 'function') {
-      const reader = upstreamRes.body.getReader();
-      const decoder = new TextDecoder();
-      let sseBuffer = '';
-      let inThought = false;
+      const pre = result.sseState;
+      const reader = pre ? pre.reader : upstreamRes.body.getReader();
+      const decoder = pre ? pre.decoder : new TextDecoder();
+      let sseBuffer = pre ? pre.sseBuffer : '';
+      let inThought = pre ? pre.inThought : false;
       let sseAcc = '';
       let sseTokens = 0;
+      const toolCallArgsByIndex = new Map();
       let headersFlushed = false;
       let streamError = null;
-      const pendingLines = [];
+      const pendingLines = pre ? pre.pendingLines.slice() : [];
+
+      const recordToolCallArgDeltas = (chunkObj) => {
+        const tcs = chunkObj?.choices?.[0]?.delta?.tool_calls;
+        if (!Array.isArray(tcs)) return;
+        for (const tc of tcs) {
+          const idx = Number.isInteger(tc?.index) ? tc.index : 0;
+          const args = tc?.function?.arguments;
+          if (typeof args === 'string') {
+            toolCallArgsByIndex.set(idx, (toolCallArgsByIndex.get(idx) || '') + args);
+          }
+        }
+      };
+
+      if (pre?.initialChunkObj) {
+        rememberToolCallMetadata(pre.initialChunkObj, target.model);
+        recordToolCallArgDeltas(pre.initialChunkObj);
+        if (pre.initialChunkObj?.usage) {
+          const tok = extractTokens(pre.initialChunkObj);
+          sseTokens += tok;
+          recordModelTokens(lane.id, target.model, tok);
+        }
+        const initContent = pre.initialChunkObj?.choices?.[0]?.delta?.content;
+        if (typeof initContent === 'string' && sseAcc.length < 1800) sseAcc += initContent;
+      }
 
       const flushHeadersAndPending = () => {
         if (headersFlushed) return;
@@ -1524,6 +2091,8 @@ export function createSwitchProxy({
         if (headersFlushed) res.write(text);
         else pendingLines.push(text);
       };
+
+      if (pre?.committed) flushHeadersAndPending();
 
       try {
         while (true) {
@@ -1541,6 +2110,7 @@ export function createSwitchProxy({
                   throw new Error(streamError);
                 }
                 rememberToolCallMetadata(chunkObj, target.model);
+                recordToolCallArgDeltas(chunkObj);
                 if (chunkObj?.usage) {
                   const tok = extractTokens(chunkObj);
                   sseTokens += tok;
@@ -1584,9 +2154,9 @@ export function createSwitchProxy({
       } catch (err) {
         const errMsg = err?.message || 'Upstream stream interrupted';
         recordModelError(lane.id, target.model);
-        cooldownUntil.set(cooldownKey(target), now() + Math.max(5000, Math.min(30_000, Number(config.cooldown503Ms) || 30_000)));
+        cooldownUntil.set(cooldownKey(target), now() + applyCooldownJitter(Math.max(5000, Math.min(30_000, Number(config.cooldown503Ms) || 30_000))));
         persistCooldowns();
-        recordEvent('error', `[${laneBase}] Stream error on ${target.model} (${headersFlushed ? 'post-first-chunk, terminated cleanly' : 'pre-first-chunk'}): ${errMsg}`, { model: target.model, lane: lane.id, requestId, matchedBy });
+        recordEvent('error', `[${laneBase}] Stream error on ${target.model} (${headersFlushed ? 'mid-stream, terminated without [DONE]' : 'pre-commit'}): ${errMsg}`, { model: target.model, lane: lane.id, requestId, matchedBy });
         if (!headersFlushed) {
           res.writeHead(502, {
             'Content-Type': 'application/json',
@@ -1597,13 +2167,26 @@ export function createSwitchProxy({
             'x-switch-degraded': 'true',
             'x-switch-degraded-reason': 'stream_error_pre_chunk',
           });
-          res.end(JSON.stringify({ error: { message: `Stream failed before first chunk (${target.model}): ${errMsg}`, type: 'upstream_stream_error' } }));
+          res.end(JSON.stringify({ error: { message: `Stream failed before first chunk (${target.model}): ${errMsg}`, type: 'upstream_stream_error', retryable: false } }));
           return;
         }
-        res.write(`event: error\ndata: ${JSON.stringify({ error: { message: `Stream interrupted on ${target.model}: ${errMsg}`, type: 'upstream_stream_error' } })}\n\n`);
-        res.write('data: [DONE]\n\n');
+        res.write(`event: error\ndata: ${JSON.stringify({ error: { message: `Stream interrupted on ${target.model}: ${errMsg}`, type: 'upstream_failed_mid_stream', retryable: false } })}\n\n`);
       } finally {
+        let malformedToolCall = false;
+        if (!streamError && toolCallArgsByIndex.size > 0) {
+          for (const [idx, argStr] of toolCallArgsByIndex.entries()) {
+            const trimmed = argStr.trim();
+            if (!trimmed) continue;
+            try {
+              JSON.parse(trimmed);
+            } catch {
+              malformedToolCall = true;
+              recordEvent('error', `[${laneBase}] MALFORMED_TOOL_CALL on ${target.model} (tool_calls[${idx}] invalid JSON arguments)`, { model: target.model, lane: lane.id, requestId, errorClass: 'MALFORMED_TOOL_CALL' });
+            }
+          }
+        }
         if (ev) {
+          if (malformedToolCall) ev.malformedToolCall = true;
           ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: streamError ? 502 : upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload };
           if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
         }
@@ -1612,24 +2195,75 @@ export function createSwitchProxy({
       return;
     }
 
-    res.writeHead(result.status, result.headers);
-
     const rawText = await upstreamRes.text();
     let msgTokens = 0;
     let normalizedText = rawText;
+    let parsedObj = null;
     try {
-      const parsedObj = JSON.parse(rawText);
+      parsedObj = JSON.parse(rawText);
       rememberToolCallMetadata(parsedObj, target.model);
       if (parsedObj?.usage) {
         msgTokens = extractTokens(parsedObj);
         recordModelTokens(lane.id, target.model, msgTokens);
+        const cachedTok = extractCachedTokens(parsedObj);
+        if (cachedTok > 0 && ev) ev.cachedTokens = cachedTok;
       }
       if (lane.features?.normalizeResponseModel && parsedObj && typeof parsedObj === 'object' && parsedObj.model !== target.model) {
         parsedObj.model = target.model;
         normalizedText = JSON.stringify(parsedObj);
       }
     } catch {}
+
     const finalText = sanitizeJsonResponse(normalizedText, { doStripThought, doSpokenCleanup });
+    const outHeaders = { ...result.headers };
+    const finishReason = String(parsedObj?.choices?.[0]?.finish_reason || '').toLowerCase();
+    const msgContent = parsedObj?.choices?.[0]?.message?.content;
+
+    if (finishReason === 'length') {
+      outHeaders['x-switch-degraded'] = 'true';
+      outHeaders['x-switch-degraded-reason'] = 'length';
+      if (ev) {
+        ev.degraded = true;
+        ev.degradedReason = 'length';
+      }
+    } else if (
+      lane.responseSchema &&
+      finishReason !== 'tool_calls' &&
+      finishReason !== 'content_filter' &&
+      typeof msgContent === 'string'
+    ) {
+      let jsonVal;
+      try {
+        jsonVal = JSON.parse(stripThoughtTags(msgContent).trim());
+      } catch {
+        const errHeaders = {
+          ...outHeaders,
+          'Content-Type': 'application/json',
+          'x-switch-degraded': 'true',
+          'x-switch-degraded-reason': 'response_invalid_json',
+        };
+        recordEvent('error', `[${laneBase}] response_invalid_json from ${target.model}`, { model: target.model, lane: lane.id, requestId, errorClass: 'INVALID_JSON' });
+        res.writeHead(502, errHeaders);
+        res.end(JSON.stringify({ error: { message: `Model returned invalid JSON for schema-validated lane "${lane.id}"`, type: 'response_invalid_json', request_id: requestId } }));
+        return;
+      }
+      const schemaRes = validateJsonAgainstSchema(jsonVal, lane.responseSchema);
+      if (!schemaRes.ok) {
+        const reason = schemaRes.reason || 'response_schema_mismatch';
+        const errHeaders = {
+          ...outHeaders,
+          'Content-Type': 'application/json',
+          'x-switch-degraded': 'true',
+          'x-switch-degraded-reason': reason,
+        };
+        recordEvent('error', `[${laneBase}] ${reason} from ${target.model}: ${schemaRes.errors.slice(0, 3).join('; ')}`, { model: target.model, lane: lane.id, requestId, errorClass: 'SCHEMA_MISMATCH' });
+        res.writeHead(502, errHeaders);
+        res.end(JSON.stringify({ error: { message: `Response failed local JSON Schema validation (${reason})`, type: reason, request_id: requestId, details: schemaRes.errors } }));
+        return;
+      }
+    }
+
+    res.writeHead(result.status, outHeaders);
     if (ev) {
       ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: upstreamRes.status, ms, tokens: msgTokens, request: requestPreview, response: buildResponsePreview(finalText), rawPayload };
       if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
@@ -1963,16 +2597,31 @@ export function createSwitchProxy({
     const seen = new Set();
     const data = [];
     for (const l of (laneId ? [lane] : config.lanes)) {
+      const floor = computeLaneContextFloor(l);
       for (const alias of [l.id, ...(Array.isArray(l.aliases) ? l.aliases : [])]) {
         const clean = String(alias || '').trim();
         if (!clean || seen.has(clean)) continue;
         seen.add(clean);
-        data.push({ id: clean, object: 'model', created: 0, owned_by: l.id });
+        data.push({
+          id: clean,
+          object: 'model',
+          created: 0,
+          owned_by: l.id,
+          ...(floor !== null ? { context_length: floor } : {}),
+        });
       }
-      for (const m of l.models) {
-        if (seen.has(m)) continue;
-        seen.add(m);
-        data.push({ id: m, object: 'model', created: 0, owned_by: l.id });
+      for (const t of resolveLaneTargets(l)) {
+        if (seen.has(t.model)) continue;
+        seen.add(t.model);
+        const caps = getTargetCapabilities(t, l);
+        const win = Number(caps?.contextWindow);
+        data.push({
+          id: t.model,
+          object: 'model',
+          created: 0,
+          owned_by: l.id,
+          ...(Number.isFinite(win) && win > 0 ? { context_length: Math.round(win) } : {}),
+        });
       }
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -2041,6 +2690,8 @@ export function createSwitchProxy({
     }
     if (req.method === 'POST' && urlPath === '/api/reset-cooldowns') {
       cooldownUntil.clear();
+      probeInFlight.clear();
+      credentialLastFailed.clear();
       judgePenalties.clear();
       cooldownHistory.clear();
       rrCursors.clear();
@@ -2125,36 +2776,53 @@ export function createSwitchProxy({
       const routePath = String(input.path || '');
       const pathMatch = routePath.match(/^\/(?:v1\/)?lanes\/([^/]+)\/chat\/completions$/);
       const pathLaneId = pathMatch ? decodeURIComponent(pathMatch[1]) : String(input.pathLaneId || '');
+      const reqBodyObj = input.body && typeof input.body === 'object' ? input.body : {};
+      const reqHeadersObj = input.headers && typeof input.headers === 'object' ? input.headers : {};
+      const outputMargin = Math.max(0, Number(reqBodyObj.max_completion_tokens ?? reqBodyObj.max_tokens ?? 0) || 0);
       const route = resolveRoute(
         config,
-        { pathLaneId, headers: input.headers || {}, body: input.body || {} },
+        { pathLaneId, headers: reqHeadersObj, body: reqBodyObj },
         {
           buildCandidateChain: (ch, reqCaps) => {
             const currentTime = now();
+            const totalEst = (reqCaps?.estimatedTokens || 0) + outputMargin;
             return resolveLaneTargets(ch).map((t, idx) => {
               const until = cooldownUntil.get(cooldownKey(t)) || 0;
               const caps = getTargetCapabilities(t, ch);
               const compat = checkCapabilityCompatibility(caps, reqCaps);
+              const win = Number(caps?.contextWindow);
+              const contextSkipped = Number.isFinite(win) && win > 0 && totalEst > win;
+              const poolSize = Array.isArray(t.credentials) ? t.credentials.length : 1;
+              const readyCredentials = Array.isArray(t.credentials)
+                ? t.credentials.filter((c) => (cooldownUntil.get(credentialCooldownKey(t, c.id)) || 0) <= currentTime).length
+                : (until > currentTime ? 0 : 1);
               return {
                 index: idx,
                 provider: t.provider,
                 model: t.model,
+                poolSize,
+                readyCredentials,
                 bypassed: bypassedModels.has(t.model),
                 cooldownRemainingSeconds: Math.max(0, Math.ceil((until - currentTime) / 1000)),
                 status: bypassedModels.has(t.model) ? 'bypassed' : until > currentTime ? 'cooldown' : 'ready',
                 capabilities: caps,
-                compatible: compat.compatible,
-                incompatibleReasons: compat.reasons,
+                contextSkipped,
+                compatible: compat.compatible && !contextSkipped,
+                incompatibleReasons: contextSkipped && !compat.reasons.includes('context_window') ? [...compat.reasons, 'context_window'] : compat.reasons,
               };
             });
           },
         }
       );
+      const idempotencyHint = Boolean(String(reqHeadersObj['idempotency-key'] || reqHeadersObj['Idempotency-Key'] || '').trim());
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         ok: true,
         selectedChannel: route.selectedChannel ? route.selectedChannel.id : null,
         selectedChannelLabel: route.selectedChannel ? route.selectedChannel.label : null,
+        contextFloor: route.selectedChannel ? computeLaneContextFloor(route.selectedChannel) : null,
+        totalEstimatedTokens: (route.capabilities?.estimatedTokens || 0) + outputMargin,
+        idempotencyHint,
         matchedBy: route.matchedBy,
         matchedRule: route.matchedRule,
         taskHint: route.taskHint,
@@ -2169,7 +2837,7 @@ export function createSwitchProxy({
     res.end(JSON.stringify({ error: { message: `Not found: ${req.method} ${urlPath}` } }));
   });
 
-  return { server, cooldownUntil, buildHealthPayload };
+  return { server, cooldownUntil, buildHealthPayload, otlpExporter };
 }
 
 const FAVICON_PNG = Buffer.from(
@@ -2294,7 +2962,7 @@ const DASHBOARD_HTML = `<!doctype html>
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v2.4.0</span>
+          <span id="app-version" class="badge">v2.6.0</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -2360,7 +3028,13 @@ const DASHBOARD_HTML = `<!doctype html>
 
     <div id="view-monitor" class="card" style="display:none;">
       <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-        <h2 style="margin:0;">Monitor · Recent Activity</h2>
+        <div class="row" style="gap:10px;">
+          <h2 style="margin:0;">Monitor · Recent Activity</h2>
+          <div class="row" style="gap:4px;">
+            <button type="button" class="filter-btn active" id="mon-mode-stream" onclick="setMonitorMode('stream')">Stream</button>
+            <button type="button" class="filter-btn" id="mon-mode-chains" onclick="setMonitorMode('chains')">Chains</button>
+          </div>
+        </div>
         <div class="row" id="event-filter-bar"></div>
       </div>
       <div class="events" id="events-list" style="max-height:560px;"></div>
@@ -2563,6 +3237,15 @@ const DASHBOARD_HTML = `<!doctype html>
       });
     }
     let eventFilter = 'all';
+    let monitorMode = 'stream';
+    function setMonitorMode(m) {
+      monitorMode = m === 'chains' ? 'chains' : 'stream';
+      const sBtn = document.getElementById('mon-mode-stream');
+      const cBtn = document.getElementById('mon-mode-chains');
+      if (sBtn) sBtn.classList.toggle('active', monitorMode === 'stream');
+      if (cBtn) cBtn.classList.toggle('active', monitorMode === 'chains');
+      if (lastHealth) render(lastHealth);
+    }
     let currentInspectEv = null;
     let modalOpen = false;
 
@@ -2695,7 +3378,7 @@ const DASHBOARD_HTML = `<!doctype html>
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.4.0');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.6.0');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';
@@ -2823,15 +3506,39 @@ const DASHBOARD_HTML = `<!doctype html>
         return true;
       });
       renderConnectCard(data);
-      document.getElementById('events-list').innerHTML = filtered.map(ev => {
-        const hasIns = Boolean(ev.inspect);
-        return '<div class="event">'
-          + '<span class="event-time">' + new Date(ev.timestamp).toLocaleTimeString() + '</span>'
-          + '<span class="tag ' + esc(ev.type) + '">' + esc(labelMap[ev.type] || ev.type) + '</span>'
-          + '<span style="flex:1;">' + esc(ev.message) + '</span>'
-          + (hasIns ? '<button type="button" class="mini inspect-btn" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
-          + '</div>';
-      }).join('');
+      if (monitorMode === 'chains') {
+        const groups = new Map();
+        for (const ev of filtered) {
+          const cid = ev.requestId || ev.parentRequestId || ev.id;
+          if (!groups.has(cid)) groups.set(cid, []);
+          groups.get(cid).push(ev);
+        }
+        document.getElementById('events-list').innerHTML = Array.from(groups.entries()).map(([cid, items]) => {
+          const shortId = String(cid).slice(0, 8);
+          const rows = items.map(ev => {
+            const hasIns = Boolean(ev.inspect);
+            return '<div class="event" style="margin-left:10px;border-left:2px solid var(--border);">'
+              + '<span class="event-time">' + new Date(ev.timestamp).toLocaleTimeString() + '</span>'
+              + '<span class="tag ' + esc(ev.type) + '">' + esc(labelMap[ev.type] || ev.type) + '</span>'
+              + '<span style="flex:1;">' + esc(ev.message) + '</span>'
+              + (hasIns ? '<button type="button" class="mini inspect-btn" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
+              + '</div>';
+          }).join('');
+          return '<div style="display:grid;gap:4px;padding:6px;border:1px solid #262b36;border-radius:8px;background:#101318;">'
+            + '<div class="sub" style="font-size:0.74rem;">Chain <code>' + esc(shortId) + '</code> · ' + items.length + (items.length === 1 ? ' event' : ' events') + '</div>'
+            + rows + '</div>';
+        }).join('');
+      } else {
+        document.getElementById('events-list').innerHTML = filtered.map(ev => {
+          const hasIns = Boolean(ev.inspect);
+          return '<div class="event">'
+            + '<span class="event-time">' + new Date(ev.timestamp).toLocaleTimeString() + '</span>'
+            + '<span class="tag ' + esc(ev.type) + '">' + esc(labelMap[ev.type] || ev.type) + '</span>'
+            + '<span style="flex:1;">' + esc(ev.message) + '</span>'
+            + (hasIns ? '<button type="button" class="mini inspect-btn" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
+            + '</div>';
+        }).join('');
+      }
     }
 
     let activeTemplateId = '';

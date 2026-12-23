@@ -4,6 +4,7 @@
  * persisted events/cooldowns, optionally starts the opt-in update checker,
  * and launches the zero-dependency HTTP proxy and dashboard server.
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   readEnvFile,
@@ -15,8 +16,9 @@ import {
 import { createSwitchProxy } from './proxy.mjs';
 import { createUpdateChecker } from './updates.mjs';
 import { validateConfig } from './validate.mjs';
+import { replayJsonlRecords } from './replay.mjs';
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.6.0';
 
 const envFilePath = path.resolve(process.env.ENV_FILE_PATH || '.env');
 const configFilePath = path.resolve(process.env.CONFIG_FILE_PATH || './data/config.json');
@@ -41,6 +43,33 @@ if (process.argv.includes('--check')) {
   }
   console.error(`[check] FAILED: ${result.errors.length} error(s), ${result.warnings.length} warning(s)`);
   process.exit(1);
+}
+
+
+const replayFlagIdx = process.argv.indexOf('--replay');
+if (replayFlagIdx !== -1) {
+  const replayFile = process.argv[replayFlagIdx + 1];
+  if (!replayFile) {
+    console.error('[replay] ERROR: Missing file path after --replay <captured.jsonl>');
+    process.exit(1);
+  }
+  const absReplay = path.resolve(replayFile);
+  if (!fs.existsSync(absReplay)) {
+    console.error(`[replay] ERROR: File not found: ${absReplay}`);
+    process.exit(1);
+  }
+  const rawCfg = readJsonFile(configFilePath, null);
+  const candidate = rawCfg ?? loadOrMigrateConfig({ configFilePath, fileEnv }).config;
+  const jsonlText = fs.readFileSync(absReplay, 'utf8');
+  const summary = replayJsonlRecords(candidate, jsonlText);
+  for (const r of summary.results) {
+    const tag = r.channelMatch ? 'MATCH' : 'DIFF ';
+    const exp = r.expectedChannel ? ` (expected=${r.expectedChannel})` : '';
+    const floor = r.contextFloor !== null ? ` floor=${r.contextFloor}` : '';
+    console.log(`[replay] ${tag} line=${r.line} channel=${r.channel || '-'} by=${r.matchedBy}${exp}${floor} first=${r.firstReadyCandidate || '-'}`);
+  }
+  console.log(`[replay] ${summary.total} request(s): ${summary.matched} matched, ${summary.mismatched} mismatched, ${summary.skippedInvalid} invalid`);
+  process.exit(summary.mismatched === 0 ? 0 : 1);
 }
 
 const { config, migrated, created } = loadOrMigrateConfig({ configFilePath, fileEnv });

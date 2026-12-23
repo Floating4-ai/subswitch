@@ -340,6 +340,44 @@ export function generateProviderColor(id, existingColors = []) {
   return PROVIDER_COLOR_PALETTE[Math.abs(hash) % PROVIDER_COLOR_PALETTE.length];
 }
 
+function normalizeApiKeys(rawKeys) {
+  if (!Array.isArray(rawKeys)) return [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const entry = rawKeys[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const id = normalizeSlug(entry.id || `key-${i + 1}`, `key-${i + 1}`);
+    const env = typeof entry.env === 'string' ? entry.env.trim() : '';
+    const key = typeof entry.key === 'string' ? entry.key.trim() : '';
+    if (!env && !key) continue;
+    const dedup = `${id}|${env}`;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    out.push({ id, ...(env ? { env } : {}), ...(key ? { key } : {}) });
+  }
+  return out;
+}
+
+function normalizeModelPricing(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [model, entry] of Object.entries(raw)) {
+    const key = String(model || '').trim();
+    if (!key || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const inputPer1M = Number(entry.inputPer1M);
+    const outputPer1M = Number(entry.outputPer1M);
+    const hasIn = entry.inputPer1M !== undefined && Number.isFinite(inputPer1M) && inputPer1M >= 0;
+    const hasOut = entry.outputPer1M !== undefined && Number.isFinite(outputPer1M) && outputPer1M >= 0;
+    if (!hasIn && !hasOut) continue;
+    out[key] = {
+      inputPer1M: hasIn ? inputPer1M : 0,
+      outputPer1M: hasOut ? outputPer1M : 0,
+    };
+  }
+  return out;
+}
+
 export function normalizeProvider(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = normalizeSlug(raw.id || raw.label, '');
@@ -350,12 +388,18 @@ export function normalizeProvider(raw) {
   const color = (rawColor && rawColor !== '#9aa4b2')
     ? rawColor
     : (builtin?.color || generateProviderColor(id));
+  const apiKeys = normalizeApiKeys(raw.apiKeys);
+  const maxCredentialAttempts = Number.isFinite(Number(raw.maxCredentialAttempts)) && Number(raw.maxCredentialAttempts) >= 1
+    ? Math.floor(Number(raw.maxCredentialAttempts))
+    : undefined;
   return {
     id,
     label: String(raw.label || builtin?.label || id).trim(),
     type: ['gemini', 'cloudflare', 'openai'].includes(type) ? type : 'openai',
     baseUrl: String(raw.baseUrl ?? builtin?.baseUrl ?? '').trim().replace(/\/+$/, ''),
     apiKeyEnv: String(raw.apiKeyEnv ?? builtin?.apiKeyEnv ?? `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`).trim(),
+    ...(apiKeys.length > 0 ? { apiKeys } : {}),
+    ...(maxCredentialAttempts ? { maxCredentialAttempts } : {}),
     accountIdEnv: raw.accountIdEnv || builtin?.accountIdEnv || '',
     color,
     quirks: {
@@ -395,6 +439,24 @@ export function normalizeLane(raw, idx = 0) {
     onExhausted: normalizeOnExhausted(raw.onExhausted),
     capabilityPolicy: normalizeCapabilityPolicy(raw.capabilityPolicy),
     modelCapabilities: normalizeModelCapabilities(raw.modelCapabilities),
+    ...(raw.responseSchema && typeof raw.responseSchema === 'object' && !Array.isArray(raw.responseSchema)
+      ? { responseSchema: raw.responseSchema }
+      : {}),
+    ...(Number.isFinite(Number(raw.contextFloor)) && Number(raw.contextFloor) > 0
+      ? { contextFloor: Math.round(Number(raw.contextFloor)) }
+      : {}),
+    ...(Object.keys(normalizeModelPricing(raw.modelPricing)).length > 0
+      ? { modelPricing: normalizeModelPricing(raw.modelPricing) }
+      : {}),
+    ...(Number.isFinite(Number(raw.maxAttempts)) && Number(raw.maxAttempts) >= 1
+      ? { maxAttempts: Math.floor(Number(raw.maxAttempts)) }
+      : {}),
+    ...(raw.maxChainSpend !== undefined && Number.isFinite(Number(raw.maxChainSpend)) && Number(raw.maxChainSpend) >= 0
+      ? { maxChainSpend: Number(raw.maxChainSpend) }
+      : {}),
+    ...(raw.maxFallbackCostMultiple !== undefined && Number.isFinite(Number(raw.maxFallbackCostMultiple)) && Number(raw.maxFallbackCostMultiple) > 0
+      ? { maxFallbackCostMultiple: Number(raw.maxFallbackCostMultiple) }
+      : {}),
     timeoutMs: Number.isFinite(Number(raw.timeoutMs)) && Number(raw.timeoutMs) >= 1000 ? Number(raw.timeoutMs) : 120_000,
     judgeModel: String(raw.judgeModel || '').trim(),
     features: {
