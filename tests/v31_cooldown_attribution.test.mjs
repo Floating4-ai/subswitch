@@ -227,6 +227,63 @@ test('P1-5: streaming tool-call response without Idempotency-Key emits SSE idemp
     const body = await res.text();
     assert.match(body, /event: idempotency_token/);
     assert.match(body, /"token":"syn_[0-9a-f]{24}"/);
+    const tokenIdx = body.indexOf('event: idempotency_token');
+    const doneIdx = body.indexOf('data: [DONE]');
+    assert.ok(tokenIdx !== -1 && doneIdx !== -1, 'Expected both idempotency_token event and [DONE] terminator');
+    assert.ok(tokenIdx < doneIdx, 'Expected event: idempotency_token to appear before data: [DONE]');
+  } finally {
+    server.close();
+  }
+});
+
+test('P1-5: streaming tool-call response with streamError omits trailing data: [DONE]', async () => {
+  const { server } = createSwitchProxy({
+    initialConfig: {
+      lanes: [{
+        id: 'default',
+        label: 'Default',
+        isDefault: true,
+        models: ['gemini-ok'],
+        toolPolicy: [{
+          name: 'getWeather',
+          argsSchema: {
+            type: 'object',
+            properties: { city: { type: 'string' } },
+            required: ['city'],
+          },
+        }],
+      }],
+      providers: [{ id: 'gemini', baseUrl: 'https://example.invalid/v1', apiKeyEnv: 'GEMINI_KEY' }],
+    },
+    initialSecrets: { GEMINI_KEY: 'test-key' },
+    fetchImpl: async () => {
+      const sse = [
+        'data: {"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_bad","type":"function","function":{"name":"getWeather","arguments":"{}"}}]}}]}\n\n',
+        'data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+        'data: [DONE]\n\n',
+      ].join('');
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(sse));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    },
+  });
+  const base = await listen(server);
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'default', stream: true, messages: [{ role: 'user', content: 'weather' }] }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.text();
+    assert.match(body, /event: error/);
+    assert.match(body, /MALFORMED_TOOL_ARGS/);
+    assert.equal(body.includes('data: [DONE]'), false, 'Expected no trailing data: [DONE] on streamError');
+    assert.equal(body.includes('event: idempotency_token'), false, 'Expected no idempotency_token on streamError');
   } finally {
     server.close();
   }

@@ -279,7 +279,8 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
       sseBuffer += decoder.decode(value, { stream: true });
       const lines = sseBuffer.split(/\r?\n/);
       sseBuffer = lines.pop() || '';
-      for (const line of lines) {
+      for (let li = 0; li < lines.length; li += 1) {
+        const line = lines[li];
         if (line.startsWith('data: ') && line !== 'data: [DONE]') {
           let chunkObj = null;
           try {
@@ -323,12 +324,14 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
 
           if (c.length > 0 || hasToolDelta) {
             sawContentOrTool = true;
+            const rem = lines.slice(li + 1);
+            const tailBuffer = rem.length > 0 ? `${rem.join('\n')}\n${sseBuffer}` : sseBuffer;
             return {
               committed: true,
               reader,
               decoder,
               pendingLines,
-              sseBuffer,
+              sseBuffer: tailBuffer,
               inThought,
               initialChunkObj: chunkObj,
             };
@@ -336,12 +339,14 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
           if (reasoningText.length > 0) {
             reasoningBytes += Buffer.byteLength(reasoningText, 'utf8');
             if (reasoningBytes >= maxReasoningBytes) {
+              const rem = lines.slice(li + 1);
+              const tailBuffer = rem.length > 0 ? `${rem.join('\n')}\n${sseBuffer}` : sseBuffer;
               return {
                 committed: true,
                 reader,
                 decoder,
                 pendingLines,
-                sseBuffer,
+                sseBuffer: tailBuffer,
                 inThought,
                 initialChunkObj: chunkObj,
               };
@@ -2382,6 +2387,7 @@ export function createSwitchProxy({
       const streamStartMs = now();
       let sseTtftMs = null;
       let streamError = null;
+      let sawDone = false;
       const pendingLines = pre ? pre.pendingLines.slice() : [];
 
       const recordToolCallArgDeltas = (chunkObj) => {
@@ -2446,11 +2452,16 @@ export function createSwitchProxy({
 
       if (pre?.committed) flushHeadersAndPending();
 
+      let drainInitialBuffer = Boolean(sseBuffer && sseBuffer.includes('\n'));
       try {
         while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          sseBuffer += decoder.decode(value, { stream: true });
+          if (drainInitialBuffer) {
+            drainInitialBuffer = false;
+          } else {
+            const { done, value } = await reader.read();
+            if (done) break;
+            sseBuffer += decoder.decode(value, { stream: true });
+          }
           const lines = sseBuffer.split(/\r?\n/);
           sseBuffer = lines.pop() || '';
           for (const line of lines) {
@@ -2499,7 +2510,7 @@ export function createSwitchProxy({
                 if (streamError) throw parseOrStreamErr;
               }
             } else if (line === 'data: [DONE]') {
-              emitLine(`${line}\n`);
+              sawDone = true;
               flushHeadersAndPending();
               continue;
             }
@@ -2572,8 +2583,13 @@ export function createSwitchProxy({
               }
             }
           }
+        }
+        if (!res.writableEnded && !res.destroyed) {
           if (!streamError && streamSyntheticToken) {
             res.write(`event: idempotency_token\ndata: ${JSON.stringify({ token: streamSyntheticToken })}\n\n`);
+          }
+          if (sawDone && !streamError) {
+            res.write('data: [DONE]\n\n');
           }
         }
         if (!streamError && tcSummary.malformed.length > 0) {
