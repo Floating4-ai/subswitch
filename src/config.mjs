@@ -505,6 +505,8 @@ export function normalizeLane(raw, idx = 0) {
   };
 }
 
+export const MAX_QUOTA_COOLDOWN_TTL_MS = 86_400_000;
+
 export function normalizeConfig(raw = {}) {
   const seenProv = new Set();
   const providers = [];
@@ -589,8 +591,8 @@ export function normalizeConfig(raw = {}) {
       ? Math.round(Number(raw.quotaCooldownMs))
       : 3_600_000,
     maxQuotaCooldownMs: Number.isFinite(Number(raw.maxQuotaCooldownMs)) && Number(raw.maxQuotaCooldownMs) >= 1000
-      ? Math.round(Number(raw.maxQuotaCooldownMs))
-      : 86_400_000,
+      ? Math.min(MAX_QUOTA_COOLDOWN_TTL_MS, Math.round(Number(raw.maxQuotaCooldownMs)))
+      : MAX_QUOTA_COOLDOWN_TTL_MS,
     cooldownOn503: raw.cooldownOn503 !== false,
     cooldown503Ms: Number.isFinite(Number(raw.cooldown503Ms)) && Number(raw.cooldown503Ms) >= 1000
       ? Math.min(3_600_000, Math.round(Number(raw.cooldown503Ms)))

@@ -14,9 +14,15 @@ export const GENAI_ATTRS = {
   REQUEST_MODEL: 'gen_ai.request.model',
   RESPONSE_MODEL: 'gen_ai.response.model',
   OPERATION_NAME: 'gen_ai.operation.name',
+  AGENT_NAME: 'gen_ai.agent.name',
   TTFT_MS: 'client.operation.time_to_first_chunk',
   TPOT_MS: 'client.operation.time_per_output_chunk',
 };
+
+function clampAgentName(value) {
+  const cleaned = String(value ?? '').trim().replace(/[^A-Za-z0-9._:/ -]/g, '').slice(0, 64).trim();
+  return cleaned;
+}
 
 function toHexId(bytes) {
   return crypto.randomBytes(bytes).toString('hex');
@@ -95,6 +101,7 @@ export function createOtlpExporter({
     status = 200,
     degraded = false,
     degradedReason = '',
+    clientName = '',
     attempts = [],
   } = {}) {
     if (!enabled) return null;
@@ -114,6 +121,7 @@ export function createOtlpExporter({
         'http.status_code': status,
         'subswitch.degraded': Boolean(degraded),
         ...(degradedReason ? { 'subswitch.degraded_reason': degradedReason } : {}),
+        ...(clampAgentName(clientName) ? { [GENAI_ATTRS.AGENT_NAME]: clampAgentName(clientName) } : {}),
       }),
       status: { code: status >= 500 ? 2 : 1 },
     };

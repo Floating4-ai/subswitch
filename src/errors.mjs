@@ -113,7 +113,7 @@ export function classifyUpstreamError({
 
   // 2. QUOTA_EXHAUSTED: HTTP 402, explicit quota/balance exhaustion, or daily-quota cap signals (cools credential)
   const quotaWindow = detectQuotaWindow(combined, headers);
-  const isDailyQuotaSignal = (numStatus === 429 || numStatus === 403 || numStatus === 503 || numStatus === 400) && quotaWindow === 'daily';
+  const isDailyQuotaSignal = (numStatus === 429 || numStatus === 403 || numStatus === 503) && quotaWindow === 'daily';
   if (
     numStatus === 402 ||
     QUOTA_EXHAUSTED_RE.test(codeMeta) ||

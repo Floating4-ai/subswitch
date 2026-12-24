@@ -28,6 +28,7 @@ import { createSessionAffinityStore, orderCandidatesForAffinity, computeCacheEco
 import { validateJsonAgainstSchema } from './schema.mjs';
 import { V3_STYLES, V3_TOP_BAR, V3_MARKUP, V3_SCRIPT } from './ui_v3.mjs';
 import { createOtlpExporter } from './otlp.mjs';
+import { formatPrometheusMetrics, PROMETHEUS_CONTENT_TYPE, DEFAULT_RING_BUFFER_MAX } from './metrics.mjs';
 
 const APP_VERSION = '3.1.0';
 
@@ -614,6 +615,37 @@ export function createSwitchProxy({
   const laneStats = new Map();
   const laneModelStats = new Map();
   const laneLatencySamples = new Map();
+  const promRequests = new Map();
+  const promFailovers = new Map();
+  const promCostUsd = new Map();
+  const ttftSamplesSec = [];
+  const tpotSamplesSec = [];
+  function recordPromRequest(route, provider, model, status, errorClass = 'none') {
+    const key = JSON.stringify([route || 'unknown', provider || 'unknown', model || 'unknown', String(status ?? 0), errorClass || 'none']);
+    const cur = promRequests.get(key) || { route: route || 'unknown', provider: provider || 'unknown', model: model || 'unknown', status: String(status ?? 0), errorClass: errorClass || 'none', count: 0 };
+    cur.count += 1;
+    promRequests.set(key, cur);
+  }
+  function recordPromFailover(fromTarget, toTarget) {
+    const key = JSON.stringify([fromTarget || 'unknown', toTarget || 'unknown']);
+    const cur = promFailovers.get(key) || { from: fromTarget || 'unknown', to: toTarget || 'unknown', count: 0 };
+    cur.count += 1;
+    promFailovers.set(key, cur);
+  }
+  function recordPromCost(route, provider, usd) {
+    const val = Number(usd);
+    if (!Number.isFinite(val) || val <= 0) return;
+    const key = JSON.stringify([route || 'unknown', provider || 'unknown']);
+    const cur = promCostUsd.get(key) || { route: route || 'unknown', provider: provider || 'unknown', usd: 0 };
+    cur.usd += val;
+    promCostUsd.set(key, cur);
+  }
+  function pushRingSample(arr, valueSec) {
+    const v = Number(valueSec);
+    if (!Number.isFinite(v) || v < 0) return;
+    arr.push(v);
+    if (arr.length > DEFAULT_RING_BUFFER_MAX) arr.splice(0, arr.length - DEFAULT_RING_BUFFER_MAX);
+  }
   const SPARKLINE_WINDOW_MS = 15 * 60 * 1000;
   const recentEvents = Array.isArray(initialEvents) ? initialEvents.slice(0, config.maxEvents) : [];
 
@@ -1895,6 +1927,10 @@ export function createSwitchProxy({
           const ms = now() - attemptStarted;
           attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: null, latencyMs: ms, cooldownTriggered: false });
           recordModelHit(lane.id, credTarget.model, ms);
+          recordPromRequest(lane.id, credTarget.provider, credTarget.model, upstreamRes.status, 'none');
+          if (targetCost && targetCost.known && targetCost.estimatedCost > 0) {
+            recordPromCost(lane.id, credTarget.provider, targetCost.estimatedCost);
+          }
           ls.successfulRequests += 1;
           digestState.successes += 1;
           ls.lastActiveModel = credTarget.model;
@@ -1938,6 +1974,7 @@ export function createSwitchProxy({
             status: upstreamRes.status,
             degraded: isDegraded,
             degradedReason,
+            clientName: clientLabel,
             attempts,
           });
           recordTraceEntry({
@@ -1954,6 +1991,10 @@ export function createSwitchProxy({
 
           let ev;
           if (isFallback) {
+            if (attempts.length > 1) {
+              const prevAtt = attempts[attempts.length - 2];
+              recordPromFailover(`${prevAtt?.provider || 'unknown'}/${prevAtt?.model || 'unknown'}`, `${credTarget.provider}/${credTarget.model}`);
+            }
             ls.failovers += 1;
             digestState.failovers += 1;
             lastSwapAt = new Date(now()).toISOString();
@@ -2171,7 +2212,8 @@ export function createSwitchProxy({
     digestState.failures += 1;
     const exhTraceId = /^[0-9a-f]{32}$/.test(meta.traceId || '') ? meta.traceId : crypto.randomBytes(16).toString('hex');
     const exhStatus = (lane.onExhausted === 'return_503' || (capabilityPolicy === 'strict' && attemptedCount === 0)) ? 503 : lastErrorStatus;
-    otlpExporter.recordRequestTrace({ traceId: exhTraceId, requestId, channel: lane.id, matchedBy, startTimeMs: traceStartedMs, endTimeMs: now(), status: exhStatus, degraded: true, degradedReason: lastDegradedReason || 'exhausted', attempts });
+    recordPromRequest(lane.id, attempts[attempts.length - 1]?.provider || 'none', attempts[attempts.length - 1]?.model || 'none', exhStatus, lastDegradedReason || attempts[attempts.length - 1]?.errorClass || 'unknown');
+    otlpExporter.recordRequestTrace({ traceId: exhTraceId, requestId, channel: lane.id, matchedBy, startTimeMs: traceStartedMs, endTimeMs: now(), status: exhStatus, degraded: true, degradedReason: lastDegradedReason || 'exhausted', clientName: clientLabel, attempts });
     recordTraceEntry({ traceId: exhTraceId, requestId, channel: lane.id, matchedBy, status: exhStatus, degraded: true, degradedReason: lastDegradedReason || 'exhausted', attempts, createdAt: new Date(now()).toISOString() });
     emitJsonlLog({ requestId, traceId: exhTraceId, channel: lane.id, matchedBy, provider: null, modelUsed: null, fallback: false, degraded: true, degradedReason: lastDegradedReason || 'exhausted', attempts, ...(logBodies ? { requestBody: payload } : {}) });
     if (continuityUnportable && stateInfo.stateful && continuityPolicy === 'preserve') {
@@ -3301,6 +3343,27 @@ export function createSwitchProxy({
     if (req.method === 'GET' && (urlPath === '/' || (urlPath === '/health' && acceptsHtml))) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(DASHBOARD_HTML);
+      return;
+    }
+    if (req.method === 'GET' && urlPath === '/metrics') {
+      const currentTime = now();
+      const cooldownRows = [];
+      for (const [key, until] of cooldownUntil.entries()) {
+        cooldownRows.push({ target: key, active: until > currentTime });
+      }
+      const admStats = admission.stats();
+      const body = formatPrometheusMetrics({
+        requests: Array.from(promRequests.values()),
+        ttftSeconds: ttftSamplesSec,
+        tpotSeconds: tpotSamplesSec,
+        failovers: Array.from(promFailovers.values()),
+        cooldowns: cooldownRows,
+        shedTotal: admStats.shedCount || 0,
+        ledgerOrphans: toolLedger.getOrphanCount(),
+        estimatedCosts: Array.from(promCostUsd.values()),
+      });
+      res.writeHead(200, { 'Content-Type': PROMETHEUS_CONTENT_TYPE });
+      res.end(body);
       return;
     }
     if (req.method === 'GET' && (urlPath === '/api/health' || urlPath === '/health')) {
