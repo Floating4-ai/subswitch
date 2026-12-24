@@ -1,6 +1,6 @@
 {
   "name": "subswitch",
-  "version": "3.1.0",
+  "version": "3.3.0",
   "description": "Zero-dependency OpenAI-compatible multi-app LLM failover proxy and routing switchboard",
   "license": "MIT",
   "type": "module",
