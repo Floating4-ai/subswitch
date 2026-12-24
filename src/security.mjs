@@ -393,3 +393,46 @@ export function buildTrustBoundaryReport(config = {}, { env = process.env } = {}
     privateNetworkTargets,
   };
 }
+
+/**
+ * Stream-verify a hash-chained audit JSONL file line-by-line.
+ * Returns { ok, exitCode, count, brokenAt?, reason?, error? }.
+ * Exit codes: 0 = valid, 1 = tamper/chain break, 2 = unreadable/corrupt.
+ */
+export function verifyAuditLogFile(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { ok: false, exitCode: 2, count: 0, error: `Audit file not found: ${filePath || '(empty)'}` };
+  }
+  let raw = '';
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    return { ok: false, exitCode: 2, count: 0, error: `Cannot read audit file: ${err?.message || err}` };
+  }
+  const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  let expectedPrev = GENESIS_HASH;
+  for (let i = 0; i < lines.length; i += 1) {
+    let rec;
+    try {
+      rec = JSON.parse(lines[i]);
+    } catch {
+      return { ok: false, exitCode: 2, count: i, brokenAt: i, reason: 'invalid_json' };
+    }
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+      return { ok: false, exitCode: 1, count: i, brokenAt: i, reason: 'invalid_entry' };
+    }
+    if (rec.prevHash !== expectedPrev) {
+      return { ok: false, exitCode: 1, count: i, brokenAt: i, reason: 'prev_hash_mismatch' };
+    }
+    const { hash, ...withoutHash } = rec;
+    const computed = crypto
+      .createHash('sha256')
+      .update(expectedPrev + canonicalJson(withoutHash))
+      .digest('hex');
+    if (hash !== computed) {
+      return { ok: false, exitCode: 1, count: i, brokenAt: i, reason: 'hash_mismatch' };
+    }
+    expectedPrev = hash;
+  }
+  return { ok: true, exitCode: 0, count: lines.length, lastHash: expectedPrev };
+}

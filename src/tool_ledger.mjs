@@ -5,25 +5,63 @@ import { canonicalJson } from './idempotency.mjs';
 
 export const DEFAULT_LEDGER_MAX_ENTRIES = 2000;
 export const DEFAULT_LEDGER_TTL_MS = 3_600_000;
+export const DEFAULT_ORPHAN_THRESHOLD_MS = 120_000;
+export const DEFAULT_COMPACT_MAX_BYTES = 512 * 1024;
 
 function sha256Hex(input) {
   return crypto.createHash('sha256').update(String(input ?? '')).digest('hex');
 }
 
+export function computeRecordChecksum(record) {
+  const { sha256: _ignored, legacy_unverified: _legacy, ...rest } = record || {};
+  return sha256Hex(canonicalJson(rest));
+}
+
 /**
- * Derive conversation lineage in precedence order:
- * 1. x-switch-conversation-id header
- * 2. prompt_cache_key body field
- * 3. sha256(messageHistoryPrefix)
+ * Derive conversation lineage and its source tag in precedence order:
+ * 1. Explicit ephemeral opt-out (x-switch-lineage-mode: ephemeral or x-switch-conversation-id: ephemeral)
+ * 2. x-switch-conversation-id header -> lineage_source: 'header'
+ * 3. prompt_cache_key body field -> lineage_source: 'cache_key'
+ * 4. Deterministic fallback hash of first N non-tool messages + toolDefinitionsHash -> lineage_source: 'history_hash'
  */
-export function deriveLineage({ headers = {}, body = {} } = {}) {
+export function deriveLineageWithMeta({ headers = {}, body = {} } = {}) {
+  const mode = String(headers?.['x-switch-lineage-mode'] || '').trim().toLowerCase();
   const convId = String(headers?.['x-switch-conversation-id'] || '').trim();
-  if (convId) return `conv_${sha256Hex(convId).slice(0, 16)}`;
+  if (mode === 'ephemeral' || convId.toLowerCase() === 'ephemeral') {
+    return {
+      lineage: `eph_${crypto.randomBytes(8).toString('hex')}`,
+      source: 'ephemeral',
+    };
+  }
+  if (convId) {
+    return {
+      lineage: `conv_${sha256Hex(convId).slice(0, 16)}`,
+      source: 'header',
+    };
+  }
   const cacheKey = String(body?.prompt_cache_key || '').trim();
-  if (cacheKey) return `cache_${sha256Hex(cacheKey).slice(0, 16)}`;
+  if (cacheKey) {
+    return {
+      lineage: `cache_${sha256Hex(cacheKey).slice(0, 16)}`,
+      source: 'cache_key',
+    };
+  }
   const msgs = Array.isArray(body?.messages) ? body.messages : [];
   const prefix = msgs.filter((m) => m && m.role !== 'tool').slice(0, 2);
-  return `hist_${sha256Hex(canonicalJson(prefix)).slice(0, 16)}`;
+  const tools = Array.isArray(body?.tools) ? body.tools : null;
+  const toolDefinitionsHash = tools && tools.length > 0 ? sha256Hex(canonicalJson(tools)).slice(0, 16) : '';
+  const anchor = { prefix, ...(toolDefinitionsHash ? { toolDefinitionsHash } : {}) };
+  return {
+    lineage: `hist_${sha256Hex(canonicalJson(anchor)).slice(0, 16)}`,
+    source: 'history_hash',
+  };
+}
+
+/**
+ * Backward-compatible helper returning only the lineage hash string.
+ */
+export function deriveLineage(args = {}) {
+  return deriveLineageWithMeta(args).lineage;
 }
 
 /**
@@ -67,72 +105,234 @@ export function dedupeToolResults(messages = []) {
   };
 }
 
+function formatPublicRecord(rec) {
+  return {
+    tool_call_id: rec.tool_call_id,
+    state: rec.state,
+    lineage: rec.lineage,
+    ...(rec.lineage_source ? { lineage_source: rec.lineage_source } : {}),
+    name: rec.name,
+    args_hash: rec.args_hash,
+    first_seen: rec.first_seen,
+    emitted_at: rec.emitted_at,
+    result_seen: rec.result_seen,
+    synthetic: rec.synthetic,
+    updatedAt: rec.updatedAt,
+    ...(rec.legacy_unverified ? { legacy_unverified: true } : {}),
+    ...(rec.reason ? { reason: rec.reason } : {}),
+    ...(rec.resolution ? { resolution: rec.resolution } : {}),
+    ...(rec.resolutionNote ? { resolutionNote: rec.resolutionNote } : {}),
+    ...(rec.resolvedAt ? { resolvedAt: rec.resolvedAt } : {}),
+  };
+}
+
 /**
- * Create a bounded in-memory tool-call observation ledger with optional append-only JSONL.
- * Note: Observing a tool_call does not guarantee exactly-once side-effect execution
- * without client cooperation.
+ * Create a bounded in-memory tool-call observation ledger with optional durable JSONL.
+ * Features (v3.0):
+ * - Per-line sha256 checksum verification (legacy v2.8 lines flagged legacy_unverified)
+ * - Atomic compactFile() with temp-file-rename + in-flight lock
+ * - Lineage-scoped secondary index: Map<toolCallId, Set<record>>
+ * - Startup orphan detection (listOrphans / getOrphanCount) without auto-mutation
+ * - Optional strictWrite mode to fail closed on tool-call persistence errors
  */
 export function createToolLedger({
   maxEntries = DEFAULT_LEDGER_MAX_ENTRIES,
   ttlMs = DEFAULT_LEDGER_TTL_MS,
+  orphanThresholdMs = DEFAULT_ORPHAN_THRESHOLD_MS,
+  compactMaxBytes = DEFAULT_COMPACT_MAX_BYTES,
   filePath = '',
   now = () => Date.now(),
+  onWarning = null,
 } = {}) {
   const entries = new Map(); // key = `${lineage}|${toolCallId}` -> record
-  const byToolCallId = new Map(); // latest record per tool_call_id for GET /api/tool-calls/:id
+  const byToolCallId = new Map(); // tool_call_id -> Set<record>
   const limit = Math.max(10, Number(maxEntries) || DEFAULT_LEDGER_MAX_ENTRIES);
   const ttl = Math.max(1000, Number(ttlMs) || DEFAULT_LEDGER_TTL_MS);
+  const orphanThreshold = Math.max(1000, Number(orphanThresholdMs) || DEFAULT_ORPHAN_THRESHOLD_MS);
+  const maxBytes = Math.max(4096, Number(compactMaxBytes) || DEFAULT_COMPACT_MAX_BYTES);
+
+  let seqCounter = 0;
+  let lineCount = 0;
+  let fileBytes = 0;
+  let compacting = false;
+  const warnings = [];
+  let startupOrphans = 0;
+
+  function warn(msg) {
+    warnings.push(msg);
+    if (typeof onWarning === 'function') {
+      try { onWarning(msg); } catch {}
+    }
+  }
 
   function makeKey(lineage, toolCallId) {
     return `${lineage}|${toolCallId}`;
+  }
+
+  function indexAdd(rec) {
+    if (!rec?.tool_call_id) return;
+    let set = byToolCallId.get(rec.tool_call_id);
+    if (!set) {
+      set = new Set();
+      byToolCallId.set(rec.tool_call_id, set);
+    }
+    set.add(rec);
+  }
+
+  function indexRemove(rec) {
+    if (!rec?.tool_call_id) return;
+    const set = byToolCallId.get(rec.tool_call_id);
+    if (!set) return;
+    set.delete(rec);
+    if (set.size === 0) byToolCallId.delete(rec.tool_call_id);
+  }
+
+  function putRecord(k, rec) {
+    const prev = entries.get(k);
+    if (prev) indexRemove(prev);
+    entries.set(k, rec);
+    indexAdd(rec);
+  }
+
+  function sortNewestFirst(list) {
+    return list.sort((a, b) => {
+      const dt = Number(b.updatedAt || 0) - Number(a.updatedAt || 0);
+      if (dt !== 0) return dt;
+      return Number(b.seq || 0) - Number(a.seq || 0);
+    });
   }
 
   function sweep(currentTime = now()) {
     for (const [k, rec] of entries.entries()) {
       if (!rec || currentTime - Number(rec.updatedAt || rec.emitted_at || 0) > ttl) {
         entries.delete(k);
-        if (byToolCallId.get(rec?.tool_call_id) === rec) {
-          byToolCallId.delete(rec.tool_call_id);
-        }
+        indexRemove(rec);
       }
     }
     while (entries.size > limit) {
       const oldestKey = entries.keys().next().value;
       const oldest = entries.get(oldestKey);
       entries.delete(oldestKey);
-      if (oldest && byToolCallId.get(oldest.tool_call_id) === oldest) {
-        byToolCallId.delete(oldest.tool_call_id);
-      }
+      if (oldest) indexRemove(oldest);
     }
   }
 
-  function appendLine(rec) {
-    if (!filePath) return;
+  function serializeWithChecksum(rec) {
+    const { sha256: _old, legacy_unverified: _leg, ...clean } = rec;
+    const checksum = computeRecordChecksum(clean);
+    return `${JSON.stringify({ ...clean, sha256: checksum })}\n`;
+  }
+
+  function compactFile() {
+    if (!filePath || compacting) return false;
+    compacting = true;
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.appendFileSync(filePath, `${JSON.stringify(rec)}\n`, 'utf8');
-    } catch {}
+      const active = Array.from(entries.values());
+      const content = active.map((r) => serializeWithChecksum(r)).join('');
+      const tmpPath = `${filePath}.tmp.${process.pid}`;
+      fs.writeFileSync(tmpPath, content, 'utf8');
+      fs.renameSync(tmpPath, filePath);
+      lineCount = active.length;
+      fileBytes = Buffer.byteLength(content, 'utf8');
+      return true;
+    } catch (err) {
+      warn(`tool_ledger compact failed: ${err?.message || err}`);
+      return false;
+    } finally {
+      compacting = false;
+    }
   }
 
+  function maybeCompact() {
+    if (!filePath || compacting) return;
+    const active = entries.size;
+    if (fileBytes >= maxBytes || (lineCount >= 20 && lineCount > Math.max(1, active) * 2)) {
+      compactFile();
+    }
+  }
+
+  function appendLine(rec, { strict = false } = {}) {
+    if (!filePath) return { ok: true };
+    const line = serializeWithChecksum(rec);
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.appendFileSync(filePath, line, 'utf8');
+      lineCount += 1;
+      fileBytes += Buffer.byteLength(line, 'utf8');
+      maybeCompact();
+      return { ok: true };
+    } catch (err) {
+      const msg = `tool_ledger write failed: ${err?.message || err}`;
+      warn(msg);
+      if (strict) {
+        const writeErr = new Error(msg);
+        writeErr.code = 'tool_ledger_write_failed';
+        throw writeErr;
+      }
+      return { ok: false, error: msg };
+    }
+  }
+
+  // Load & replay existing JSONL with checksum verification
   if (filePath && fs.existsSync(filePath)) {
     try {
+      const rawText = fs.readFileSync(filePath, 'utf8');
+      fileBytes = Buffer.byteLength(rawText, 'utf8');
       const currentTime = now();
-      for (const line of fs.readFileSync(filePath, 'utf8').split(/\r?\n/)) {
+      let legacyCount = 0;
+      let corruptCount = 0;
+      for (const line of rawText.split(/\r?\n/)) {
         if (!line.trim()) continue;
+        lineCount += 1;
         try {
-          const rec = JSON.parse(line);
-          if (rec?.lineage && rec?.tool_call_id && currentTime - Number(rec.updatedAt || 0) <= ttl) {
-            const k = makeKey(rec.lineage, rec.tool_call_id);
-            entries.set(k, rec);
-            byToolCallId.set(rec.tool_call_id, rec);
+          const parsed = JSON.parse(line);
+          if (!parsed?.lineage || !parsed?.tool_call_id) continue;
+          if (typeof parsed.sha256 === 'string' && parsed.sha256.length > 0) {
+            const expected = computeRecordChecksum(parsed);
+            if (parsed.sha256 !== expected) {
+              corruptCount += 1;
+              continue;
+            }
+          } else {
+            parsed.legacy_unverified = true;
+            legacyCount += 1;
           }
-        } catch {}
+          if (currentTime - Number(parsed.updatedAt || parsed.emitted_at || 0) <= ttl) {
+            seqCounter += 1;
+            const rec = { ...parsed, seq: Number.isFinite(parsed.seq) ? parsed.seq : seqCounter };
+            putRecord(makeKey(rec.lineage, rec.tool_call_id), rec);
+          }
+        } catch {
+          corruptCount += 1;
+        }
+      }
+      if (legacyCount > 0) {
+        warn(`tool_ledger loaded ${legacyCount} legacy_unverified line(s) without sha256 checksum`);
+      }
+      if (corruptCount > 0) {
+        warn(`tool_ledger skipped ${corruptCount} corrupted/checksum-mismatched line(s)`);
       }
       sweep(currentTime);
-    } catch {}
+      // Startup orphan scan (diagnostic only — never auto-mutate)
+      startupOrphans = listOrphans({ nowMs: currentTime }).length;
+      if (startupOrphans > 0) {
+        warn(`tool_ledger detected ${startupOrphans} orphaned EMITTED tool call(s) on startup`);
+      }
+    } catch (err) {
+      warn(`tool_ledger load failed: ${err?.message || err}`);
+    }
   }
 
-  function recordEmitted({ lineage, tool_call_id, name = '', args = '', synthetic = false }) {
+  function recordEmitted({
+    lineage,
+    lineage_source = '',
+    tool_call_id,
+    name = '',
+    args = '',
+    synthetic = false,
+    strict = false,
+  }) {
     if (!lineage || !tool_call_id) return null;
     const t = now();
     sweep(t);
@@ -141,8 +341,10 @@ export function createToolLedger({
     if (existing && (existing.state === 'RESULT_OBSERVED' || existing.state === 'RESOLVED')) {
       return existing;
     }
+    seqCounter += 1;
     const rec = {
       lineage,
+      lineage_source: String(lineage_source || existing?.lineage_source || ''),
       tool_call_id: String(tool_call_id),
       name: String(name || existing?.name || ''),
       args_hash: sha256Hex(typeof args === 'string' ? args : canonicalJson(args ?? '')),
@@ -153,29 +355,32 @@ export function createToolLedger({
       result_hash: existing?.result_hash || null,
       synthetic: Boolean(synthetic),
       updatedAt: t,
+      seq: seqCounter,
     };
-    entries.set(k, rec);
-    byToolCallId.set(rec.tool_call_id, rec);
-    appendLine(rec);
+    const writeRes = appendLine(rec, { strict });
+    if (writeRes.ok || !strict) {
+      putRecord(k, rec);
+    }
     return rec;
   }
 
-  function recordResultObserved({ lineage, tool_call_id, content = '', synthetic = false }) {
+  function recordResultObserved({ lineage, lineage_source = '', tool_call_id, content = '', synthetic = false }) {
     if (!lineage || !tool_call_id) return null;
     const t = now();
     sweep(t);
     const k = makeKey(lineage, tool_call_id);
     const existing = entries.get(k);
     const resultHash = sha256Hex(typeof content === 'string' ? content : canonicalJson(content ?? ''));
+    seqCounter += 1;
     if (existing && existing.state === 'RESULT_OBSERVED' && existing.result_hash && existing.result_hash !== resultHash) {
-      const amb = { ...existing, state: 'AMBIGUOUS', updatedAt: t };
-      entries.set(k, amb);
-      byToolCallId.set(amb.tool_call_id, amb);
+      const amb = { ...existing, state: 'AMBIGUOUS', updatedAt: t, seq: seqCounter };
+      putRecord(k, amb);
       appendLine(amb);
       return amb;
     }
     const rec = {
       lineage,
+      lineage_source: String(lineage_source || existing?.lineage_source || ''),
       tool_call_id: String(tool_call_id),
       name: existing?.name || '',
       args_hash: existing?.args_hash || '',
@@ -186,21 +391,23 @@ export function createToolLedger({
       result_hash: resultHash,
       synthetic: Boolean(synthetic || existing?.synthetic),
       updatedAt: t,
+      seq: seqCounter,
     };
-    entries.set(k, rec);
-    byToolCallId.set(rec.tool_call_id, rec);
+    putRecord(k, rec);
     appendLine(rec);
     return rec;
   }
 
-  function markAmbiguous({ lineage, tool_call_id, reason = '' }) {
+  function markAmbiguous({ lineage, lineage_source = '', tool_call_id, reason = '' }) {
     if (!lineage || !tool_call_id) return null;
     const t = now();
     sweep(t);
     const k = makeKey(lineage, tool_call_id);
     const existing = entries.get(k);
+    seqCounter += 1;
     const rec = {
       lineage,
+      lineage_source: String(lineage_source || existing?.lineage_source || ''),
       tool_call_id: String(tool_call_id),
       name: existing?.name || '',
       args_hash: existing?.args_hash || '',
@@ -212,19 +419,28 @@ export function createToolLedger({
       reason: String(reason || ''),
       synthetic: Boolean(existing?.synthetic),
       updatedAt: t,
+      seq: seqCounter,
     };
-    entries.set(k, rec);
-    byToolCallId.set(rec.tool_call_id, rec);
+    putRecord(k, rec);
     appendLine(rec);
     return rec;
   }
 
-  function resolveEntry({ tool_call_id, resolution = 'resolved', note = '' }) {
+  function resolveEntry({ lineage = '', tool_call_id, resolution = 'resolved', note = '' }) {
     const id = String(tool_call_id || '').trim();
     if (!id) return null;
-    const existing = byToolCallId.get(id);
+    let existing = null;
+    if (lineage) {
+      existing = entries.get(makeKey(lineage, id)) || null;
+    } else {
+      const set = byToolCallId.get(id);
+      if (set && set.size > 0) {
+        existing = sortNewestFirst(Array.from(set))[0];
+      }
+    }
     if (!existing) return null;
     const t = now();
+    seqCounter += 1;
     const rec = {
       ...existing,
       state: 'RESOLVED',
@@ -232,29 +448,57 @@ export function createToolLedger({
       resolutionNote: String(note || ''),
       resolvedAt: new Date(t).toISOString(),
       updatedAt: t,
+      seq: seqCounter,
     };
-    entries.set(makeKey(rec.lineage, rec.tool_call_id), rec);
-    byToolCallId.set(rec.tool_call_id, rec);
+    putRecord(makeKey(rec.lineage, rec.tool_call_id), rec);
     appendLine(rec);
     return rec;
   }
 
-  function getByToolCallId(toolCallId) {
+  /**
+   * Look up tool-call entry by ID, optionally scoped to a specific lineage.
+   * - With lineage: exact record or null.
+   * - Without lineage: 0 -> null, 1 -> single record, >1 -> { ambiguous: true, count, entries }.
+   */
+  function getByToolCallId(toolCallId, { lineage = '' } = {}) {
     sweep(now());
-    const rec = byToolCallId.get(String(toolCallId || ''));
-    if (!rec) return null;
+    const id = String(toolCallId || '');
+    if (lineage) {
+      const exact = entries.get(makeKey(String(lineage), id));
+      return exact ? formatPublicRecord(exact) : null;
+    }
+    const set = byToolCallId.get(id);
+    if (!set || set.size === 0) return null;
+    if (set.size === 1) {
+      const [only] = set;
+      return formatPublicRecord(only);
+    }
+    const sorted = sortNewestFirst(Array.from(set)).map(formatPublicRecord);
     return {
-      tool_call_id: rec.tool_call_id,
-      state: rec.state,
-      lineage: rec.lineage,
-      name: rec.name,
-      args_hash: rec.args_hash,
-      first_seen: rec.first_seen,
-      result_seen: rec.result_seen,
-      synthetic: rec.synthetic,
-      ...(rec.resolution ? { resolution: rec.resolution } : {}),
-      ...(rec.resolutionNote ? { resolutionNote: rec.resolutionNote } : {}),
+      ambiguous: true,
+      count: sorted.length,
+      entries: sorted,
     };
+  }
+
+  function listEntries({ state = '', lineage = '', olderThanMs = 0, limit: maxRows = 100, nowMs = now() } = {}) {
+    sweep(nowMs);
+    const wantState = String(state || '').trim().toUpperCase();
+    const wantLineage = String(lineage || '').trim();
+    const minAge = Math.max(0, Number(olderThanMs) || 0);
+    const rowLimit = Math.max(1, Math.min(500, Number(maxRows) || 100));
+    const matched = [];
+    for (const rec of entries.values()) {
+      if (wantState && rec.state !== wantState) continue;
+      if (wantLineage && rec.lineage !== wantLineage) continue;
+      if (minAge > 0 && nowMs - Number(rec.emitted_at || rec.updatedAt || 0) < minAge) continue;
+      matched.push(rec);
+    }
+    return sortNewestFirst(matched).slice(0, rowLimit).map(formatPublicRecord);
+  }
+
+  function listOrphans({ lineage = '', olderThanMs = orphanThreshold, limit: maxRows = 100, nowMs = now() } = {}) {
+    return listEntries({ state: 'EMITTED', lineage, olderThanMs, limit: maxRows, nowMs });
   }
 
   return {
@@ -263,6 +507,12 @@ export function createToolLedger({
     markAmbiguous,
     resolveEntry,
     getByToolCallId,
+    listEntries,
+    listOrphans,
+    getOrphanCount: () => listOrphans().length,
+    getStartupOrphanCount: () => startupOrphans,
+    getWarnings: () => [...warnings],
+    compact: compactFile,
     size: () => entries.size,
   };
 }

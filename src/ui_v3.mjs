@@ -1,0 +1,740 @@
+/**
+ * SUB/SWITCH v3.0 UI/UX layer (vanilla HTML/CSS/JS, zero build step, zero deps).
+ * Matches the native matte charcoal/black + coral-red theme via CSS variables.
+ * Provides:
+ * - Pure `explainRequest(record)` helper (reusable in both Node tests and browser)
+ * - Pinned always-visible one-line status bar aligned to container max-width (1160px)
+ * - 3 primary navigation tabs (Live, Routes, Connect) + System incident dashboard
+ * - Routes diagram editor with drag-and-drop + keyboard pill reordering,
+ *   per-target Test button, live plain-English fallback preview,
+ *   semantic Save diff, and Apply/Cancel persistence via POST /api/config
+ * - Right-side Request Inspector slide-over drawer (Timeline, Headers, Bodies, Trace)
+ * - Connect snippet tabs + inline browser probe
+ * - System incident panels: Health (with 10s Undo toast), In-flight, Queue,
+ *   Ledger (with Orphans only filter + manual resolve, no Replay), Audit Verify, Alerts, Config
+ * - Keyboard shortcuts overlay (`?`, `g l`, `g r`, `g c`, `g s`, `/`, `r`)
+ */
+
+/**
+ * Pure client/server-shared helper producing a concise plain-English explanation
+ * for a request record. Gracefully omits missing fields (never emits "undefinedms" or "$NaN").
+ */
+export function explainRequest(record) {
+  if (!record || typeof record !== 'object') {
+    return 'No request details available.';
+  }
+  const parts = [];
+  const lane = record.laneLabel || record.lane || record.channel || '';
+  const matchedBy = record.matchedBy || record.matched_by || '';
+  if (lane) {
+    parts.push(`Routed to "${lane}"${matchedBy ? ` (matched via ${matchedBy})` : ''}.`);
+  }
+
+  const attempts = Array.isArray(record.attempts) ? record.attempts : [];
+  const failed = attempts.filter((a) => a && a.ok === false);
+  if (failed.length > 0) {
+    const desc = failed.map((a) => {
+      const m = a.model || a.target || 'upstream';
+      const why = a.errorClass || a.status || 'error';
+      const cd = Number.isFinite(Number(a.cooldownSec)) && Number(a.cooldownSec) > 0
+        ? ` (cooldown ${Math.round(Number(a.cooldownSec))}s)`
+        : '';
+      return `${m} failed with ${why}${cd}`;
+    });
+    parts.push(`Fallback triggered: ${desc.join('; ')}.`);
+  }
+
+  const winner = record.model || record.modelUsed || '';
+  if (winner) {
+    const metrics = [];
+    const ms = Number(record.ms ?? record.latencyMs);
+    if (Number.isFinite(ms) && ms >= 0) metrics.push(`${Math.round(ms)}ms`);
+    const tok = Number(record.tokens ?? record.totalTokens);
+    if (Number.isFinite(tok) && tok > 0) metrics.push(`${Math.round(tok)} tokens`);
+    const cost = Number(record.estimatedCostUsd ?? record.costUsd);
+    if (Number.isFinite(cost) && cost >= 0) metrics.push(`~$${cost.toFixed(4)}`);
+    parts.push(`Served by ${winner}${metrics.length ? ` (${metrics.join(', ')})` : ''}.`);
+  }
+
+  const deg = record.degradedReason || record.continuityReason || '';
+  if (record.degraded && deg) {
+    parts.push(`Degraded: ${deg}.`);
+  } else if (record.continuity && record.continuity !== 'preserved') {
+    parts.push(`Continuity: ${record.continuity}${deg ? ` (${deg})` : ''}.`);
+  }
+
+  return parts.length > 0 ? parts.join(' ') : 'Request recorded.';
+}
+
+export const V3_STYLES = `
+/* SUB/SWITCH v3.0 — Native Matte Charcoal + Coral-Red Theme */
+@media (prefers-color-scheme: light) {
+  body.v3-respect-scheme { --bg:#f6f7f9; --card:#ffffff; --border:#d8dde6; --text:#111827; --muted:#5b6472; }
+}
+.v3-wrap { max-width: 1160px; margin: 0 auto; width: 100%; }
+.v3-status-bar {
+  position: sticky; top: 0; z-index: 40;
+  margin: -20px -20px 12px -20px; padding: 8px 20px;
+  background: #12151b; border-bottom: 1px solid var(--border);
+  font-size: 0.82rem; color: var(--text); cursor: pointer;
+}
+.v3-status-bar[data-state="degraded"] { border-bottom-color: var(--amber); }
+.v3-status-inner { max-width: 1160px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.v3-status-detail {
+  margin: -12px -20px 12px -20px; padding: 8px 20px;
+  background: rgba(251, 191, 36, 0.08); border-bottom: 1px solid rgba(251, 191, 36, 0.35);
+  font-size: 0.79rem; color: var(--amber);
+}
+.v3-status-detail-inner { max-width: 1160px; margin: 0 auto; }
+.v3-nav-row { display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; margin: 0 0 12px 0; }
+.v3-nav { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex: 0 0 auto; margin: 0; }
+.v3-health-slot {
+  flex: 1 1 auto; min-width: 0; padding: 6px 12px; border-radius: 8px;
+  font-size: 0.8rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border: 1px solid rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); color: var(--green);
+}
+.v3-health-slot.cooling {
+  border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.1); color: var(--amber);
+}
+@media (max-width: 780px) { .v3-nav-row { flex-wrap: wrap; } .v3-health-slot { width: 100%; white-space: normal; } }
+.v3-nav-btn {
+  border: 1px solid var(--border); background: var(--card); color: var(--muted);
+  border-radius: 7px; padding: 6px 12px; font-size: 0.83rem; cursor: pointer; font-weight: 600;
+}
+.v3-nav-btn:hover { color: var(--text); border-color: #3a4150; }
+.v3-nav-btn[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.v3-nav-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.v3-nav-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.v3-view { display: none; }
+.v3-view.active { display: block; }
+.v3-panel {
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--card); padding: 14px 16px; margin-bottom: 12px;
+}
+.v3-panel h3 { margin: 0 0 4px 0; font-size: 0.95rem; color: var(--text); }
+.v3-muted { color: var(--muted); font-size: 0.8rem; margin: 0 0 10px 0; }
+.v3-pill-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.v3-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+  border-radius: 7px; background: #101318; border: 1px solid var(--border);
+  font-size: 0.78rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: grab; color: var(--text); user-select: none;
+}
+.v3-pill.dragging { opacity: 0.45; border-color: var(--accent); }
+.v3-pill.drag-over { border-color: var(--amber); background: rgba(251, 191, 36, 0.08); }
+.v3-pill button { border: none; background: transparent; color: var(--muted); cursor: pointer; padding: 0 3px; font-size: 0.74rem; font-family: inherit; }
+.v3-pill button:hover { color: var(--text); }
+.v3-pill button.v3-pill-test { color: var(--blue); }
+.v3-diff-bar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  padding: 10px 12px; margin-top: 10px; border-radius: 8px;
+  background: rgba(251, 191, 36, 0.08); border: 1px solid rgba(251, 191, 36, 0.35);
+  font-size: 0.82rem; color: var(--text);
+}
+.v3-drawer-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); z-index: 90; display: none; }
+.v3-drawer-backdrop.open { display: block; }
+.v3-drawer {
+  position: fixed; top: 0; right: 0; width: min(520px, 96vw); height: 100vh; z-index: 100;
+  background: var(--card); border-left: 1px solid var(--border);
+  transform: translateX(100%); transition: transform 0.18s ease;
+  display: flex; flex-direction: column; padding: 16px; overflow-y: auto;
+}
+.v3-drawer.open { transform: translateX(0); }
+.v3-toast {
+  position: fixed; bottom: 18px; right: 18px; z-index: 120;
+  background: var(--card); border: 1px solid var(--border); color: var(--text);
+  padding: 10px 14px; border-radius: 8px; font-size: 0.83rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  display: none; align-items: center; gap: 10px;
+}
+.v3-toast.open { display: inline-flex; }
+.v3-kbd { padding: 1px 6px; border: 1px solid var(--border); background: #101318; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 0.74rem; color: var(--muted); }
+.v3-code { background: #101318; border: 1px solid var(--border); border-radius: 7px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; white-space: pre-wrap; overflow-x: auto; color: var(--text); }
+.v3-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.v3-table th, .v3-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.v3-badge-ambig { background: rgba(251, 191, 36, 0.14); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.4); border-radius: 999px; padding: 1px 7px; font-size: 0.72rem; }
+`;
+
+export const V3_TOP_BAR = `
+<div id="v3-status-bar" class="v3-status-bar" role="status" aria-live="polite" data-state="healthy" onclick="v3ToggleStatusDetail()">
+  <div class="v3-status-inner">
+    <span id="v3-status-text">● Loading route health…</span>
+    <span class="v3-muted" style="margin:0;">Press <span class="v3-kbd">?</span> for shortcuts</span>
+  </div>
+</div>
+<div id="v3-status-detail" class="v3-status-detail" style="display:none;"><div id="v3-status-detail-inner" class="v3-status-detail-inner"></div></div>
+`;
+
+export const V3_MARKUP = `
+<div class="v3-wrap">
+  <div class="v3-nav-row">
+    <nav class="v3-nav" role="tablist" aria-label="Primary navigation">
+      <button type="button" role="tab" class="v3-nav-btn" data-v3-tab="live" aria-selected="true" onclick="v3SwitchTab('live')">Live</button>
+      <button type="button" role="tab" class="v3-nav-btn" data-v3-tab="routes" aria-selected="false" onclick="v3SwitchTab('routes')">Routes</button>
+      <button type="button" role="tab" class="v3-nav-btn" data-v3-tab="connect" aria-selected="false" onclick="v3SwitchTab('connect')">Connect</button>
+      <button type="button" role="tab" class="v3-nav-btn" data-v3-tab="system" aria-selected="false" onclick="v3SwitchTab('system')">&#9881; System</button>
+    </nav>
+    <div id="cooldown-banner" class="v3-health-slot" role="status" aria-live="polite" onclick="v3ToggleStatusDetail()" style="cursor:pointer;">● Loading route capacity…</div>
+  </div>
+
+  <section id="v3-view-routes" class="v3-view" aria-label="Routes editor">
+    <div class="v3-panel">
+      <h3>Routes &amp; Chains</h3>
+      <p class="v3-muted">Reorder targets with drag-and-drop or ▲/▼ buttons. Review the semantic diff and click Apply Changes to persist.</p>
+      <div id="v3-routes-list"></div>
+      <div id="v3-routes-diff" class="v3-diff-bar" style="display:none;">
+        <span id="v3-routes-diff-text"></span>
+        <span style="display:inline-flex;gap:8px;">
+          <button type="button" class="v3-nav-btn" onclick="v3CancelRouteDraft()">Cancel</button>
+          <button type="button" id="v3-routes-save-btn" class="v3-nav-btn primary" onclick="v3ApplyRouteDraft()">Apply Changes</button>
+        </span>
+      </div>
+      <details style="margin-top:12px;">
+        <summary style="cursor:pointer;font-weight:600;font-size:0.84rem;color:var(--text);">Advanced configuration (apiKeys, continuityPolicy, sessionAffinity, toolPolicy, cost rails)</summary>
+        <p class="v3-muted" style="margin-top:6px;">Use the full Patch Panel editor to configure credential pools, continuity policies, session affinity, per-tool argument schemas, and cost rails with safe validation.</p>
+        <button type="button" class="v3-nav-btn" onclick="openConfigModal()">Open Patch Panel</button>
+      </details>
+    </div>
+    <div class="v3-panel">
+      <h3>Starter Presets</h3>
+      <p class="v3-muted">Zero-config starting points under <code>examples/</code> (run <code>node src/server.mjs --init &lt;preset&gt;</code>).</p>
+      <div class="v3-pill-row">
+        <span class="v3-pill" style="cursor:default;">coding-agent-dual-cloud</span>
+        <span class="v3-pill" style="cursor:default;">chat-cloud-plus-ollama</span>
+        <span class="v3-pill" style="cursor:default;">homelab-local-only</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="v3-view-connect" class="v3-view" aria-label="Connect a client">
+    <div class="v3-panel">
+      <h3>Connect a Client in 30 Seconds</h3>
+      <p class="v3-muted">Copy your OpenAI-compatible endpoint and alias into any SDK or agent.</p>
+      <div class="v3-pill-row">
+        <code id="v3-connect-endpoint" class="v3-pill" style="cursor:default;"></code>
+        <button type="button" class="v3-nav-btn" onclick="v3CopyText(document.getElementById('v3-connect-endpoint').textContent, 'Endpoint copied')">Copy URL</button>
+        <button type="button" class="v3-nav-btn" onclick="v3BrowserProbe()">Test from this browser</button>
+        <span id="v3-probe-status" class="v3-muted" style="margin:0;"></span>
+      </div>
+      <div class="v3-nav" role="tablist" aria-label="Client code snippets" style="margin-top:10px;">
+        <button type="button" role="tab" class="v3-nav-btn" aria-selected="true" onclick="v3ShowSnippet('python', this)">OpenAI SDK (Python)</button>
+        <button type="button" role="tab" class="v3-nav-btn" aria-selected="false" onclick="v3ShowSnippet('node', this)">OpenAI SDK (Node)</button>
+        <button type="button" role="tab" class="v3-nav-btn" aria-selected="false" onclick="v3ShowSnippet('curl', this)">curl</button>
+        <button type="button" role="tab" class="v3-nav-btn" aria-selected="false" onclick="v3ShowSnippet('agents', this)">Claude Code / Continue / Cline / Cursor</button>
+        <button type="button" role="tab" class="v3-nav-btn" aria-selected="false" onclick="v3ShowSnippet('ha', this)">Home Assistant / generic</button>
+      </div>
+      <pre id="v3-snippet-code" class="v3-code"></pre>
+      <button type="button" class="v3-nav-btn" style="margin-top:8px;" onclick="v3CopyText(document.getElementById('v3-snippet-code').textContent, 'Snippet copied')">Copy snippet</button>
+    </div>
+  </section>
+
+  <section id="v3-view-system" class="v3-view" aria-label="System incident dashboard">
+    <div class="v3-panel">
+      <h3>Health &amp; Cooldowns</h3>
+      <p class="v3-muted">Current route, target, and credential pool health. Clearing a cooldown shows a 10-second Undo toast.</p>
+      <div id="v3-sys-health">Loading…</div>
+    </div>
+    <div class="v3-panel">
+      <h3>In-flight &amp; Queue</h3>
+      <p class="v3-muted">Live concurrency and admission control counters from <code>admission.stats()</code>.</p>
+      <div id="v3-sys-queue">Loading…</div>
+    </div>
+    <div class="v3-panel">
+      <h3>Tool-Call Ledger</h3>
+      <p class="v3-muted">Observation and deduplication ledger. Manual resolution requires a note; no automatic replay is offered.</p>
+      <div class="v3-pill-row">
+        <select id="v3-ledger-filter" style="max-width:220px;" onchange="v3LoadLedger()">
+          <option value="">All states</option>
+          <option value="EMITTED">EMITTED</option>
+          <option value="RESULT_OBSERVED">RESULT_OBSERVED</option>
+          <option value="AMBIGUOUS">AMBIGUOUS</option>
+          <option value="RESOLVED">RESOLVED</option>
+        </select>
+        <label style="font-size:0.82rem;color:var(--text);"><input type="checkbox" id="v3-ledger-orphans" onchange="v3LoadLedger()" /> Orphans only</label>
+        <button type="button" class="v3-nav-btn" onclick="v3LoadLedger()">Refresh</button>
+      </div>
+      <div id="v3-sys-ledger">Loading…</div>
+    </div>
+    <div class="v3-panel">
+      <h3>Audit Log</h3>
+      <p class="v3-muted">Tamper-evident hash chain verification (<code>--verify-audit</code>).</p>
+      <button type="button" class="v3-nav-btn" onclick="v3VerifyAudit()">Verify chain</button>
+      <span id="v3-audit-status" class="v3-muted" style="margin-left:8px;"></span>
+    </div>
+    <div class="v3-panel">
+      <h3>Alerts &amp; Config</h3>
+      <p class="v3-muted">SMTP alert state and active runtime summary.</p>
+      <div id="v3-sys-config">Loading…</div>
+    </div>
+  </section>
+</div>
+
+<div id="v3-drawer-backdrop" class="v3-drawer-backdrop" onclick="v3CloseInspector()"></div>
+<aside id="v3-inspector-drawer" class="v3-drawer" aria-label="Request Inspector">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+    <strong>Request Inspector</strong>
+    <button type="button" class="v3-nav-btn" onclick="v3CloseInspector()">Close</button>
+  </div>
+  <p id="v3-inspect-sentence" style="font-size:0.88rem;line-height:1.45;margin:4px 0 8px 0;"></p>
+  <button type="button" class="v3-nav-btn" style="align-self:flex-start;margin-bottom:10px;" onclick="v3CopyText(document.getElementById('v3-inspect-sentence').textContent, 'Explanation copied')">Copy explanation</button>
+  <div class="v3-nav" role="tablist" aria-label="Inspector tabs">
+    <button type="button" role="tab" class="v3-nav-btn" aria-selected="true" onclick="v3InspectorTab('timeline', this)">Timeline</button>
+    <button type="button" role="tab" class="v3-nav-btn" aria-selected="false" onclick="v3InspectorTab('headers', this)">Headers</button>
+    <button type="button" role="tab" class="v3-nav-btn" aria-selected="false" onclick="v3InspectorTab('bodies', this)">Bodies</button>
+    <button type="button" role="tab" class="v3-nav-btn" aria-selected="false" onclick="v3InspectorTab('trace', this)">Trace</button>
+  </div>
+  <div id="v3-inspect-body" class="v3-code" style="flex:1;"></div>
+  <details style="margin-top:10px;">
+    <summary style="cursor:pointer;font-size:0.8rem;color:var(--muted);">Raw JSON</summary>
+    <pre id="v3-inspect-raw" class="v3-code" style="margin-top:6px;"></pre>
+  </details>
+</aside>
+
+<div id="v3-toast" class="v3-toast" role="status" aria-live="polite">
+  <span id="v3-toast-msg"></span>
+  <button type="button" id="v3-toast-undo" class="v3-nav-btn" style="display:none;">Undo</button>
+</div>
+
+<div id="v3-shortcuts-modal" class="v3-drawer" style="height:auto;max-height:80vh;top:10vh;right:50%;transform:translateX(50%);display:none;border:1px solid var(--border);border-radius:12px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+    <strong>Keyboard Shortcuts</strong>
+    <button type="button" class="v3-nav-btn" onclick="document.getElementById('v3-shortcuts-modal').style.display='none'">Close</button>
+  </div>
+  <p><span class="v3-kbd">g l</span> Live &nbsp;·&nbsp; <span class="v3-kbd">g r</span> Routes &nbsp;·&nbsp; <span class="v3-kbd">g c</span> Connect &nbsp;·&nbsp; <span class="v3-kbd">g s</span> System</p>
+  <p><span class="v3-kbd">/</span> Search &nbsp;·&nbsp; <span class="v3-kbd">r</span> Replay selected request &nbsp;·&nbsp; <span class="v3-kbd">?</span> Toggle help</p>
+</div>
+`;
+
+export const V3_SCRIPT = `
+<script>
+(() => {
+  const explainRequest = ${explainRequest.toString()};
+  window.v3ExplainRequest = explainRequest;
+  let v3LastInspect = null;
+  let v3KeyPrefix = '';
+  let v3UndoTimer = null;
+  let v3HealthCache = null;
+  let v3DraftModels = null; // Map laneId -> string[]
+  let v3DragState = null;
+
+  function fmtDur(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s >= 3600) return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm';
+    if (s >= 60) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+    return s + 's';
+  }
+
+  function escHtml(val) {
+    return String(val ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function showToast(msg, onUndo) {
+    const t = document.getElementById('v3-toast');
+    const m = document.getElementById('v3-toast-msg');
+    const u = document.getElementById('v3-toast-undo');
+    if (!t || !m || !u) return;
+    m.textContent = msg;
+    if (onUndo) {
+      u.style.display = 'inline-block';
+      u.onclick = () => { clearTimeout(v3UndoTimer); t.classList.remove('open'); onUndo(); };
+    } else {
+      u.style.display = 'none';
+    }
+    t.classList.add('open');
+    clearTimeout(v3UndoTimer);
+    v3UndoTimer = setTimeout(() => t.classList.remove('open'), onUndo ? 10000 : 2500);
+  }
+
+  window.v3CopyText = (txt, label) => {
+    try { navigator.clipboard?.writeText(String(txt || '')); showToast(label || 'Copied'); } catch { showToast('Copy failed'); }
+  };
+
+  window.v3ToggleStatusDetail = () => {
+    const el = document.getElementById('v3-status-detail');
+    const inner = document.getElementById('v3-status-detail-inner');
+    if (!el || !inner || !inner.innerHTML.trim()) return;
+    el.style.display = el.style.display === 'none' ? 'block' : 'none';
+  };
+
+  window.v3SwitchTab = (tab) => {
+    document.querySelectorAll('[data-v3-tab]').forEach((b) => {
+      b.setAttribute('aria-selected', b.getAttribute('data-v3-tab') === tab ? 'true' : 'false');
+    });
+    ['routes', 'connect', 'system'].forEach((name) => {
+      const el = document.getElementById('v3-view-' + name);
+      if (el) el.classList.toggle('active', tab === name);
+    });
+    if (tab === 'connect') v3InitConnect();
+    if (tab === 'routes') v3RenderRoutes();
+    if (tab === 'system') { v3RenderSystem(); v3LoadLedger(); }
+  };
+
+  function v3InitConnect() {
+    const ep = document.getElementById('v3-connect-endpoint');
+    if (ep) ep.textContent = window.location.origin + '/v1';
+    const firstBtn = document.querySelector('#v3-view-connect [role="tab"]');
+    if (firstBtn) v3ShowSnippet('python', firstBtn);
+  }
+
+  window.v3ShowSnippet = (kind, btn) => {
+    const base = window.location.origin + '/v1';
+    const model = (v3HealthCache?.lanes?.[0]?.id) || 'default';
+    document.querySelectorAll('#v3-view-connect [role="tab"]').forEach((b) => b.setAttribute('aria-selected', b === btn ? 'true' : 'false'));
+    const map = {
+      python: 'from openai import OpenAI\\nclient = OpenAI(base_url="' + base + '", api_key="your-proxy-key")\\nresp = client.chat.completions.create(model="' + model + '", messages=[{"role":"user","content":"Hello"}])\\nprint(resp.choices[0].message.content)',
+      node: 'import OpenAI from "openai";\\nconst client = new OpenAI({ baseURL: "' + base + '", apiKey: "your-proxy-key" });\\nconst resp = await client.chat.completions.create({ model: "' + model + '", messages: [{ role: "user", content: "Hello" }] });\\nconsole.log(resp.choices[0].message.content);',
+      curl: 'curl ' + base + '/chat/completions -H "Content-Type: application/json" -d \\'{"model":"' + model + '","messages":[{"role":"user","content":"Hello"}]}\\'',
+      agents: 'Base URL: ' + base + '\\nModel: ' + model + '\\nAPI Key: your PROXY_API_KEY (or any placeholder if auth is off)',
+      ha: 'OpenAI-compatible URL: ' + base + '\\nModel: ' + model + '\\nTip: Keep embeddings pointed directly at local Ollama.'
+    };
+    const code = document.getElementById('v3-snippet-code');
+    if (code) code.textContent = map[kind] || map.curl;
+  };
+
+  window.v3BrowserProbe = async () => {
+    const st = document.getElementById('v3-probe-status');
+    if (st) st.textContent = 'Probing…';
+    try {
+      const r = await fetch('/v1/models');
+      if (st) st.textContent = r.ok ? 'OK (' + r.status + ')' : 'Error (' + r.status + ')';
+    } catch {
+      if (st) st.textContent = 'Unreachable';
+    }
+  };
+
+  function collectCoolingTargets(d) {
+    const seen = new Map();
+    const lanes = Array.isArray(d?.lanes) ? d.lanes : [];
+    for (const l of lanes) {
+      for (const t of (Array.isArray(l.targets) ? l.targets : [])) {
+        if (t && t.status === 'cooldown' && !seen.has(t.model)) {
+          seen.set(t.model, Number(t.cooldownRemainingSeconds || 0));
+        }
+      }
+    }
+    if (d?.localFallback && d.localFallback.status === 'cooldown' && !seen.has(d.localFallback.model)) {
+      seen.set(d.localFallback.model, Number(d.localFallback.cooldownRemainingSeconds || 0));
+    }
+    return Array.from(seen.entries()).map(([model, sec]) => ({ model, sec }));
+  }
+
+  async function v3RefreshStatus() {
+    try {
+      const r = await fetch('/api/health');
+      if (!r.ok) return;
+      const d = await r.json();
+      v3HealthCache = d;
+      const bar = document.getElementById('v3-status-bar');
+      const txt = document.getElementById('v3-status-text');
+      const det = document.getElementById('v3-status-detail');
+      const detIn = document.getElementById('v3-status-detail-inner');
+      const lanes = Array.isArray(d.lanes) ? d.lanes : [];
+      const cooling = collectCoolingTargets(d);
+      const targetCount = lanes.reduce((acc, l) => acc + ((l.models || []).length), 0);
+      const orphans = Number(d.orphaned_tool_calls || 0);
+      if (bar && txt) {
+        const adm = d.admissionStats || { inFlight: { global: 0, stream: 0, nonStream: 0 }, queueDepth: 0, shedCount: 0 };
+        const routeImpacts = lanes.map((l) => {
+          const ts = Array.isArray(l.targets) ? l.targets : [];
+          const ready = ts.filter((t) => t && t.status === 'ready');
+          const cool = ts.filter((t) => t && t.status === 'cooldown');
+          if (cool.length === 0) return null;
+          const next = ready[0]?.model || 'none ready';
+          return escHtml(l.label || l.id) + ': ' + ready.length + '/' + ts.length + ' ready (next: ' + escHtml(next) + ')';
+        }).filter(Boolean);
+        const sysLine = 'In-flight: ' + adm.inFlight.global + ' (stream ' + adm.inFlight.stream + ', non-stream ' + adm.inFlight.nonStream + ') · Queue: ' + adm.queueDepth + ' · Shed: ' + adm.shedCount + ' · Orphaned tool calls: ' + orphans + (orphans > 0 ? ' (inspect in ⚙ System → Tool-Call Ledger)' : '');
+        if (detIn) {
+          detIn.innerHTML = (routeImpacts.length > 0 ? '<div><strong>Route impact:</strong> ' + routeImpacts.join(' &nbsp;·&nbsp; ') + '</div>' : '')
+            + '<div style="margin-top:' + (routeImpacts.length > 0 ? '4px' : '0') + ';color:var(--text);">' + sysLine + '</div>';
+        }
+        if (cooling.length > 0) {
+          bar.setAttribute('data-state', 'degraded');
+          txt.textContent = '◐ ' + cooling.length + ' target(s) cooling · ' + lanes.length + ' route(s), ' + targetCount + ' target(s)' + (orphans > 0 ? ', ' + orphans + ' orphan(s)' : '') + ' (click for impact & queue)';
+        } else {
+          bar.setAttribute('data-state', 'healthy');
+          txt.textContent = '● All chains healthy · ' + lanes.length + ' route(s), ' + targetCount + ' target(s), ' + orphans + ' orphan(s) (click for queue)';
+        }
+      }
+      if (document.getElementById('v3-view-routes')?.classList.contains('active') && !v3DraftModels) {
+        v3RenderRoutes();
+      }
+      if (document.getElementById('v3-view-system')?.classList.contains('active')) {
+        v3RenderSystem();
+      }
+    } catch {}
+  }
+
+  function ensureDraftModels() {
+    if (v3DraftModels) return v3DraftModels;
+    const map = {};
+    for (const l of (v3HealthCache?.lanes || [])) {
+      map[l.id] = Array.isArray(l.models) ? [...l.models] : [];
+    }
+    return map;
+  }
+
+  function computeSemanticDiff() {
+    const lanes = Array.isArray(v3HealthCache?.lanes) ? v3HealthCache.lanes : [];
+    if (!v3DraftModels) return { changedRoutes: 0, reorderedCount: 0, text: '' };
+    let changedRoutes = 0;
+    let reorderedCount = 0;
+    const changedLabels = [];
+    for (const l of lanes) {
+      const orig = Array.isArray(l.models) ? l.models : [];
+      const next = Array.isArray(v3DraftModels[l.id]) ? v3DraftModels[l.id] : orig;
+      if (orig.length === next.length && orig.some((m, i) => m !== next[i])) {
+        changedRoutes += 1;
+        changedLabels.push(l.label || l.id);
+        for (let i = 0; i < orig.length; i += 1) {
+          if (orig[i] !== next[i]) reorderedCount += 1;
+        }
+      }
+    }
+    if (changedRoutes === 0) return { changedRoutes: 0, reorderedCount: 0, text: '' };
+    return {
+      changedRoutes,
+      reorderedCount,
+      text: changedRoutes + ' route(s) changed (' + changedLabels.join(', ') + ') · ' + reorderedCount + ' position(s) reordered · cooldown scope unchanged',
+    };
+  }
+
+  function updateDiffBar() {
+    const bar = document.getElementById('v3-routes-diff');
+    const txt = document.getElementById('v3-routes-diff-text');
+    const diff = computeSemanticDiff();
+    if (!bar || !txt) return;
+    if (diff.changedRoutes > 0) {
+      txt.textContent = diff.text;
+      bar.style.display = 'flex';
+    } else {
+      bar.style.display = 'none';
+      v3DraftModels = null;
+    }
+  }
+
+  function moveTarget(laneId, fromIdx, toIdx) {
+    const draft = ensureDraftModels();
+    const list = draft[laneId];
+    if (!list || fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= list.length || toIdx >= list.length) return;
+    const [item] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, item);
+    v3DraftModels = draft;
+    v3RenderRoutes();
+  }
+
+  window.v3MoveTarget = (laneId, idx, delta) => moveTarget(laneId, idx, idx + delta);
+
+  window.v3DragStart = (laneId, idx, ev) => {
+    v3DragState = { laneId, idx };
+    if (ev?.currentTarget) ev.currentTarget.classList.add('dragging');
+    try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', laneId + ':' + idx); } catch {}
+  };
+  window.v3DragOver = (laneId, idx, ev) => {
+    if (!v3DragState || v3DragState.laneId !== laneId) return;
+    ev.preventDefault();
+    ev.currentTarget.classList.add('drag-over');
+  };
+  window.v3DragLeave = (ev) => { ev.currentTarget.classList.remove('drag-over'); };
+  window.v3DragEnd = (ev) => {
+    ev.currentTarget.classList.remove('dragging');
+    document.querySelectorAll('.v3-pill.drag-over').forEach((n) => n.classList.remove('drag-over'));
+    v3DragState = null;
+  };
+  window.v3Drop = (laneId, idx, ev) => {
+    ev.preventDefault();
+    ev.currentTarget.classList.remove('drag-over');
+    if (v3DragState && v3DragState.laneId === laneId && v3DragState.idx !== idx) {
+      moveTarget(laneId, v3DragState.idx, idx);
+    }
+    v3DragState = null;
+  };
+
+  window.v3CancelRouteDraft = () => {
+    v3DraftModels = null;
+    v3RenderRoutes();
+    showToast('Reorder cancelled');
+  };
+
+  window.v3ApplyRouteDraft = async () => {
+    if (!v3DraftModels) return;
+    const btn = document.getElementById('v3-routes-save-btn');
+    if (btn) btn.disabled = true;
+    try {
+      const cfgRes = await fetch('/api/config');
+      const cfgData = await cfgRes.json();
+      const cfg = cfgData.config || cfgData;
+      const nextLanes = (Array.isArray(cfg.lanes) ? cfg.lanes : []).map((l) => (
+        v3DraftModels[l.id] ? { ...l, models: v3DraftModels[l.id] } : l
+      ));
+      const saveRes = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config: { ...cfg, lanes: nextLanes } }),
+      });
+      if (!saveRes.ok) {
+        const err = await saveRes.json().catch(() => ({}));
+        showToast('Save failed: ' + (err.error || saveRes.status));
+        return;
+      }
+      v3DraftModels = null;
+      showToast('Route order saved & reloaded');
+      await v3RefreshStatus();
+      v3RenderRoutes();
+    } catch {
+      showToast('Save failed (network error)');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  function v3RenderRoutes() {
+    const el = document.getElementById('v3-routes-list');
+    if (!el || !v3HealthCache) return;
+    const lanes = Array.isArray(v3HealthCache.lanes) ? v3HealthCache.lanes : [];
+    if (lanes.length === 0) {
+      el.innerHTML = '<p class="v3-muted">No routes configured yet. Pick a starter preset below.</p>';
+      return;
+    }
+    el.innerHTML = lanes.map((l) => {
+      const models = (v3DraftModels && v3DraftModels[l.id]) ? v3DraftModels[l.id] : (Array.isArray(l.models) ? l.models : []);
+      const preview = models.length === 0
+        ? 'No targets configured.'
+        : models.length === 1
+          ? 'Single target (' + escHtml(models[0]) + '). Add a second target to enable failover.'
+          : 'If ' + escHtml(models[0]) + ' fails, try ' + models.slice(1).map(escHtml).join(' → ') + '.';
+      const safeLane = escHtml(l.id).replace(/'/g, '');
+      const pills = models.map((m, i) => {
+        const safeM = escHtml(m).replace(/'/g, '');
+        return '<span class="v3-pill" draggable="true"'
+          + ' ondragstart="v3DragStart(\\'' + safeLane + '\\',' + i + ',event)"'
+          + ' ondragover="v3DragOver(\\'' + safeLane + '\\',' + i + ',event)"'
+          + ' ondragleave="v3DragLeave(event)"'
+          + ' ondragend="v3DragEnd(event)"'
+          + ' ondrop="v3Drop(\\'' + safeLane + '\\',' + i + ',event)"'
+          + ' title="Drag to reorder">'
+          + '<span>' + (i + 1) + '. ' + escHtml(m) + '</span>'
+          + (i > 0 ? '<button type="button" onclick="v3MoveTarget(\\'' + safeLane + '\\',' + i + ',-1)" aria-label="Move ' + escHtml(m) + ' up">▲</button>' : '')
+          + (i < models.length - 1 ? '<button type="button" onclick="v3MoveTarget(\\'' + safeLane + '\\',' + i + ',1)" aria-label="Move ' + escHtml(m) + ' down">▼</button>' : '')
+          + '<button type="button" class="v3-pill-test" onclick="v3TestTarget(\\'' + safeM + '\\')" aria-label="Test ' + escHtml(m) + '">Test</button>'
+          + '</span>';
+      }).join(' <span class="v3-muted" style="margin:0;">→</span> ');
+      return '<div style="padding:10px 0;border-bottom:1px solid var(--border);"><strong>' + escHtml(l.label || l.id) + '</strong> <span class="v3-muted">(' + escHtml(l.id) + ' · ' + escHtml(l.strategy || 'auto') + ')</span><div class="v3-pill-row">' + (pills || '<span class="v3-muted">Empty chain</span>') + '</div><div class="v3-muted" style="margin:0;">' + preview + '</div></div>';
+    }).join('');
+    updateDiffBar();
+  }
+
+  window.v3TestTarget = async (target) => {
+    showToast('Testing ' + target + '…');
+    try {
+      const r = await fetch('/api/debug/test-target', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target }) });
+      const d = await r.json();
+      showToast(d.ok ? target + ' OK (' + d.latencyMs + 'ms)' : target + ': ' + (d.errorClass || 'error'));
+    } catch { showToast('Test failed for ' + target); }
+  };
+
+  function v3RenderSystem() {
+    const d = v3HealthCache || {};
+    const cooling = collectCoolingTargets(d);
+    const adm = d.admissionStats || { inFlight: { global: 0, stream: 0, nonStream: 0 }, queueDepth: 0, shedCount: 0, shuttingDown: false };
+    const hEl = document.getElementById('v3-sys-health');
+    if (hEl) {
+      hEl.innerHTML = 'Status: <strong>' + (adm.shuttingDown ? 'Draining' : cooling.length > 0 ? 'Degraded (' + cooling.length + ' cooling)' : 'Ready') + '</strong>'
+        + ' · Orphaned tool calls: ' + Number(d.orphaned_tool_calls || 0)
+        + ' · Routes: ' + ((d.lanes || []).length)
+        + (cooling.length > 0 ? '<div class="v3-muted" style="margin-top:6px;">Cooling: ' + cooling.map((c) => escHtml(c.model) + ' (' + fmtDur(c.sec) + ')').join(', ') + '</div>' : '');
+    }
+    const qEl = document.getElementById('v3-sys-queue');
+    if (qEl) qEl.textContent = 'In-flight global=' + adm.inFlight.global + ' (stream=' + adm.inFlight.stream + ', non-stream=' + adm.inFlight.nonStream + ') · queueDepth=' + adm.queueDepth + ' · shedCount=' + adm.shedCount;
+    const cEl = document.getElementById('v3-sys-config');
+    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '3.0.0') + ' · Node: ' + (d.system?.node || '');
+  }
+
+  window.v3LoadLedger = async () => {
+    const box = document.getElementById('v3-sys-ledger');
+    if (!box) return;
+    const st = document.getElementById('v3-ledger-filter')?.value || '';
+    const orphans = document.getElementById('v3-ledger-orphans')?.checked;
+    const qs = new URLSearchParams();
+    if (orphans) { qs.set('state', 'EMITTED'); qs.set('olderThanMs', '120000'); }
+    else if (st) qs.set('state', st);
+    try {
+      const r = await fetch('/api/tool-calls?' + qs.toString());
+      const d = await r.json();
+      const rows = Array.isArray(d.entries) ? d.entries : [];
+      if (rows.length === 0) { box.innerHTML = '<p class="v3-muted">No matching tool-call ledger entries.</p>'; return; }
+      box.innerHTML = '<table class="v3-table"><thead><tr><th>Tool Call</th><th>State</th><th>Lineage Source</th><th>Action</th></tr></thead><tbody>' +
+        rows.map((e) => '<tr><td><code>' + escHtml(e.tool_call_id) + '</code></td><td>' + escHtml(e.state) + '</td><td>' + escHtml(e.lineage_source || '-') + '</td><td>' +
+          (e.state === 'RESOLVED' ? 'Resolved' : '<button type="button" class="v3-nav-btn" onclick="v3ResolveEntry(\\'' + escHtml(e.lineage).replace(/'/g, '') + '\\', \\'' + escHtml(e.tool_call_id).replace(/'/g, '') + '\\')">Mark resolved</button>') +
+          '</td></tr>').join('') +
+        '</tbody></table>';
+    } catch { box.textContent = 'Failed to load ledger.'; }
+  };
+
+  window.v3ResolveEntry = async (lineage, toolCallId) => {
+    const note = window.prompt('Resolution evidence note (required):', 'Manually verified outside proxy');
+    if (!note) return;
+    const r = await fetch('/api/ledger/resolve', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lineage, tool_call_id: toolCallId, resolution: 'resolved', note }),
+    });
+    if (r.ok) { showToast('Marked resolved'); v3LoadLedger(); }
+    else showToast('Failed to resolve entry');
+  };
+
+  window.v3VerifyAudit = async () => {
+    const el = document.getElementById('v3-audit-status');
+    if (el) el.textContent = 'Verifying…';
+    try {
+      const r = await fetch('/api/audit/verify');
+      const d = await r.json();
+      if (el) el.textContent = d.ok ? 'Valid (' + d.count + ' entries)' : 'Failed: ' + (d.reason || d.error || 'mismatch');
+    } catch { if (el) el.textContent = 'Verification error'; }
+  };
+
+  window.v3OpenInspector = (rec) => {
+    v3LastInspect = rec || {};
+    document.getElementById('v3-inspect-sentence').textContent = explainRequest(v3LastInspect);
+    document.getElementById('v3-inspect-raw').textContent = JSON.stringify(v3LastInspect, null, 2);
+    v3InspectorTab('timeline', document.querySelector('#v3-inspector-drawer [role="tab"]'));
+    document.getElementById('v3-drawer-backdrop').classList.add('open');
+    document.getElementById('v3-inspector-drawer').classList.add('open');
+  };
+
+  window.v3CloseInspector = () => {
+    document.getElementById('v3-drawer-backdrop').classList.remove('open');
+    document.getElementById('v3-inspector-drawer').classList.remove('open');
+  };
+
+  window.v3InspectorTab = (tab, btn) => {
+    document.querySelectorAll('#v3-inspector-drawer [role="tab"]').forEach((b) => b.setAttribute('aria-selected', b === btn ? 'true' : 'false'));
+    const body = document.getElementById('v3-inspect-body');
+    const r = v3LastInspect || {};
+    if (tab === 'headers') body.textContent = JSON.stringify(r.headers || {}, null, 2);
+    else if (tab === 'bodies') body.textContent = JSON.stringify({ request: r.request || '[redacted]', response: r.response || '' }, null, 2);
+    else if (tab === 'trace') body.textContent = r.traceId ? ('Trace ID: ' + r.traceId + ' (/api/debug/trace/' + r.traceId + ')') : 'No trace captured for this request.';
+    else body.textContent = explainRequest(r);
+  };
+
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (e.key === '?') {
+      const m = document.getElementById('v3-shortcuts-modal');
+      if (m) m.style.display = m.style.display === 'block' ? 'none' : 'block';
+      return;
+    }
+    if (e.key === 'g') { v3KeyPrefix = 'g'; return; }
+    if (v3KeyPrefix === 'g') {
+      v3KeyPrefix = '';
+      if (e.key === 'l') v3SwitchTab('live');
+      else if (e.key === 'r') v3SwitchTab('routes');
+      else if (e.key === 'c') v3SwitchTab('connect');
+      else if (e.key === 's') v3SwitchTab('system');
+    }
+  });
+
+  v3RefreshStatus();
+  setInterval(v3RefreshStatus, 10000);
+})();
+</script>
+`;

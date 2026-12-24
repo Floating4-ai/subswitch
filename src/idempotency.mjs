@@ -69,15 +69,22 @@ export function createIdempotencyLedger({
     } catch {}
   }
 
+  let compacting = false;
   function compactFile() {
-    if (!filePath) return;
+    if (!filePath || compacting) return false;
+    compacting = true;
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       const lines = Array.from(entries.values()).map((r) => JSON.stringify(r)).join('\n');
       const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
       fs.writeFileSync(tmp, lines ? `${lines}\n` : '', 'utf8');
       fs.renameSync(tmp, filePath);
-    } catch {}
+      return true;
+    } catch {
+      return false;
+    } finally {
+      compacting = false;
+    }
   }
 
   if (filePath && fs.existsSync(filePath)) {
@@ -106,13 +113,17 @@ export function createIdempotencyLedger({
    * Check whether a scoped key is already recorded.
    * Returns { action: 'proceed' | 'conflict_payload' | 'duplicate', record? }.
    */
-  function begin({ authIdentity, channelId, endpoint, idempotencyKey, payload, requestId, sideEffectState = null }) {
+  function begin({ authIdentity, channelId, endpoint, idempotencyKey, payload, requestId, sideEffectState = null, clientDeclared = true, source = 'client' }) {
     const currentTime = now();
     sweep(currentTime);
     const scopedKey = makeScopedKey({ authIdentity, channelId, endpoint, idempotencyKey });
     const fingerprint = fingerprintPayload(payload);
     const existing = entries.get(scopedKey);
     if (existing) {
+      // Synthetic tool-ledger bridge entries never trigger 409 conflict/duplicate errors
+      if (clientDeclared === false || existing.clientDeclared === false) {
+        return { action: 'proceed_synthetic', scopedKey, record: existing };
+      }
       if (existing.fingerprint !== fingerprint) {
         return { action: 'conflict_payload', scopedKey, record: existing };
       }
@@ -127,6 +138,8 @@ export function createIdempotencyLedger({
       requestId,
       transportState: 'not_connected',
       inferenceState: 'generating',
+      clientDeclared: Boolean(clientDeclared),
+      source: String(source || (clientDeclared ? 'client' : 'tool_ledger')),
       ...(sideEffectState ? { sideEffectState: String(sideEffectState).slice(0, 64) } : {}),
       createdAt: currentTime,
       updatedAt: currentTime,
@@ -155,11 +168,17 @@ export function createIdempotencyLedger({
     return entries.get(scopedKey) || null;
   }
 
+  function deriveSyntheticToken({ lineage = '', tool_call_id = '', args_hash = '' }) {
+    return `syn_${crypto.createHash('sha256').update(`${lineage}|${tool_call_id}|${args_hash}`).digest('hex').slice(0, 24)}`;
+  }
+
   return {
     begin,
     update,
     get,
     makeScopedKey,
+    deriveSyntheticToken,
+    compact: compactFile,
     size: () => entries.size,
   };
 }

@@ -195,12 +195,27 @@ export function createAdmissionController({
     };
   }
 
+  function stats() {
+    return {
+      inFlight: {
+        global: inFlightGlobal,
+        stream: inFlightStream,
+        nonStream: inFlightNonStream,
+      },
+      byChannel: Object.fromEntries(inFlightByChannel),
+      queueDepth: waiters.length,
+      shedCount,
+      shuttingDown,
+    };
+  }
+
   return {
     acquireGlobal,
     acquireDetail,
     beginShutdown,
     waitForDrain,
     getSnapshot,
+    stats,
     isShuttingDown: () => shuttingDown,
   };
 }

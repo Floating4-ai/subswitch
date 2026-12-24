@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 2,
+  "defaultCooldownMs": 60000,
+  "cooldownOn503": true,
+  "cooldown503Ms": 30000,
+  "maxEvents": 80,
+  "providers": [
+    {
+      "id": "gemini",
+      "label": "Gemini",
+      "type": "gemini",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "apiKeyEnv": "GOOGLE_GENERATIVE_AI_API_KEY"
+    }
+  ],
+  "localFallback": {
+    "enabled": true,
+    "baseUrl": "http://127.0.0.1:11434/v1",
+    "model": "qwen2.5:7b"
+  },
+  "lanes": [
+    {
+      "id": "default",
+      "label": "General Chat",
+      "isDefault": true,
+      "aliases": ["chat"],
+      "models": ["gemini-2.5-flash"],
+      "strategy": "priority",
+      "onExhausted": "fallback_local",
+      "capabilityPolicy": "best-effort",
+      "timeoutMs": 120000
+    }
+  ],
+  "taskRules": []
+}

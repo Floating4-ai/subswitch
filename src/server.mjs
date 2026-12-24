@@ -17,9 +17,10 @@ import { createSwitchProxy } from './proxy.mjs';
 import { createUpdateChecker } from './updates.mjs';
 import { validateConfig } from './validate.mjs';
 import { replayJsonlRecords } from './replay.mjs';
-import { buildTrustBoundaryReport } from './security.mjs';
+import { buildTrustBoundaryReport, verifyAuditLogFile } from './security.mjs';
+import { createFaultInjectingFetch, FAULT_MODES } from './faults.mjs';
 
-const APP_VERSION = '2.8.0';
+const APP_VERSION = '3.0.0';
 
 const envFilePath = path.resolve(process.env.ENV_FILE_PATH || '.env');
 const configFilePath = path.resolve(process.env.CONFIG_FILE_PATH || './data/config.json');
@@ -31,6 +32,78 @@ const mergedEnv = { ...process.env, ...fileEnv };
 
 const port = Number(mergedEnv.PORT || 8787);
 const host = mergedEnv.HOST || '0.0.0.0';
+
+
+// --verify-audit [path] [--json]
+const verifyAuditIdx = process.argv.indexOf('--verify-audit');
+if (verifyAuditIdx !== -1) {
+  const nextArg = process.argv[verifyAuditIdx + 1];
+  const explicitPath = nextArg && !nextArg.startsWith('--') ? nextArg : '';
+  const targetPath = path.resolve(explicitPath || mergedEnv.AUDIT_LOG_PATH || './data/audit.jsonl');
+  const asJson = process.argv.includes('--json');
+  const res = verifyAuditLogFile(targetPath);
+  if (asJson) {
+    console.log(JSON.stringify({ file: targetPath, ...res }));
+  } else if (res.ok) {
+    console.log(`[verify-audit] OK: ${res.count} entry/entries verified in ${targetPath}`);
+  } else if (res.exitCode === 1) {
+    console.error(`[verify-audit] TAMPERED at line ${res.brokenAt}: ${res.reason}`);
+  } else {
+    console.error(`[verify-audit] ERROR: ${res.error || res.reason || 'unreadable audit file'}`);
+  }
+  process.exit(res.exitCode);
+}
+
+// --init <preset> [--force]
+const initIdx = process.argv.indexOf('--init');
+if (initIdx !== -1) {
+  const presetName = process.argv[initIdx + 1];
+  const force = process.argv.includes('--force');
+  const presetMap = {
+    'coding-agent-dual-cloud': 'coding-agent-dual-cloud.json',
+    'chat-cloud-plus-ollama': 'chat-cloud-plus-ollama.json',
+    'homelab-local-only': 'homelab-local-only.json',
+  };
+  const fileName = presetMap[presetName];
+  if (!presetName || !fileName) {
+    console.error(`[init] ERROR: Unknown preset "${presetName || ''}". Valid presets: ${Object.keys(presetMap).join(', ')}`);
+    process.exit(1);
+  }
+  if (fs.existsSync(configFilePath) && !force) {
+    console.error(`[init] ERROR: ${configFilePath} already exists. Re-run with --force to overwrite.`);
+    process.exit(1);
+  }
+  const srcPreset = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'examples', fileName);
+  if (!fs.existsSync(srcPreset)) {
+    console.error(`[init] ERROR: Preset file not found: ${srcPreset}`);
+    process.exit(1);
+  }
+  const presetData = JSON.parse(fs.readFileSync(srcPreset, 'utf8'));
+  writeJsonFile(configFilePath, presetData);
+  const v = validateConfig(presetData, { env: mergedEnv });
+  console.log(`[init] Wrote preset "${presetName}" to ${configFilePath}`);
+  console.log(`[check] Summary: ${presetData.lanes.length} route(s), ${presetData.providers.length} cloud provider(s), ${v.errors.length} error(s), ${v.warnings.length} warning(s).`);
+  for (const w of v.warnings) console.warn(`[check] WARN: ${w}`);
+  for (const e of v.errors) console.error(`[check] ERROR: ${e}`);
+  process.exit(v.ok ? 0 : 1);
+}
+
+// --simulate-fault <mode> (dev/test only)
+let faultFetchImpl = undefined;
+const faultIdx = process.argv.indexOf('--simulate-fault');
+if (faultIdx !== -1) {
+  const mode = process.argv[faultIdx + 1];
+  if (String(mergedEnv.SUBSWITCH_DEV_FAULTS || '') !== '1') {
+    console.error('[fault] ERROR: --simulate-fault is dev-only and requires SUBSWITCH_DEV_FAULTS=1.');
+    process.exit(1);
+  }
+  if (!mode || !FAULT_MODES.includes(mode)) {
+    console.error(`[fault] ERROR: Unknown fault mode "${mode || ''}". Valid modes: ${FAULT_MODES.join(', ')}`);
+    process.exit(1);
+  }
+  faultFetchImpl = createFaultInjectingFetch(mode);
+  console.warn(`[fault] WARNING: Dev fault-injection active (${mode}).`);
+}
 
 if (process.argv.includes('--check')) {
   const rawCfg = readJsonFile(configFilePath, null);
@@ -50,7 +123,11 @@ if (process.argv.includes('--check')) {
   for (const p of trustReport.privateNetworkTargets) {
     console.log(`[check]   private-target: ${p.provider} -> ${p.baseUrl} (${p.note})`);
   }
+  console.log(`[check] Tool ledger: maxEntries=${candidate.toolLedgerMaxEntries ?? 2000}, ttlMs=${candidate.toolLedgerTtlMs ?? 3_600_000}, orphanThresholdMs=${candidate.toolLedgerOrphanThresholdMs ?? 120_000}`);
   if (result.ok) {
+    const _lanesN = Array.isArray(candidate.lanes) ? candidate.lanes.length : 0;
+    const _provsN = Array.isArray(candidate.providers) ? candidate.providers.length : 0;
+    console.log(`[check] Summary: Ready with ${_lanesN} route(s) and ${_provsN} provider(s) (${result.warnings.length} warning(s)).`);
     console.log(`[check] OK: ${configFilePath} (${result.warnings.length} warning(s))`);
     process.exit(0);
   }
@@ -130,6 +207,10 @@ const { server, gracefulShutdown } = createSwitchProxy({
   adminPassword: mergedEnv.ADMIN_PASSWORD || '',
   port,
   auditFilePath: mergedEnv.AUDIT_LOG_PATH || '',
+  toolLedgerFilePath: mergedEnv.TOOL_LEDGER_PATH || '',
+  toolLedgerMaxEntries: Number(mergedEnv.TOOL_LEDGER_MAX_ENTRIES || config.toolLedgerMaxEntries || 2000),
+  toolLedgerTtlMs: Number(mergedEnv.TOOL_LEDGER_TTL_MS || config.toolLedgerTtlMs || 3_600_000),
+  toolLedgerOrphanThresholdMs: Number(mergedEnv.TOOL_LEDGER_ORPHAN_THRESHOLD_MS || config.toolLedgerOrphanThresholdMs || 120_000),
   admissionLimits: {
     maxGlobal: Number(mergedEnv.MAX_IN_FLIGHT_GLOBAL || 0),
     maxStream: Number(mergedEnv.MAX_IN_FLIGHT_STREAM || 0),
@@ -138,6 +219,7 @@ const { server, gracefulShutdown } = createSwitchProxy({
     maxQueueDepth: Number(mergedEnv.MAX_QUEUE_DEPTH || 0),
     maxQueueWaitMs: Number(mergedEnv.MAX_QUEUE_WAIT_MS || 1000),
   },
+  ...(faultFetchImpl ? { fetchImpl: faultFetchImpl } : {}),
   updateChecker,
   onSaveConfig: (nextConfig) => writeJsonFile(configFilePath, nextConfig),
   onSaveSecrets: (updates) => writeEnvFile(envFilePath, updates),

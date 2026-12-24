@@ -414,6 +414,26 @@ export function normalizeProvider(raw) {
   };
 }
 
+function normalizeToolPolicy(raw) {
+  if (!raw) return [];
+  const items = Array.isArray(raw)
+    ? raw
+    : (typeof raw === 'object' && raw.name ? [raw] : []);
+  const out = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim();
+    if (!name) continue;
+    const entry = { name };
+    if (item.argsSchema && typeof item.argsSchema === 'object' && !Array.isArray(item.argsSchema)) {
+      entry.argsSchema = item.argsSchema;
+    }
+    if (item.replay === 'cached' || item.replay === 'off') entry.replay = item.replay;
+    out.push(entry);
+  }
+  return out;
+}
+
 export function normalizeLane(raw, idx = 0) {
   if (!raw || typeof raw !== 'object') return null;
   const id = normalizeSlug(raw.id || raw.label || `lane-${idx + 1}`, `lane-${idx + 1}`);
@@ -466,6 +486,9 @@ export function normalizeLane(raw, idx = 0) {
     ...(raw.sessionAffinity === true ? { sessionAffinity: true } : {}),
     ...(typeof raw.continuityPolicy === 'string' && ['preserve', 'best-effort', 'stateless-only'].includes(raw.continuityPolicy.toLowerCase())
       ? { continuityPolicy: raw.continuityPolicy.toLowerCase() }
+      : {}),
+    ...(normalizeToolPolicy(raw.toolPolicy).length > 0
+      ? { toolPolicy: normalizeToolPolicy(raw.toolPolicy) }
       : {}),
     timeoutMs: Number.isFinite(Number(raw.timeoutMs)) && Number(raw.timeoutMs) >= 1000 ? Number(raw.timeoutMs) : 120_000,
     judgeModel: String(raw.judgeModel || '').trim(),
@@ -557,6 +580,15 @@ export function normalizeConfig(raw = {}) {
     maxEvents: Number.isFinite(Number(raw.maxEvents)) && Number(raw.maxEvents) >= 20
       ? Math.min(500, Math.round(Number(raw.maxEvents)))
       : 80,
+    toolLedgerMaxEntries: Number.isFinite(Number(raw.toolLedgerMaxEntries)) && Number(raw.toolLedgerMaxEntries) >= 10
+      ? Math.min(50_000, Math.round(Number(raw.toolLedgerMaxEntries)))
+      : 2000,
+    toolLedgerTtlMs: Number.isFinite(Number(raw.toolLedgerTtlMs)) && Number(raw.toolLedgerTtlMs) >= 1000
+      ? Math.round(Number(raw.toolLedgerTtlMs))
+      : 3_600_000,
+    toolLedgerOrphanThresholdMs: Number.isFinite(Number(raw.toolLedgerOrphanThresholdMs)) && Number(raw.toolLedgerOrphanThresholdMs) >= 1000
+      ? Math.round(Number(raw.toolLedgerOrphanThresholdMs))
+      : 120_000,
     providers,
     localFallback: {
       enabled: lf.enabled !== false,

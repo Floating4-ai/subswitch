@@ -6,8 +6,8 @@ Security fixes are applied to the latest minor release on `main`:
 
 | Version | Supported |
 | --- | --- |
-| `2.8.x` | Yes |
-| `< 2.8.0` | No |
+| `3.0.x` | Yes |
+| `< 3.0.0` | No |
 
 ## Reporting a Vulnerability
 

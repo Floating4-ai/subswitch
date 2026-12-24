@@ -1,0 +1,3 @@
+{"path":"/v1/chat/completions","headers":{"x-switch-lane":"coding-agents"},"body":{"messages":[{"role":"user","content":"Fix failing test"}]},"expectedChannel":"coding-agents"}
+{"path":"/v1/chat/completions","headers":{},"body":{"model":"coder","messages":[{"role":"user","content":"Write unit test"}]},"expectedChannel":"coding-agents"}
+{"path":"/v1/chat/completions","headers":{},"body":{"model":"default","messages":[{"role":"user","content":"Hello world"}]},"expectedChannel":"coding-agents"}

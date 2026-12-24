@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "defaultCooldownMs": 60000,
+  "cooldownOn503": true,
+  "cooldown503Ms": 30000,
+  "maxEvents": 80,
+  "providers": [],
+  "localFallback": {
+    "enabled": true,
+    "baseUrl": "http://127.0.0.1:11434/v1",
+    "model": "qwen2.5:7b"
+  },
+  "lanes": [
+    {
+      "id": "local",
+      "label": "Homelab Local",
+      "isDefault": true,
+      "aliases": ["default", "ollama"],
+      "models": [],
+      "strategy": "priority",
+      "onExhausted": "fallback_local",
+      "capabilityPolicy": "best-effort",
+      "timeoutMs": 180000
+    }
+  ],
+  "taskRules": []
+}

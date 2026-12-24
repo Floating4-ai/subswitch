@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 2,
+  "defaultCooldownMs": 60000,
+  "cooldownOn503": true,
+  "cooldown503Ms": 30000,
+  "maxEvents": 80,
+  "providers": [
+    {
+      "id": "gemini",
+      "label": "Gemini",
+      "type": "gemini",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "apiKeyEnv": "GOOGLE_GENERATIVE_AI_API_KEY"
+    },
+    {
+      "id": "groq",
+      "label": "Groq",
+      "type": "openai",
+      "baseUrl": "https://api.groq.com/openai/v1",
+      "apiKeyEnv": "GROQ_API_KEY"
+    }
+  ],
+  "localFallback": { "enabled": false, "baseUrl": "", "model": "" },
+  "lanes": [
+    {
+      "id": "coding-agents",
+      "label": "Coding Agents",
+      "isDefault": true,
+      "aliases": ["coder", "agent"],
+      "models": ["gemini-2.5-flash", "groq:llama-3.3-70b-versatile"],
+      "strategy": "priority",
+      "onExhausted": "return_503",
+      "capabilityPolicy": "best-effort",
+      "continuityPolicy": "best-effort",
+      "timeoutMs": 120000
+    }
+  ],
+  "taskRules": []
+}

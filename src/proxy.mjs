@@ -20,15 +20,16 @@ import { classifyUpstreamError, ERROR_CLASSES } from './errors.mjs';
 import { resolveRoute, inspectRequestCapabilities, MATCHED_BY } from './router.mjs';
 import { validateConfig } from './validate.mjs';
 import { createIdempotencyLedger, deriveAuthIdentity } from './idempotency.mjs';
-import { scanCallerRequest, stripForbiddenCallerKeys, createAuditLog } from './security.mjs';
+import { scanCallerRequest, stripForbiddenCallerKeys, createAuditLog, verifyAuditLogFile } from './security.mjs';
 import { createAdmissionController } from './admission.mjs';
 import { createToolCallAccumulator } from './tool_calls.mjs';
-import { createToolLedger, deriveLineage, dedupeToolResults } from './tool_ledger.mjs';
+import { createToolLedger, deriveLineage, deriveLineageWithMeta, dedupeToolResults } from './tool_ledger.mjs';
 import { createSessionAffinityStore, orderCandidatesForAffinity, computeCacheEconomics } from './affinity.mjs';
 import { validateJsonAgainstSchema } from './schema.mjs';
+import { V3_STYLES, V3_TOP_BAR, V3_MARKUP, V3_SCRIPT } from './ui_v3.mjs';
 import { createOtlpExporter } from './otlp.mjs';
 
-const APP_VERSION = '2.8.0';
+const APP_VERSION = '3.0.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -468,6 +469,9 @@ export function createSwitchProxy({
   otlpFetchImpl = globalThis.fetch,
   auditFilePath = '',
   toolLedgerFilePath = '',
+  toolLedgerMaxEntries = 2000,
+  toolLedgerTtlMs = 3_600_000,
+  toolLedgerOrphanThresholdMs = 120_000,
   admissionLimits = null,
   logger = console,
 }) {
@@ -484,7 +488,13 @@ export function createSwitchProxy({
   const activeOtlpEndpoint = String(otlpEndpoint || secrets.OTEL_EXPORTER_OTLP_ENDPOINT || process.env.OTEL_EXPORTER_OTLP_ENDPOINT || '').trim();
   const otlpExporter = createOtlpExporter({ endpoint: activeOtlpEndpoint, fetchImpl: otlpFetchImpl });
   const auditLog = createAuditLog({ filePath: auditFilePath, now });
-  const toolLedger = createToolLedger({ filePath: toolLedgerFilePath, now });
+  const toolLedger = createToolLedger({
+    filePath: toolLedgerFilePath,
+    maxEntries: toolLedgerMaxEntries,
+    ttlMs: toolLedgerTtlMs,
+    orphanThresholdMs: toolLedgerOrphanThresholdMs,
+    now,
+  });
   const affinityStore = createSessionAffinityStore({ now });
   const traceIndex = new Map();
   const MAX_TRACE_INDEX = 500;
@@ -637,6 +647,22 @@ export function createSwitchProxy({
 
   function getProvider(providerId) {
     return config.providers.find((p) => p.id === providerId) || null;
+  }
+
+
+  const EXPOSE_SWITCH_HEADERS = 'x-switch-request-id, x-switch-matched-by, x-switch-provider, x-switch-model-used, x-switch-fallback, x-switch-chain-index, x-switch-degraded, x-switch-degraded-reason, x-switch-continuity, x-switch-lineage, x-switch-lineage-source, x-switch-idempotency-token, x-switch-deduped-tool-results, x-switch-affinity, x-switch-trace-id, x-switch-ttft-ms';
+
+  function validateToolCallArgs(lane, toolName, rawArgs) {
+    const policies = Array.isArray(lane?.toolPolicy) ? lane.toolPolicy : [];
+    const policy = policies.find((tp) => tp && tp.name === toolName && tp.argsSchema);
+    if (!policy) return { ok: true };
+    let parsedArgs = rawArgs;
+    if (typeof rawArgs === 'string') {
+      try { parsedArgs = JSON.parse(rawArgs || '{}'); } catch {
+        return { ok: false, errors: [`Tool "${toolName}" arguments are not valid JSON`] };
+      }
+    }
+    return validateJsonAgainstSchema(parsedArgs, policy.argsSchema);
   }
 
   function getProviderBaseUrl(prov) {
@@ -1436,6 +1462,8 @@ export function createSwitchProxy({
         },
       },
       admission: admission.getSnapshot(),
+      admissionStats: admission.stats(),
+      orphaned_tool_calls: toolLedger.getOrphanCount(),
       inFlight: admission.getSnapshot().inFlightGlobal,
       queueDepth: admission.getSnapshot().queueDepth,
       shedCount: admission.getSnapshot().shedCount,
@@ -2175,13 +2203,13 @@ export function createSwitchProxy({
       return;
     }
     payload = stripForbiddenCallerKeys(payload);
-    const reqLineage = deriveLineage({ headers: req.headers, body: payload });
+    const { lineage: reqLineage, source: reqLineageSource } = deriveLineageWithMeta({ headers: req.headers, body: payload });
     let dedupedToolResults = 0;
     if (Array.isArray(payload.messages) && payload.messages.length > 0) {
       const dedupeRes = dedupeToolResults(payload.messages);
       if (!dedupeRes.ok) {
         for (const c of dedupeRes.conflicts) {
-          toolLedger.markAmbiguous({ lineage: reqLineage, tool_call_id: c.tool_call_id, reason: 'conflicting_duplicate_tool_result' });
+          toolLedger.markAmbiguous({ lineage: reqLineage, lineage_source: reqLineageSource, tool_call_id: c.tool_call_id, reason: 'conflicting_duplicate_tool_result' });
         }
         res.writeHead(409, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
@@ -2197,7 +2225,7 @@ export function createSwitchProxy({
       dedupedToolResults = dedupeRes.dedupedCount;
       for (const m of payload.messages) {
         if (m && m.role === 'tool' && m.tool_call_id) {
-          toolLedger.recordResultObserved({ lineage: reqLineage, tool_call_id: m.tool_call_id, content: m.content ?? '' });
+          toolLedger.recordResultObserved({ lineage: reqLineage, lineage_source: reqLineageSource, tool_call_id: m.tool_call_id, content: m.content ?? '' });
         }
       }
     }
@@ -2262,6 +2290,9 @@ export function createSwitchProxy({
       requestId,
       matchedBy: route.matchedBy,
       idempotencyKey: idempotencyScopedKey,
+      rawIdempKey,
+      reqLineage,
+      reqLineageSource,
       continuityPolicy: req.headers['x-switch-continuity-policy'] || '',
       sessionAffinityKey: String(req.headers['x-switch-session-id'] || (lane.sessionAffinity && payload.prompt_cache_key ? payload.prompt_cache_key : '') || '').trim(),
       traceId,
@@ -2342,6 +2373,12 @@ export function createSwitchProxy({
         if (headersFlushed) return;
         headersFlushed = true;
         if (dedupedToolResults > 0) result.headers['x-switch-deduped-tool-results'] = String(dedupedToolResults);
+        if (reqLineage) {
+          result.headers['x-switch-lineage'] = reqLineage;
+          result.headers['x-switch-lineage-source'] = reqLineageSource;
+        }
+        if (rawIdempKey) result.headers['x-switch-idempotency-token'] = rawIdempKey;
+        result.headers['Access-Control-Expose-Headers'] = EXPOSE_SWITCH_HEADERS;
         if (sseTtftMs === null) sseTtftMs = Math.max(0, now() - streamStartMs);
         result.headers['x-switch-ttft-ms'] = String(sseTtftMs);
         res.writeHead(result.status, result.headers);
@@ -2445,7 +2482,24 @@ export function createSwitchProxy({
         const tcSummary = toolCallAcc.finalize();
         if (!streamError && tcSummary.calls.length > 0) {
           for (const c of tcSummary.calls) {
-            if (c.id) toolLedger.recordEmitted({ lineage: reqLineage, tool_call_id: c.id, name: c.name, args: c.arguments });
+            const argCheck = validateToolCallArgs(lane, c.name, c.arguments);
+            if (!argCheck.ok) {
+              malformedToolCall = true;
+              streamError = true;
+              recordEvent('error', `[${laneBase}] MALFORMED_TOOL_ARGS on ${target.model} for tool "${c.name}"`, { model: target.model, lane: lane.id, requestId, errorClass: 'MALFORMED_TOOL_ARGS' });
+              res.write(`event: error\ndata: ${JSON.stringify({ error: { message: `MALFORMED_TOOL_ARGS for tool "${c.name}": ${(argCheck.errors || []).join('; ')}`, type: 'MALFORMED_TOOL_ARGS', retryable: false } })}\n\n`);
+              continue;
+            }
+            if (c.id) {
+              try {
+                toolLedger.recordEmitted({ lineage: reqLineage, lineage_source: reqLineageSource, tool_call_id: c.id, name: c.name, args: c.arguments, strict: true });
+              } catch (writeErr) {
+                streamError = true;
+                recordEvent('error', `[${laneBase}] tool_ledger_write_failed on ${target.model}: ${writeErr?.message || writeErr}`, { model: target.model, lane: lane.id, requestId, errorClass: 'tool_ledger_write_failed' });
+                res.write(`event: error\ndata: ${JSON.stringify({ error: { message: 'Failed to persist tool-call ledger entry', type: 'tool_ledger_write_failed', retryable: false } })}\n\n`);
+                break;
+              }
+            }
           }
         }
         if (!streamError && tcSummary.malformed.length > 0) {
@@ -2465,6 +2519,7 @@ export function createSwitchProxy({
       return;
     }
 
+    let syntheticIdempToken = '';
     const rawText = await upstreamRes.text();
     let msgTokens = 0;
     let normalizedText = rawText;
@@ -2473,9 +2528,78 @@ export function createSwitchProxy({
       parsedObj = JSON.parse(rawText);
       rememberToolCallMetadata(parsedObj, target.model);
       const emittedCalls = parsedObj?.choices?.[0]?.message?.tool_calls;
-      if (Array.isArray(emittedCalls)) {
+      if (Array.isArray(emittedCalls) && emittedCalls.length > 0) {
+        const validCalls = [];
         for (const tc of emittedCalls) {
-          if (tc?.id) toolLedger.recordEmitted({ lineage: reqLineage, tool_call_id: tc.id, name: tc.function?.name || '', args: tc.function?.arguments || '' });
+          const tName = tc?.function?.name || '';
+          const tArgs = tc?.function?.arguments || '';
+          const argCheck = validateToolCallArgs(lane, tName, tArgs);
+          if (!argCheck.ok) {
+            recordEvent('error', `[${laneBase}] MALFORMED_TOOL_ARGS on ${target.model} for tool "${tName}"`, { model: target.model, lane: lane.id, requestId, errorClass: 'MALFORMED_TOOL_ARGS' });
+            res.writeHead(502, {
+              'Content-Type': 'application/json',
+              'x-switch-request-id': requestId,
+              'x-switch-lineage': reqLineage,
+              'x-switch-lineage-source': reqLineageSource,
+              'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+            });
+            res.end(JSON.stringify({
+              error: {
+                message: `MALFORMED_TOOL_ARGS for tool "${tName}": ${(argCheck.errors || []).join('; ')}`,
+                type: 'MALFORMED_TOOL_ARGS',
+                details: argCheck.errors || [],
+              },
+            }));
+            return;
+          }
+          validCalls.push(tc);
+        }
+        for (const tc of validCalls) {
+          if (tc?.id) {
+            try {
+              const rec = toolLedger.recordEmitted({
+                lineage: reqLineage,
+                lineage_source: reqLineageSource,
+                tool_call_id: tc.id,
+                name: tc.function?.name || '',
+                args: tc.function?.arguments || '',
+                strict: true,
+              });
+              if (!rawIdempKey && rec && !syntheticIdempToken) {
+                syntheticIdempToken = idempotencyLedger.deriveSyntheticToken({
+                  lineage: reqLineage,
+                  tool_call_id: tc.id,
+                  args_hash: rec.args_hash,
+                });
+                idempotencyLedger.begin({
+                  authIdentity: deriveAuthIdentity(req.headers['authorization']),
+                  channelId: lane.id,
+                  endpoint: '/v1/chat/completions',
+                  idempotencyKey: syntheticIdempToken,
+                  payload: rawPayload || {},
+                  requestId,
+                  clientDeclared: false,
+                  source: 'tool_ledger',
+                });
+              }
+            } catch (writeErr) {
+              recordEvent('error', `[${laneBase}] tool_ledger_write_failed on ${target.model}: ${writeErr?.message || writeErr}`, { model: target.model, lane: lane.id, requestId, errorClass: 'tool_ledger_write_failed' });
+              res.writeHead(503, {
+                'Content-Type': 'application/json',
+                'x-switch-request-id': requestId,
+                'x-switch-lineage': reqLineage,
+                'x-switch-lineage-source': reqLineageSource,
+                'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+              });
+              res.end(JSON.stringify({
+                error: {
+                  message: 'Failed to persist tool-call ledger entry',
+                  type: 'tool_ledger_write_failed',
+                },
+              }));
+              return;
+            }
+          }
         }
       }
       if (parsedObj?.usage) {
@@ -2493,6 +2617,14 @@ export function createSwitchProxy({
     const finalText = sanitizeJsonResponse(normalizedText, { doStripThought, doSpokenCleanup });
     const outHeaders = { ...result.headers };
     if (dedupedToolResults > 0) outHeaders['x-switch-deduped-tool-results'] = String(dedupedToolResults);
+    if (reqLineage) {
+      outHeaders['x-switch-lineage'] = reqLineage;
+      outHeaders['x-switch-lineage-source'] = reqLineageSource;
+    }
+    if (rawIdempKey || syntheticIdempToken) {
+      outHeaders['x-switch-idempotency-token'] = rawIdempKey || syntheticIdempToken;
+    }
+    outHeaders['Access-Control-Expose-Headers'] = EXPOSE_SWITCH_HEADERS;
     const finishReason = String(parsedObj?.choices?.[0]?.finish_reason || '').toLowerCase();
     const msgContent = parsedObj?.choices?.[0]?.message?.content;
 
@@ -3009,10 +3141,29 @@ export function createSwitchProxy({
       res.end(JSON.stringify({ ok: true, trace: rec }));
       return;
     }
+    if (req.method === 'GET' && urlPath === '/api/audit/verify') {
+      const result = auditFilePath ? verifyAuditLogFile(auditFilePath) : { ...auditLog.verifyChain(), exitCode: auditLog.verifyChain().ok ? 0 : 1, count: auditLog.list().length };
+      res.writeHead(result.ok ? 200 : (result.exitCode === 1 ? 409 : 500), { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+      return;
+    }
+    if (req.method === 'GET' && urlPath === '/api/tool-calls') {
+      const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      const state = parsedUrl.searchParams.get('state') || '';
+      const lineage = parsedUrl.searchParams.get('lineage') || '';
+      const olderThanMs = Number(parsedUrl.searchParams.get('olderThanMs') || 0) || 0;
+      const limit = Number(parsedUrl.searchParams.get('limit') || 100) || 100;
+      const entries = toolLedger.listEntries({ state, lineage, olderThanMs, limit });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, count: entries.length, orphaned_tool_calls: toolLedger.getOrphanCount(), entries }));
+      return;
+    }
     const toolCallMatch = urlPath.match(/^\/api\/tool-calls\/([^/]+)$/);
     if (req.method === 'GET' && toolCallMatch) {
       const id = decodeURIComponent(toolCallMatch[1]);
-      const entry = toolLedger.getByToolCallId(id);
+      const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      const lineage = parsedUrl.searchParams.get('lineage') || '';
+      const entry = toolLedger.getByToolCallId(id, { lineage });
       if (!entry) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'tool_call_id not found' }));
@@ -3030,7 +3181,8 @@ export function createSwitchProxy({
         return;
       }
       const resolved = toolLedger.resolveEntry({
-        tool_call_id: body.tool_call_id,
+        lineage: body.lineage || '',
+        tool_call_id: body.tool_call_id || body.toolCallId,
         resolution: body.resolution || 'resolved',
         note: body.note || '',
       });
@@ -3041,7 +3193,7 @@ export function createSwitchProxy({
       }
       auditLog.record({ actor: 'admin', action: 'ledger_resolve', target: resolved.tool_call_id, details: { resolution: resolved.resolution, note: resolved.resolutionNote } });
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, entry: toolLedger.getByToolCallId(resolved.tool_call_id) }));
+      res.end(JSON.stringify({ ok: true, entry: toolLedger.getByToolCallId(resolved.tool_call_id, { lineage: resolved.lineage }) }));
       return;
     }
     if (req.method === 'POST' && urlPath === '/api/reset-stats') {
@@ -3223,6 +3375,28 @@ export function createSwitchProxy({
         selectedChannelLabel: route.selectedChannel ? route.selectedChannel.label : null,
         contextFloor: route.selectedChannel ? computeLaneContextFloor(route.selectedChannel) : null,
         totalEstimatedTokens: (route.capabilities?.estimatedTokens || 0) + outputMargin,
+        costPreview: (() => {
+          const ch = route.selectedChannel;
+          const pricing = ch?.modelPricing || {};
+          const estIn = Number(route.capabilities?.estimatedTokens || 0);
+          const estOut = Number(outputMargin || 0);
+          const costs = [];
+          let hasCachePricing = false;
+          for (const c of (route.candidateChain || [])) {
+            const p = pricing[c.model] || pricing[String(c.model || '').replace(/^[^:]+:/, '')];
+            if (!p) continue;
+            if (p.cacheReadPer1M !== undefined || p.cacheWritePer1M !== undefined) hasCachePricing = true;
+            const est = (estIn / 1_000_000) * Number(p.inputPer1M || 0) + (estOut / 1_000_000) * Number(p.outputPer1M || 0);
+            costs.push(Number(est.toFixed(6)));
+          }
+          if (costs.length === 0) return { minCostUsd: null, maxCostUsd: null, cacheAwareHint: false, estimated: true };
+          return {
+            minCostUsd: Math.min(...costs),
+            maxCostUsd: Math.max(...costs),
+            cacheAwareHint: hasCachePricing,
+            estimated: true,
+          };
+        })(),
         idempotencyHint,
         matchedBy: route.matchedBy,
         matchedRule: route.matchedRule,
@@ -3310,7 +3484,8 @@ const DASHBOARD_HTML = `<!doctype html>
     .dot { width:8px; height:8px; border-radius:50%; background:var(--green); }
     .dot.cooldown { background:var(--amber); }
     .dot.bypassed { background:var(--muted); }
-    .kpi-grid { display:grid; grid-template-columns:1.45fr 1.45fr 1fr 1fr 1fr; gap:10px; }
+    .kpi-grid { display:grid; grid-template-columns:1.4fr 1.4fr 1fr 1.18fr 0.9fr; gap:10px; }
+    .stat-label { white-space:nowrap; }
     @media (max-width:780px) { .kpi-grid { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); } }
     .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; }
     .connect-grid { display:grid; grid-template-columns:1.8fr 1fr 1fr; gap:10px; }
@@ -3378,9 +3553,11 @@ const DASHBOARD_HTML = `<!doctype html>
     .acc-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:9px 12px; cursor:pointer; background:#161a22; }
     .acc-head:hover { background:#1c212b; }
     .acc-body { padding:12px; border-top:1px solid var(--border); display:grid; gap:8px; }
+  ${V3_STYLES}
   </style>
 </head>
-<body>
+<body class="v3-respect-scheme">
+${V3_TOP_BAR}
   <div class="container">
     <header>
       <div>
@@ -3395,7 +3572,7 @@ const DASHBOARD_HTML = `<!doctype html>
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v2.8.0</span>
+          <span id="app-version" class="badge">v3.0.0</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -3414,6 +3591,7 @@ const DASHBOARD_HTML = `<!doctype html>
         </div>
       </div>
     </header>
+${V3_MARKUP}
 
     <div id="about-box" class="card" style="display:none;background:#12151b;">
       <div class="row" style="justify-content:space-between;">
@@ -3429,8 +3607,6 @@ const DASHBOARD_HTML = `<!doctype html>
       </ul>
     </div>
 
-    <div id="cooldown-banner" style="display:none;padding:10px 14px;border-radius:10px;border:1px solid rgba(251,191,36,0.45);background:rgba(251,191,36,0.1);color:var(--amber);font-size:0.86rem;font-weight:600;"></div>
-
     <div class="kpi-grid">
       <div class="card"><div class="stat-label">Last Served Model</div><div class="stat-value kpi-model" id="stat-last-served">-</div></div>
       <div class="card"><div class="stat-label">Next Up (Default)</div><div class="stat-value kpi-model" id="stat-active">-</div></div>
@@ -3443,7 +3619,6 @@ const DASHBOARD_HTML = `<!doctype html>
       <div class="view-tabs" id="main-view-tabs">
         <button type="button" class="view-tab active" data-v="patchbay" onclick="switchViewTab('patchbay')">Patchbay</button>
         <button type="button" class="view-tab" data-v="monitor" onclick="switchViewTab('monitor')">Monitor</button>
-        <button type="button" class="view-tab" data-v="connect" onclick="switchViewTab('connect')">Connect</button>
       </div>
       <div class="row" id="lane-pills-bar"></div>
     </div>
@@ -3817,7 +3992,7 @@ const DASHBOARD_HTML = `<!doctype html>
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '2.8.0');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '3.0.0');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';
@@ -3924,10 +4099,23 @@ const DASHBOARD_HTML = `<!doctype html>
       document.getElementById('bus-cards-container').innerHTML = busCardsHtml.join('');
 
       const banner = document.getElementById('cooldown-banner');
-      if (coolingSet.size > 0) {
-        banner.style.display = 'block';
-        banner.textContent = 'Cooldown active: ' + Array.from(coolingSet.entries()).map(([m,s]) => m + ' (' + fmtUptime(s) + ')').join(', ');
-      } else banner.style.display = 'none';
+      if (banner) {
+        if (coolingSet.size > 0) {
+          const msg = 'Cooldown active: ' + Array.from(coolingSet.entries()).map(([m,s]) => m + ' (' + fmtUptime(s) + ')').join(', ');
+          banner.className = 'v3-health-slot cooling';
+          banner.textContent = msg;
+          banner.title = msg;
+        } else {
+          const allTargets = (data.lanes || []).reduce((acc, l) => acc + ((l.targets || []).length), 0);
+          const readyTargets = (data.lanes || []).reduce((acc, l) => acc + ((l.targets || []).filter((t) => t.status === 'ready').length), 0);
+          const adm = data.admissionStats || { queueDepth: 0, shedCount: 0 };
+          const orphans = Number(data.orphaned_tool_calls || 0);
+          const okMsg = '● All ' + readyTargets + '/' + allTargets + ' targets ready · ' + adm.queueDepth + ' queued · ' + adm.shedCount + ' shed · ' + orphans + ' orphan' + (orphans === 1 ? '' : 's');
+          banner.className = 'v3-health-slot';
+          banner.textContent = okMsg;
+          banner.title = okMsg;
+        }
+      }
 
       const filterBtns = [
         ['all', 'All'], ['success', '200 OK'], ['issues', 'Failovers & Errors'],
@@ -4436,5 +4624,6 @@ const DASHBOARD_HTML = `<!doctype html>
     refresh();
     setInterval(refresh, 3000);
   </script>
+${V3_SCRIPT}
 </body>
 </html>`;

@@ -105,17 +105,22 @@ It creates an unprivileged `subswitch` system user, installs the repo under `/op
 
 ## Non-Goals & Trust Boundary
 - **No external dependencies or persistence stacks** — no `node_modules/`, databases, Redis, SQLite, vector stores, embeddings, or billing/multi-tenancy.
-- **No tool-call execution ledger** — SUB/SWITCH retries *LLM inference requests*, never *tool executions*. Tool execution and side-effect idempotency live strictly in the client or agent runtime.
+- **No tool-call execution ledger or exactly-once side-effect guarantee** — `SUB/SWITCH` maintains an observation and deduplication ledger (scoped by conversation lineage and `tool_call_id`, with optional JSONL persistence and manual reconciliation) to reduce duplicate re-emission and history noise; execution, cancellation, and side-effect idempotency remain in the client or agent runtime.
 - **No hot-path LLM calls** — routing, capability checks, and error classification are deterministic, pure Node.js logic.
 
 ## CLI, Diagnostics & Observability
-- **Validate config:** Run `node src/server.mjs --check` to verify `data/config.json`, provider secrets, and guardrail warnings without starting the server.
+- **Bootstrap a starter config:** Run `node src/server.mjs --init <preset>` (`coding-agent-dual-cloud`, `chat-cloud-plus-ollama`, or `homelab-local-only` under `examples/`; add `--force` to overwrite).
+- **Validate config & trust boundary:** Run `node src/server.mjs --check` to verify `data/config.json`, provider secrets, tool-ledger limits, guardrail warnings, and the trust-boundary report without starting the server.
+- **Verify hash-chained audit log:** Run `node src/server.mjs --verify-audit [path] [--json]` (exits `0` valid, `1` tampered/broken, `2` unreadable/corrupt).
+- **Replay captured routing logs:** Run `node src/server.mjs --replay <captured.jsonl>` to dry-run historical requests against your current config (see `tests/golden/`).
 - **Safe config reloads:** Dashboard edits write atomically (temp-file rename) and hot-reload without clearing active provider cooldowns.
-- **Pre-first-chunk streaming failover:** On SSE streams (`stream: true`), failover occurs only before the first chunk is sent to the client.
-- **Response headers:** Every `/v1/chat/completions` response includes `x-switch-request-id`, `x-switch-matched-by`, `x-switch-provider`, `x-switch-model-used`, `x-switch-fallback`, `x-switch-chain-index`, and `x-switch-degraded` (plus `x-switch-degraded-reason` when degraded).
-- **Dry-run route debugger:** `POST /api/debug/route` accepts `{ path, headers, body }` and returns the matched lane, overridden/ignored signals, inferred capabilities, and live candidate chain with cooldown timers.
+- **v3.0 Dashboard (`Live`, `Routes`, `Connect`, `⚙ System`):** Pinned health/cooldown bar, drag-and-drop & keyboard route target reordering with semantic Save diff, one-click client snippet tabs (`OpenAI SDK Python/Node`, `curl`, coding agents, Home Assistant), slide-over **Request Inspector** (`explainRequest` summary + Timeline/Headers/Bodies/Trace), admission queue stats, tool-call **Ledger** (`Orphans only` filter + manual resolve), and **Verify chain** audit check.
+- **Pre-first-chunk streaming failover & tool safety:** On SSE streams (`stream: true`), failover occurs only before the first chunk commits. Parallel `tool_calls[].index` collisions are canonicalized with bounded windows, and optional `toolPolicy` schemas fail closed with `MALFORMED_TOOL_ARGS`.
+- **Admission control & lifecycle:** Global, stream/non-stream, and per-channel concurrency caps with bounded FIFO wait queue, `529` shedding (`Retry-After`), `/health/liveness` vs. `/health/ready` split, and `SIGTERM`/`SIGINT` graceful drain.
+- **Response headers:** `/v1/chat/completions` exposes `x-switch-request-id`, `x-switch-matched-by`, `x-switch-provider`, `x-switch-model-used`, `x-switch-fallback`, `x-switch-chain-index`, `x-switch-degraded` (`x-switch-degraded-reason`), `x-switch-continuity`, `x-switch-lineage` (`x-switch-lineage-source`), `x-switch-idempotency-token`, `x-switch-deduped-tool-results`, `x-switch-affinity`, `x-switch-trace-id`, and `x-switch-ttft-ms` (included in `Access-Control-Expose-Headers`).
+- **Debug & observability endpoints:** `POST /api/debug/route` (includes estimated `costPreview` and `explanationText`), `POST /api/debug/test-target` (6-class error taxonomy), `GET /api/debug/trace/:traceId`, `GET /api/tool-calls` (+ `POST /api/ledger/resolve`), `GET /api/audit/verify`, and zero-SDK OTLP/HTTP JSON export (`GENAI_SEMCONV_REV = 2026-12`).
 - **Structured JSONL logs:** Set `LOG_FORMAT=jsonl` in `.env` (or the environment) for redacted structured log lines including per-attempt failover history (`attempts[]`).
-- **Tests:** Run `npm test` (uses Node's built-in `node --test` runner).
+- **Tests:** Run `npm test` (uses Node's built-in `node --test` runner; **95/95 passing**).
 
 ## Works Great With
 
