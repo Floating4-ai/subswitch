@@ -511,7 +511,34 @@ export function createSwitchProxy({
   const cooldownUntil = new Map();
   const probeInFlight = new Map();
   const credentialLastFailed = new Map();
-  const idempotencyLedger = createIdempotencyLedger({ filePath: idempotencyFilePath, maxEntries: idempotencyMaxEntries, ttlMs: idempotencyTtlMs, now });
+  const durabilityLatch = {
+    latched: false,
+    source: null,
+    code: null,
+    message: null,
+    latchedAt: null,
+  };
+  function tripDurabilityLatch(source, err, fallbackCode = 'EIO') {
+    const isPersistent = source === 'idempotency' ? Boolean(idempotencyFilePath) : Boolean(toolLedgerFilePath);
+    if (!isPersistent) return;
+    const code = String(err?.causeCode || err?.code || fallbackCode || 'EIO');
+    const message = String(err?.message || err || 'ledger persistence failed');
+    if (!durabilityLatch.latched) {
+      durabilityLatch.latched = true;
+      durabilityLatch.source = source;
+      durabilityLatch.code = code;
+      durabilityLatch.message = message;
+      durabilityLatch.latchedAt = new Date(now()).toISOString();
+      recordEvent('error', `Durability latched (${source}): ${code} — ${message}`, { errorClass: 'ledger_persist_failed' });
+    }
+  }
+  const idempotencyLedger = createIdempotencyLedger({
+    filePath: idempotencyFilePath,
+    maxEntries: idempotencyMaxEntries,
+    ttlMs: idempotencyTtlMs,
+    now,
+    onPersistError: (err, code) => tripDurabilityLatch('idempotency', err, code),
+  });
   const activeOtlpEndpoint = String(otlpEndpoint || secrets.OTEL_EXPORTER_OTLP_ENDPOINT || process.env.OTEL_EXPORTER_OTLP_ENDPOINT || '').trim();
   const otlpExporter = createOtlpExporter({ endpoint: activeOtlpEndpoint, fetchImpl: otlpFetchImpl });
   const auditLog = createAuditLog({ filePath: auditFilePath, now });
@@ -521,7 +548,49 @@ export function createSwitchProxy({
     ttlMs: toolLedgerTtlMs,
     orphanThresholdMs: toolLedgerOrphanThresholdMs,
     now,
+    onPersistError: (err, code) => tripDurabilityLatch('tool', err, code),
   });
+  function getDurabilitySnapshot() {
+    return {
+      latched: durabilityLatch.latched,
+      source: durabilityLatch.source,
+      code: durabilityLatch.code,
+      message: durabilityLatch.message,
+      latchedAt: durabilityLatch.latchedAt,
+      reason: durabilityLatch.latched ? 'ledger_persist_failed' : null,
+      toolLedger: toolLedger.getStatus(),
+      idempotencyLedger: idempotencyLedger.getStatus(),
+    };
+  }
+  function isToolCallBearingPayload(body) {
+    if (!body || typeof body !== 'object') return false;
+    if (Array.isArray(body.tools) && body.tools.length > 0) return true;
+    if (Array.isArray(body.messages)) {
+      for (const m of body.messages) {
+        if (!m) continue;
+        if (m.role === 'tool') return true;
+        if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) return true;
+      }
+    }
+    return false;
+  }
+  function sendDurabilityLatchedError(res, { requestId = '', message = 'Ledger durability is latched after a persistence failure; restart after fixing disk.' } = {}) {
+    res.writeHead(503, {
+      'Content-Type': 'application/json',
+      ...(requestId ? { 'x-switch-request-id': requestId } : {}),
+      'x-switch-degraded': 'true',
+      'x-switch-degraded-reason': 'ledger_persist_failed',
+      'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+    });
+    res.end(JSON.stringify({
+      error: {
+        message,
+        type: 'ledger_persist_failed',
+        code: durabilityLatch.code || 'EIO',
+        source: durabilityLatch.source || null,
+      },
+    }));
+  }
   const affinityStore = createSessionAffinityStore({ now });
   const traceIndex = new Map();
   const MAX_TRACE_INDEX = 500;
@@ -1530,6 +1599,7 @@ export function createSwitchProxy({
       update: updateChecker ? updateChecker.getStatus() : { enabled: false, currentVersion: APP_VERSION, latestVersion: null, updateAvailable: false, releaseUrl: null, checkedAt: null },
       templates: LANE_TEMPLATES,
       builtinTestPresets: Object.values(BUILTIN_TEST_PRESETS).map((p) => ({ id: p.id, label: p.label })),
+      durability: getDurabilitySnapshot(),
       recentEvents,
     };
   }
@@ -2296,6 +2366,10 @@ export function createSwitchProxy({
     const laneBase = lane.bus ? `${lane.bus} / ${lane.label}` : lane.label;
 
     const rawIdempKey = String(req.headers['idempotency-key'] || '').trim();
+    if (durabilityLatch.latched && (rawIdempKey || isToolCallBearingPayload(payload))) {
+      sendDurabilityLatchedError(res, { requestId });
+      return;
+    }
     let idempotencyScopedKey = '';
     if (rawIdempKey) {
       const authIdentity = deriveAuthIdentity(req.headers.authorization || '');
@@ -2310,6 +2384,13 @@ export function createSwitchProxy({
         requestId,
         sideEffectState: sideEffectHint,
       });
+      if (check.writeOk === false || durabilityLatch.latched) {
+        sendDurabilityLatchedError(res, {
+          requestId,
+          message: 'Failed to persist Idempotency-Key ledger entry; durability is latched until restart.',
+        });
+        return;
+      }
       if (check.action === 'conflict_payload') {
         res.writeHead(422, {
           'Content-Type': 'application/json',
@@ -2577,8 +2658,9 @@ export function createSwitchProxy({
                 }
               } catch (writeErr) {
                 streamError = true;
+                tripDurabilityLatch('tool', writeErr, 'tool_ledger_write_failed');
                 recordEvent('error', `[${laneBase}] tool_ledger_write_failed on ${target.model}: ${writeErr?.message || writeErr}`, { model: target.model, lane: lane.id, requestId, errorClass: 'tool_ledger_write_failed' });
-                res.write(`event: error\ndata: ${JSON.stringify({ error: { message: 'Failed to persist tool-call ledger entry', type: 'tool_ledger_write_failed', retryable: false } })}\n\n`);
+                res.write(`event: error\ndata: ${JSON.stringify({ error: { message: 'Failed to persist tool-call ledger entry', type: 'tool_ledger_write_failed', degraded_reason: 'ledger_persist_failed', retryable: false } })}\n\n`);
                 break;
               }
             }
@@ -2673,12 +2755,15 @@ export function createSwitchProxy({
                 });
               }
             } catch (writeErr) {
+              tripDurabilityLatch('tool', writeErr, 'tool_ledger_write_failed');
               recordEvent('error', `[${laneBase}] tool_ledger_write_failed on ${target.model}: ${writeErr?.message || writeErr}`, { model: target.model, lane: lane.id, requestId, errorClass: 'tool_ledger_write_failed' });
               res.writeHead(503, {
                 'Content-Type': 'application/json',
                 'x-switch-request-id': requestId,
                 'x-switch-lineage': reqLineage,
                 'x-switch-lineage-source': reqLineageSource,
+                'x-switch-degraded': 'true',
+                'x-switch-degraded-reason': 'ledger_persist_failed',
                 'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
               });
               res.end(JSON.stringify({
@@ -3151,9 +3236,28 @@ export function createSwitchProxy({
       return;
     }
     if (req.method === 'GET' && urlPath === '/health/ready') {
-      const ready = !admission.isShuttingDown();
-      res.writeHead(ready ? 200 : 503, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: ready ? 'ready' : 'shutting_down' }));
+      if (admission.isShuttingDown()) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'shutting_down' }));
+        return;
+      }
+      if (durabilityLatch.latched) {
+        res.writeHead(503, {
+          'Content-Type': 'application/json',
+          'x-switch-degraded': 'true',
+          'x-switch-degraded-reason': 'ledger_persist_failed',
+          'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+        });
+        res.end(JSON.stringify({
+          status: 'durability_latched',
+          reason: 'ledger_persist_failed',
+          code: durabilityLatch.code || 'EIO',
+          source: durabilityLatch.source || null,
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ready' }));
       return;
     }
 
@@ -3284,6 +3388,33 @@ export function createSwitchProxy({
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, ...entry }));
+      return;
+    }
+    if (req.method === 'GET' && urlPath === '/api/ledger/status') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, durability: getDurabilitySnapshot() }));
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/ledger/compact') {
+      let body = {};
+      try { body = JSON.parse((await readRequestBody(req)) || '{}'); } catch {}
+      const targetLedger = String(body.ledger || 'both').toLowerCase();
+      const result = {};
+      if (targetLedger === 'tool' || targetLedger === 'both') {
+        result.tool = toolLedger.compact();
+      }
+      if (targetLedger === 'idempotency' || targetLedger === 'both') {
+        result.idempotency = idempotencyLedger.compact();
+      }
+      res.writeHead(durabilityLatch.latched ? 503 : 200, {
+        'Content-Type': 'application/json',
+        ...(durabilityLatch.latched ? {
+          'x-switch-degraded': 'true',
+          'x-switch-degraded-reason': 'ledger_persist_failed',
+          'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+        } : {}),
+      });
+      res.end(JSON.stringify({ ok: !durabilityLatch.latched, result, durability: getDurabilitySnapshot() }));
       return;
     }
     if (req.method === 'POST' && urlPath === '/api/ledger/resolve') {
@@ -3557,7 +3688,7 @@ export function createSwitchProxy({
     return shutdownPromise;
   }
 
-  return { server, cooldownUntil, buildHealthPayload, otlpExporter, auditLog, admission, gracefulShutdown, toolLedger, affinityStore };
+  return { server, cooldownUntil, buildHealthPayload, otlpExporter, auditLog, admission, gracefulShutdown, toolLedger, idempotencyLedger, durabilityLatch, affinityStore };
 }
 
 const FAVICON_PNG = Buffer.from(

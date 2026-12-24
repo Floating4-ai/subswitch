@@ -153,6 +153,21 @@ export const V3_STYLES = `
 .v3-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
 .v3-table th, .v3-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .v3-badge-ambig { background: rgba(251, 191, 36, 0.14); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.4); border-radius: 999px; padding: 1px 7px; font-size: 0.72rem; }
+.v3-durability-banner {
+  margin: -12px -20px 12px -20px; padding: 9px 20px;
+  background: rgba(239, 68, 68, 0.18); border-bottom: 1px solid rgba(239, 68, 68, 0.65);
+  color: #fecaca; font-size: 0.82rem; font-weight: 600;
+}
+.v3-durability-banner-inner { max-width: 1160px; margin: 0 auto; }
+.v3-ledger-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 820px) { .v3-ledger-grid { grid-template-columns: 1fr; } }
+.v3-ledger-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: #101318; }
+.v3-ledger-card h4 { margin: 0 0 6px 0; font-size: 0.88rem; color: var(--text); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.v3-ledger-meta { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; font-size: 0.79rem; margin: 6px 0 10px 0; }
+.v3-ledger-meta dt { color: var(--muted); }
+.v3-ledger-meta dd { margin: 0; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+.v3-badge-intact { background: rgba(52, 211, 153, 0.12); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.4); border-radius: 999px; padding: 1px 8px; font-size: 0.72rem; }
+.v3-badge-latched { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.6); border-radius: 999px; padding: 1px 8px; font-size: 0.72rem; }
 `;
 
 export const V3_TOP_BAR = `
@@ -163,6 +178,7 @@ export const V3_TOP_BAR = `
   </div>
 </div>
 <div id="v3-status-detail" class="v3-status-detail" style="display:none;"><div id="v3-status-detail-inner" class="v3-status-detail-inner"></div></div>
+<div id="v3-durability-banner" class="v3-durability-banner" role="alert" aria-live="assertive" style="display:none;"><div id="v3-durability-banner-inner" class="v3-durability-banner-inner"></div></div>
 `;
 
 export const V3_MARKUP = `
@@ -247,20 +263,36 @@ export const V3_MARKUP = `
       <div id="v3-sys-queue">Loading…</div>
     </div>
     <div class="v3-panel">
-      <h3>Tool-Call Ledger</h3>
-      <p class="v3-muted">Observation and deduplication ledger. Manual resolution requires a note; no automatic replay is offered.</p>
-      <div class="v3-pill-row">
-        <select id="v3-ledger-filter" style="max-width:220px;" onchange="v3LoadLedger()">
-          <option value="">All states</option>
-          <option value="EMITTED">EMITTED</option>
-          <option value="RESULT_OBSERVED">RESULT_OBSERVED</option>
-          <option value="AMBIGUOUS">AMBIGUOUS</option>
-          <option value="RESOLVED">RESOLVED</option>
-        </select>
-        <label style="font-size:0.82rem;color:var(--text);"><input type="checkbox" id="v3-ledger-orphans" onchange="v3LoadLedger()" /> Orphans only</label>
-        <button type="button" class="v3-nav-btn" onclick="v3LoadLedger()">Refresh</button>
+      <h3>Ledger</h3>
+      <p class="v3-muted">Durable tool-call and idempotency ledgers. Manual resolution requires a note; no automatic replay is offered.</p>
+      <div class="v3-ledger-grid">
+        <div class="v3-ledger-card">
+          <h4><span>Tool-Call Ledger</span><span id="v3-tool-ledger-badge" class="v3-badge-intact">intact</span></h4>
+          <dl id="v3-tool-ledger-meta" class="v3-ledger-meta"></dl>
+          <div class="v3-pill-row">
+            <select id="v3-ledger-filter" style="max-width:190px;" onchange="v3LoadLedger()">
+              <option value="">All states</option>
+              <option value="EMITTED">EMITTED</option>
+              <option value="RESULT_OBSERVED">RESULT_OBSERVED</option>
+              <option value="AMBIGUOUS">AMBIGUOUS</option>
+              <option value="RESOLVED">RESOLVED</option>
+            </select>
+            <label style="font-size:0.8rem;color:var(--text);"><input type="checkbox" id="v3-ledger-orphans" onchange="v3LoadLedger()" /> Orphans only</label>
+            <button type="button" class="v3-nav-btn" onclick="v3LoadLedger()">Refresh</button>
+            <button type="button" class="v3-nav-btn" onclick="v3CompactLedger('tool')">Compact</button>
+          </div>
+          <div id="v3-sys-ledger">Loading…</div>
+        </div>
+        <div class="v3-ledger-card">
+          <h4><span>Idempotency Ledger</span><span id="v3-idemp-ledger-badge" class="v3-badge-intact">intact</span></h4>
+          <dl id="v3-idemp-ledger-meta" class="v3-ledger-meta"></dl>
+          <div class="v3-pill-row">
+            <button type="button" class="v3-nav-btn" onclick="v3LoadLedger()">Refresh</button>
+            <button type="button" class="v3-nav-btn" onclick="v3CompactLedger('idempotency')">Compact</button>
+          </div>
+          <p class="v3-muted" style="margin-bottom:0;">Stores scoped <code>Idempotency-Key</code> fingerprints with per-line <code>sha256</code> checksums.</p>
+        </div>
       </div>
-      <div id="v3-sys-ledger">Loading…</div>
     </div>
     <div class="v3-panel">
       <h3>Audit Log</h3>
@@ -439,6 +471,18 @@ export const V3_SCRIPT = `
       const cooling = collectCoolingTargets(d);
       const targetCount = lanes.reduce((acc, l) => acc + ((l.models || []).length), 0);
       const orphans = Number(d.orphaned_tool_calls || 0);
+      const dur = d.durability || null;
+      const dBanner = document.getElementById('v3-durability-banner');
+      const dBannerIn = document.getElementById('v3-durability-banner-inner');
+      if (dBanner && dBannerIn) {
+        if (dur && dur.latched) {
+          dBanner.style.display = 'block';
+          dBannerIn.textContent = '● Durability compromised · ledger writes failing (' + (dur.code || 'EIO') + ') · requests that depend on the tool/idempotency ledger are being refused · restart after fixing disk';
+        } else {
+          dBanner.style.display = 'none';
+          dBannerIn.textContent = '';
+        }
+      }
       if (bar && txt) {
         const adm = d.admissionStats || { inFlight: { global: 0, stream: 0, nonStream: 0 }, queueDepth: 0, shedCount: 0 };
         const routeImpacts = lanes.map((l) => {
@@ -766,12 +810,38 @@ export const V3_SCRIPT = `
     const cooling = collectCoolingTargets(d);
     const adm = d.admissionStats || { inFlight: { global: 0, stream: 0, nonStream: 0 }, queueDepth: 0, shedCount: 0, shuttingDown: false };
     const hEl = document.getElementById('v3-sys-health');
+    const dur = d.durability || null;
     if (hEl) {
-      hEl.innerHTML = 'Status: <strong>' + (adm.shuttingDown ? 'Draining' : cooling.length > 0 ? 'Degraded (' + cooling.length + ' cooling)' : 'Ready') + '</strong>'
+      const readyLabel = adm.shuttingDown
+        ? 'Not ready'
+        : (dur && dur.latched)
+          ? 'Ready · durability latched (tool calls will be refused)'
+          : cooling.length > 0
+            ? 'Degraded (' + cooling.length + ' cooling)'
+            : 'Ready';
+      hEl.innerHTML = 'Status: <strong>' + readyLabel + '</strong>'
         + ' · Orphaned tool calls: ' + Number(d.orphaned_tool_calls || 0)
         + ' · Routes: ' + ((d.lanes || []).length)
         + (cooling.length > 0 ? '<div class="v3-muted" style="margin-top:6px;">Cooling: ' + cooling.map((c) => escHtml(c.model) + ' (' + fmtDur(c.sec) + ')').join(', ') + '</div>' : '');
     }
+    const renderLedgerMeta = (badgeId, metaId, st) => {
+      const badge = document.getElementById(badgeId);
+      const meta = document.getElementById(metaId);
+      const stateText = st?.status || 'intact';
+      if (badge) {
+        badge.textContent = stateText;
+        badge.className = stateText === 'latched' ? 'v3-badge-latched' : (stateText === 'recovering' ? 'v3-badge-ambig' : 'v3-badge-intact');
+      }
+      if (meta) {
+        meta.innerHTML =
+          '<dt>Records</dt><dd>' + Number(st?.recordCount || 0) + '</dd>' +
+          '<dt>TTL</dt><dd>' + Math.round(Number(st?.ttlMs || 0) / 1000) + 's</dd>' +
+          '<dt>Last write</dt><dd>' + escHtml(st?.lastWriteAt || 'never') + '</dd>' +
+          '<dt>Last error</dt><dd>' + escHtml(st?.lastError ? ((st.lastErrorCode ? st.lastErrorCode + ': ' : '') + st.lastError) : 'none') + '</dd>';
+      }
+    };
+    renderLedgerMeta('v3-tool-ledger-badge', 'v3-tool-ledger-meta', dur?.toolLedger);
+    renderLedgerMeta('v3-idemp-ledger-badge', 'v3-idemp-ledger-meta', dur?.idempotencyLedger);
     const qEl = document.getElementById('v3-sys-queue');
     if (qEl) qEl.textContent = 'In-flight global=' + adm.inFlight.global + ' (stream=' + adm.inFlight.stream + ', non-stream=' + adm.inFlight.nonStream + ') · queueDepth=' + adm.queueDepth + ' · shedCount=' + adm.shedCount;
     const cEl = document.getElementById('v3-sys-config');
@@ -797,6 +867,20 @@ export const V3_SCRIPT = `
           '</td></tr>').join('') +
         '</tbody></table>';
     } catch { box.textContent = 'Failed to load ledger.'; }
+  };
+
+  window.v3CompactLedger = async (ledger) => {
+    try {
+      const r = await fetch('/api/ledger/compact', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ledger: ledger || 'both' }),
+      });
+      const d = await r.json();
+      if (v3HealthCache && d.durability) v3HealthCache.durability = d.durability;
+      showToast(r.ok ? 'Compacted ' + ledger + ' ledger' : 'Compact failed (durability latched)');
+      await v3RefreshStatus();
+      v3RenderSystem();
+    } catch { showToast('Compact request failed'); }
   };
 
   window.v3ResolveEntry = async (lineage, toolCallId) => {

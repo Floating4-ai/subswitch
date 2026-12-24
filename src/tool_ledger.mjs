@@ -143,6 +143,7 @@ export function createToolLedger({
   filePath = '',
   now = () => Date.now(),
   onWarning = null,
+  onPersistError = null,
 } = {}) {
   const entries = new Map(); // key = `${lineage}|${toolCallId}` -> record
   const byToolCallId = new Map(); // tool_call_id -> Set<record>
@@ -155,8 +156,24 @@ export function createToolLedger({
   let lineCount = 0;
   let fileBytes = 0;
   let compacting = false;
+  let latched = false;
+  let lastWriteAt = null;
+  let lastError = null;
+  let lastErrorCode = null;
   const warnings = [];
   let startupOrphans = 0;
+
+  function recordPersistFailure(err, fallbackCode = 'EIO') {
+    if (!filePath) return;
+    const code = String(err?.code || fallbackCode || 'EIO');
+    const message = String(err?.message || err || 'tool_ledger write failed');
+    latched = true;
+    lastError = message;
+    lastErrorCode = code;
+    if (typeof onPersistError === 'function') {
+      try { onPersistError(err, code); } catch {}
+    }
+  }
 
   function warn(msg) {
     warnings.push(msg);
@@ -235,9 +252,11 @@ export function createToolLedger({
       fs.renameSync(tmpPath, filePath);
       lineCount = active.length;
       fileBytes = Buffer.byteLength(content, 'utf8');
+      lastWriteAt = new Date(now()).toISOString();
       return true;
     } catch (err) {
       warn(`tool_ledger compact failed: ${err?.message || err}`);
+      recordPersistFailure(err, 'COMPACT_FAILED');
       return false;
     } finally {
       compacting = false;
@@ -260,14 +279,17 @@ export function createToolLedger({
       fs.appendFileSync(filePath, line, 'utf8');
       lineCount += 1;
       fileBytes += Buffer.byteLength(line, 'utf8');
+      lastWriteAt = new Date(now()).toISOString();
       maybeCompact();
       return { ok: true };
     } catch (err) {
       const msg = `tool_ledger write failed: ${err?.message || err}`;
       warn(msg);
+      recordPersistFailure(err, 'WRITE_FAILED');
       if (strict) {
         const writeErr = new Error(msg);
         writeErr.code = 'tool_ledger_write_failed';
+        writeErr.causeCode = err?.code || 'WRITE_FAILED';
         throw writeErr;
       }
       return { ok: false, error: msg };
@@ -501,6 +523,24 @@ export function createToolLedger({
     return listEntries({ state: 'EMITTED', lineage, olderThanMs, limit: maxRows, nowMs });
   }
 
+  function getStatus() {
+    sweep(now());
+    return {
+      persistent: Boolean(filePath),
+      status: !filePath ? 'memory' : latched ? 'latched' : compacting ? 'recovering' : 'intact',
+      latched,
+      recordCount: entries.size,
+      orphanCount: listOrphans().length,
+      ttlMs: ttl,
+      fileBytes,
+      lineCount,
+      lastWriteAt,
+      lastError,
+      lastErrorCode,
+      warningCount: warnings.length,
+    };
+  }
+
   return {
     recordEmitted,
     recordResultObserved,
@@ -512,6 +552,7 @@ export function createToolLedger({
     getOrphanCount: () => listOrphans().length,
     getStartupOrphanCount: () => startupOrphans,
     getWarnings: () => [...warnings],
+    getStatus,
     compact: compactFile,
     size: () => entries.size,
   };
