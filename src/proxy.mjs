@@ -26,9 +26,10 @@ import { createToolCallAccumulator } from './tool_calls.mjs';
 import { createToolLedger, deriveLineage, deriveLineageWithMeta, dedupeToolResults } from './tool_ledger.mjs';
 import { createSessionAffinityStore, orderCandidatesForAffinity, computeCacheEconomics } from './affinity.mjs';
 import { validateJsonAgainstSchema } from './schema.mjs';
-import { V3_STYLES, V3_TOP_BAR, V3_MARKUP, V3_SCRIPT } from './ui_v3.mjs';
+import { V3_STYLES, V3_TOP_BAR, V3_MARKUP, V3_SCRIPT, toCsv } from './ui_v3.mjs';
 import { createOtlpExporter } from './otlp.mjs';
 import { formatPrometheusMetrics, PROMETHEUS_CONTENT_TYPE, DEFAULT_RING_BUFFER_MAX } from './metrics.mjs';
+import { computeHistogram, computeCacheEconomics as computeRollingCacheEconomics, buildExploreTable, DEFAULT_LATENCY_BUCKETS_MS } from './explore.mjs';
 import {
   anthropicRequestToOpenAI,
   openAIResponseToAnthropic,
@@ -629,6 +630,28 @@ export function createSwitchProxy({
   const promCostUsd = new Map();
   const ttftSamplesSec = [];
   const tpotSamplesSec = [];
+  const sseEventClients = new Set();
+  const tokenEconomics = {
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    uncachedInputTokens: 0,
+    outputTokens: 0,
+  };
+  function broadcastSseEvent(eventName, payload) {
+    if (sseEventClients.size === 0) return;
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const clientRes of Array.from(sseEventClients)) {
+      try {
+        if (clientRes.writableEnded || clientRes.destroyed) {
+          sseEventClients.delete(clientRes);
+        } else {
+          clientRes.write(frame);
+        }
+      } catch {
+        sseEventClients.delete(clientRes);
+      }
+    }
+  }
   function recordPromRequest(route, provider, model, status, errorClass = 'none') {
     const key = JSON.stringify([route || 'unknown', provider || 'unknown', model || 'unknown', String(status ?? 0), errorClass || 'none']);
     const cur = promRequests.get(key) || { route: route || 'unknown', provider: provider || 'unknown', model: model || 'unknown', status: String(status ?? 0), errorClass: errorClass || 'none', count: 0 };
@@ -995,6 +1018,7 @@ export function createSwitchProxy({
     if (onEventsChange) {
       try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
     }
+    broadcastSseEvent('log', { event: ev, stats: aggregateStats() });
     return ev;
   }
 
@@ -1641,6 +1665,28 @@ export function createSwitchProxy({
       templates: LANE_TEMPLATES,
       builtinTestPresets: Object.values(BUILTIN_TEST_PRESETS).map((p) => ({ id: p.id, label: p.label })),
       durability: getDurabilitySnapshot(),
+      metricsSummary: (() => {
+        const spentByRoute = {};
+        for (const row of promCostUsd.values()) {
+          spentByRoute[row.route] = Number(((spentByRoute[row.route] || 0) + row.usd).toFixed(6));
+        }
+        const totalSpendUsd = Number(Object.values(spentByRoute).reduce((a, b) => a + b, 0).toFixed(6));
+        const allLatenciesMs = [];
+        for (const samples of laneLatencySamples.values()) {
+          for (const s of samples) {
+            if (Number.isFinite(Number(s?.ms))) allLatenciesMs.push(Number(s.ms));
+          }
+        }
+        const latHist = computeHistogram(allLatenciesMs, DEFAULT_LATENCY_BUCKETS_MS);
+        const cacheEcon = computeRollingCacheEconomics(tokenEconomics);
+        return {
+          totalSpendUsd,
+          spendByRoute: spentByRoute,
+          p95TtftMs: latHist.p95,
+          latencyHistogram: latHist,
+          cacheEconomics: cacheEcon,
+        };
+      })(),
       recentEvents,
     };
   }
@@ -3575,6 +3621,48 @@ export function createSwitchProxy({
       res.end(DASHBOARD_HTML);
       return;
     }
+    if (req.method === 'GET' && urlPath === '/api/explore') {
+      const exploreUrl = new URL(req.url || '/api/explore', 'http://localhost');
+      const groupBy = String(exploreUrl.searchParams.get('groupBy') || 'route').trim().toLowerCase();
+      const format = String(exploreUrl.searchParams.get('format') || 'json').trim().toLowerCase();
+      const rows = buildExploreTable(recentEvents, groupBy);
+      if (format === 'csv') {
+        const csv = toCsv(rows, ['group', 'key', 'requests', 'ok', 'rescued', 'errors', 'avgLatencyMs', 'totalTokens', 'estimatedCostUsd']);
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="subswitch-explore-${groupBy}.csv"`,
+        });
+        res.end(csv);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, groupBy, rows }));
+      return;
+    }
+    if (req.method === 'GET' && urlPath === '/api/events/stream') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      res.write(`event: snapshot\ndata: ${JSON.stringify(buildHealthPayload())}\n\n`);
+      sseEventClients.add(res);
+      const keepAlive = setInterval(() => {
+        if (res.writableEnded || res.destroyed) {
+          clearInterval(keepAlive);
+          sseEventClients.delete(res);
+          return;
+        }
+        try { res.write(': keepalive\n\n'); } catch { clearInterval(keepAlive); sseEventClients.delete(res); }
+      }, 15_000);
+      if (typeof keepAlive.unref === 'function') keepAlive.unref();
+      req.on('close', () => {
+        clearInterval(keepAlive);
+        sseEventClients.delete(res);
+      });
+      return;
+    }
     if (req.method === 'GET' && urlPath === '/metrics') {
       const currentTime = now();
       const cooldownRows = [];
@@ -5227,8 +5315,35 @@ ${V3_MARKUP}
 
     document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeInspect(); closeConfigModal(); closeTestModal(); } });
     async function refresh() { if (modalOpen) return; try { const d = await (await fetch('/api/health')).json(); render(d); } catch {} }
+    let livePollTimer = null;
+    function startFallbackPolling() {
+      if (livePollTimer) return;
+      livePollTimer = setInterval(refresh, 5000);
+    }
+    function stopFallbackPolling() {
+      if (livePollTimer) { clearInterval(livePollTimer); livePollTimer = null; }
+    }
+    function startLiveEventStream() {
+      if (typeof EventSource !== 'function') { startFallbackPolling(); return; }
+      try {
+        const es = new EventSource('/api/events/stream');
+        es.addEventListener('snapshot', (e) => {
+          stopFallbackPolling();
+          if (modalOpen) return;
+          try { render(JSON.parse(e.data)); } catch {}
+        });
+        es.addEventListener('log', () => {
+          if (!modalOpen) refresh();
+        });
+        es.onerror = () => {
+          startFallbackPolling();
+        };
+      } catch {
+        startFallbackPolling();
+      }
+    }
     refresh();
-    setInterval(refresh, 3000);
+    startLiveEventStream();
   </script>
 ${V3_SCRIPT}
 </body>

@@ -104,6 +104,17 @@ export function toCsv(rows = [], columns = null) {
 }
 
 export const V3_STYLES = `
+.v3-metrics-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
+@media (max-width: 820px) { .v3-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.v3-metric-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: #101318; }
+.v3-metric-label { font-size: 0.74rem; color: var(--muted); }
+.v3-metric-val { font-size: 1.15rem; font-weight: 700; color: var(--text); margin: 2px 0; }
+.v3-metric-delta { font-size: 0.72rem; color: var(--muted); }
+.v3-hist-row { display: flex; align-items: center; gap: 6px; font-size: 0.74rem; margin: 2px 0; }
+.v3-hist-bar-bg { flex: 1; height: 10px; background: #1e293b; border-radius: 4px; overflow: hidden; }
+.v3-hist-bar-fill { height: 100%; background: var(--accent); border-radius: 4px; }
+.v3-spend-bar-bg { width: 100%; height: 10px; background: #1e293b; border-radius: 5px; overflow: hidden; margin-top: 4px; }
+.v3-spend-bar-fill { height: 100%; background: #34d399; border-radius: 5px; }
 .v3-aff-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 7px; font-size: 0.72rem; font-weight: 600; margin-left: 6px; }
 .v3-aff-hit { background: rgba(52, 211, 153, 0.14); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.4); }
 .v3-aff-miss { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); }
@@ -342,6 +353,34 @@ export const V3_MARKUP = `
       <button type="button" class="v3-nav-btn" onclick="v3VerifyAudit()">Verify chain</button>
       <span id="v3-audit-status" class="v3-muted" style="margin-left:8px;"></span>
     </div>
+    <div class="v3-panel" id="v3-sys-metrics-panel">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <h3 style="margin:0;">Metrics</h3>
+        <a href="/metrics" target="_blank" rel="noopener" class="v3-nav-btn" style="text-decoration:none;">Prometheus /metrics ↗</a>
+      </div>
+      <p class="v3-muted">Live headline cards, latency histograms, failover waterfall, cache economics, and route spend caps.</p>
+      <div id="v3-metrics-cards" class="v3-metrics-grid"></div>
+      <div id="v3-metrics-histograms" style="margin:10px 0;"></div>
+      <div id="v3-metrics-cache" style="margin:10px 0;"></div>
+      <div id="v3-metrics-spend" style="margin:10px 0;"></div>
+      <div style="margin-top:12px;">
+        <div class="v3-pill-row" style="justify-content:space-between;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <strong style="font-size:0.86rem;">Explore</strong>
+            <select id="v3-explore-groupby" style="max-width:180px;" onchange="v3LoadExplore()">
+              <option value="route">Group by: route</option>
+              <option value="provider">Group by: provider</option>
+              <option value="model">Group by: model</option>
+              <option value="client">Group by: client</option>
+              <option value="error_class">Group by: error_class</option>
+              <option value="status">Group by: status</option>
+            </select>
+          </div>
+          <button type="button" class="v3-nav-btn" onclick="v3ExportExploreCsv()">Export CSV</button>
+        </div>
+        <div id="v3-explore-table"><p class="v3-muted">Open System tab to load Explore aggregates.</p></div>
+      </div>
+    </div>
     <div class="v3-panel">
       <h3>Alerts &amp; Config</h3>
       <p class="v3-muted">SMTP alert state and active runtime summary.</p>
@@ -479,7 +518,7 @@ export const V3_SCRIPT = `
     });
     if (tab === 'connect') v3InitConnect();
     if (tab === 'routes') v3RenderRoutes();
-    if (tab === 'system') { v3RenderSystem(); v3LoadLedger(); }
+    if (tab === 'system') { v3RenderSystem(); v3LoadLedger(); v3LoadExplore(); }
   };
 
   function v3InitConnect() {
@@ -922,8 +961,114 @@ export const V3_SCRIPT = `
     const qEl = document.getElementById('v3-sys-queue');
     if (qEl) qEl.textContent = 'In-flight global=' + adm.inFlight.global + ' (stream=' + adm.inFlight.stream + ', non-stream=' + adm.inFlight.nonStream + ') · queueDepth=' + adm.queueDepth + ' · shedCount=' + adm.shedCount;
     const cEl = document.getElementById('v3-sys-config');
-    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '3.1.0') + ' · Node: ' + (d.system?.nodeVersion || d.system?.node || '');
+    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '3.3.0') + ' · Node: ' + (d.system?.nodeVersion || d.system?.node || '');
+    v3RenderMetricsPanel(d);
   }
+
+  let v3PrevHeadline = null;
+  function v3DeltaText(cur, prev, suffix = '') {
+    if (prev === null || prev === undefined || !Number.isFinite(Number(prev))) return 'baseline';
+    const diff = Number(cur) - Number(prev);
+    if (Math.abs(diff) < 0.0001) return '0' + suffix + ' vs prev';
+    return (diff > 0 ? '+' : '') + diff.toFixed(suffix === '%' ? 1 : (Math.abs(diff) < 1 && diff !== 0 ? 4 : 0)) + suffix + ' vs prev';
+  }
+  function v3RenderMetricsPanel(d) {
+    const cardsEl = document.getElementById('v3-metrics-cards');
+    const histEl = document.getElementById('v3-metrics-histograms');
+    const cacheEl = document.getElementById('v3-metrics-cache');
+    const spendEl = document.getElementById('v3-metrics-spend');
+    if (!cardsEl) return;
+    const st = d.stats || {};
+    const ms = d.metricsSummary || {};
+    const totalReq = Number(st.totalRequests || 0);
+    const okReq = Number(st.successfulRequests || 0);
+    const successRate = totalReq > 0 ? (okReq / totalReq) * 100 : 100;
+    const rescued = Number(st.failovers || 0);
+    const spend = Number(ms.totalSpendUsd || 0);
+    const p95 = Number(ms.p95TtftMs || 0);
+    const ce = ms.cacheEconomics || {};
+    const hitPct = Number(ce.hitRate || 0) * 100;
+    const prev = v3PrevHeadline || {};
+    const allLat = (d.lanes || []).flatMap((l) => Array.isArray(l.recentLatencies) ? l.recentLatencies : []);
+    const spark = v3SparklineSvg(allLat);
+    const cards = [
+      ['Requests', totalReq, v3DeltaText(totalReq, prev.totalReq), spark],
+      ['Success rate', successRate.toFixed(1) + '%', v3DeltaText(successRate, prev.successRate, '%'), ''],
+      ['Requests rescued', rescued, v3DeltaText(rescued, prev.rescued), ''],
+      ['Estimated spend', '$' + spend.toFixed(4), v3DeltaText(spend, prev.spend), ''],
+      ['p95 TTFT', p95 + 'ms', v3DeltaText(p95, prev.p95, 'ms'), spark],
+      ['Cache hit rate', hitPct.toFixed(1) + '%', v3DeltaText(hitPct, prev.hitPct, '%'), ''],
+    ];
+    cardsEl.innerHTML = cards.map(([lbl, val, delta, sp]) =>
+      '<div class="v3-metric-card"><div class="v3-metric-label">' + escHtml(lbl) + '</div><div class="v3-metric-val">' + escHtml(String(val)) + '</div><div class="v3-metric-delta">' + escHtml(delta) + '</div>' + sp + '</div>'
+    ).join('');
+    v3PrevHeadline = { totalReq, successRate, rescued, spend, p95, hitPct };
+
+    if (histEl) {
+      const h = ms.latencyHistogram || { buckets: [], maxCount: 0, count: 0 };
+      const maxC = Math.max(1, Number(h.maxCount || 1));
+      const rows = (h.buckets || []).map((b) => {
+        const pct = Math.round((Number(b.count || 0) / maxC) * 100);
+        return '<div class="v3-hist-row"><span style="width:44px;color:var(--muted);">' + escHtml(b.label) + '</span><div class="v3-hist-bar-bg"><div class="v3-hist-bar-fill" style="width:' + pct + '%;"></div></div><span style="width:32px;text-align:right;">' + Number(b.count || 0) + '</span></div>';
+      }).join('');
+      histEl.innerHTML = '<strong style="font-size:0.84rem;">Latency / TTFT Histogram</strong> <span class="v3-muted">(' + Number(h.count || 0) + ' samples · failover waterfall: ' + okReq + ' ok / ' + rescued + ' rescued)</span>' + (rows || '<p class="v3-muted">No latency samples yet.</p>');
+    }
+    if (cacheEl) {
+      const read = Number(ce.cacheReadTokens || 0);
+      const write = Number(ce.cacheWriteTokens || 0);
+      const uncached = Number(ce.uncachedInputTokens || 0);
+      const output = Number(ce.outputTokens || 0);
+      const tot = read + write + uncached + output;
+      const segs = [
+        [read, '#34d399', 'Cache read'],
+        [write, '#60a5fa', 'Cache write'],
+        [uncached, '#fbbf24', 'Uncached input'],
+        [output, '#f87171', 'Output'],
+      ];
+      let x = 0;
+      const rects = tot > 0 ? segs.filter((s) => s[0] > 0).map(([val, color, lbl]) => {
+        const w = (val / tot) * 320;
+        const r = '<rect x="' + x.toFixed(1) + '" y="0" width="' + Math.max(1, w).toFixed(1) + '" height="14" fill="' + color + '"><title>' + lbl + ': ' + val + '</title></rect>';
+        x += w;
+        return r;
+      }).join('') : '<rect x="0" y="0" width="320" height="14" rx="4" fill="#1e293b"/>';
+      cacheEl.innerHTML = '<strong style="font-size:0.84rem;">Cache Economics</strong> <span class="v3-muted">(' + hitPct.toFixed(1) + '% hit · est. $' + Number(ce.savingsUsd || 0).toFixed(4) + ' saved)</span><div style="margin-top:6px;"><svg width="320" height="14" viewBox="0 0 320 14" role="img" aria-label="Token breakdown">' + rects + '</svg></div>';
+    }
+    if (spendEl) {
+      const spendMap = ms.spendByRoute || {};
+      const lines = (d.lanes || []).map((l) => {
+        const used = Number(spendMap[l.id] || 0);
+        const cap = Number.isFinite(Number(l.maxChainSpend)) && Number(l.maxChainSpend) > 0 ? Number(l.maxChainSpend) : null;
+        const pct = cap ? Math.min(100, Math.round((used / cap) * 100)) : 0;
+        return '<div style="margin:6px 0;"><div style="display:flex;justify-content:space-between;font-size:0.78rem;"><span>' + escHtml(l.label || l.id) + '</span><span>$' + used.toFixed(2) + (cap ? ' of $' + cap.toFixed(2) + ' cap' : ' (no cap)') + '</span></div>' + (cap ? '<div class="v3-spend-bar-bg"><div class="v3-spend-bar-fill" style="width:' + pct + '%;' + (pct >= 85 ? 'background:#ef4444;' : '') + '"></div></div>' : '') + '</div>';
+      }).join('');
+      spendEl.innerHTML = '<strong style="font-size:0.84rem;">Cost per Route</strong>' + (lines || '<p class="v3-muted">No routes configured.</p>');
+    }
+  }
+
+  let v3LastExploreRows = [];
+  window.v3LoadExplore = async () => {
+    const sel = document.getElementById('v3-explore-groupby');
+    const box = document.getElementById('v3-explore-table');
+    if (!box) return;
+    const groupBy = sel?.value || 'route';
+    try {
+      const r = await fetch('/api/explore?groupBy=' + encodeURIComponent(groupBy));
+      const d = await r.json();
+      const rows = Array.isArray(d.rows) ? d.rows : [];
+      v3LastExploreRows = rows;
+      if (rows.length === 0) { box.innerHTML = '<p class="v3-muted">No events to aggregate yet.</p>'; return; }
+      box.innerHTML = '<table class="v3-table"><thead><tr><th>' + escHtml(groupBy) + '</th><th>Requests</th><th>OK</th><th>Rescued</th><th>Errors</th><th>Avg ms</th><th>Est. USD</th></tr></thead><tbody>' +
+        rows.map((row) => '<tr><td><code>' + escHtml(row.key) + '</code></td><td>' + row.requests + '</td><td>' + row.ok + '</td><td>' + row.rescued + '</td><td>' + row.errors + '</td><td>' + row.avgLatencyMs + '</td><td>$' + Number(row.estimatedCostUsd || 0).toFixed(4) + '</td></tr>').join('') +
+        '</tbody></table>';
+    } catch { box.textContent = 'Failed to load Explore aggregates.'; }
+  };
+
+  window.v3ExportExploreCsv = () => {
+    const sel = document.getElementById('v3-explore-groupby');
+    const groupBy = sel?.value || 'route';
+    window.location.href = '/api/explore?groupBy=' + encodeURIComponent(groupBy) + '&format=csv';
+  };
 
   window.v3LoadLedger = async () => {
     const box = document.getElementById('v3-sys-ledger');
