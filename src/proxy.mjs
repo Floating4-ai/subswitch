@@ -29,6 +29,15 @@ import { validateJsonAgainstSchema } from './schema.mjs';
 import { V3_STYLES, V3_TOP_BAR, V3_MARKUP, V3_SCRIPT } from './ui_v3.mjs';
 import { createOtlpExporter } from './otlp.mjs';
 import { formatPrometheusMetrics, PROMETHEUS_CONTENT_TYPE, DEFAULT_RING_BUFFER_MAX } from './metrics.mjs';
+import {
+  anthropicRequestToOpenAI,
+  openAIResponseToAnthropic,
+  createOpenAIToAnthropicStreamTranslator,
+  validateToolArgsAgainstSchema,
+  isAnthropicProvider,
+  hasCacheControl,
+  formatAnthropicSse,
+} from './anthropic.mjs';
 
 const APP_VERSION = '3.1.0';
 
@@ -1639,7 +1648,8 @@ export function createSwitchProxy({
   function checkProxyAuth(req, res) {
     if (!activeProxyKey) return true;
     const auth = String(req.headers.authorization || '');
-    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const xApiKey = String(req.headers['x-api-key'] || '').trim();
+    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : xApiKey;
     if (token && safeEqual(token, activeProxyKey)) return true;
     res.writeHead(401, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: 'Invalid or missing PROXY_API_KEY', type: 'authentication_error' } }));
@@ -2284,6 +2294,215 @@ export function createSwitchProxy({
       body: lastErrorBody,
       sse: false,
     };
+  }
+
+  function isAnthropicToolBearing(body) {
+    if (!body || typeof body !== 'object') return false;
+    if (Array.isArray(body.tools) && body.tools.length > 0) return true;
+    if (Array.isArray(body.messages)) {
+      for (const m of body.messages) {
+        if (!m || !Array.isArray(m.content)) continue;
+        for (const b of m.content) {
+          if (b && (b.type === 'tool_use' || b.type === 'tool_result')) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  async function handleAnthropicMessages(req, res, pathLaneId = '') {
+    const rawBody = await readRequestBody(req);
+    let anthropicBody;
+    try {
+      anthropicBody = JSON.parse(rawBody || '{}');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Invalid JSON request body' } }));
+      return;
+    }
+    const requestId = `req_${crypto.randomBytes(6).toString('hex')}`;
+    const rawIdempKey = String(req.headers['idempotency-key'] || '').trim();
+    if (durabilityLatch.latched && (rawIdempKey || isAnthropicToolBearing(anthropicBody))) {
+      sendDurabilityLatchedError(res, { requestId });
+      return;
+    }
+
+    const { payload: translatedPayload, cacheControlDropped } = anthropicRequestToOpenAI(anthropicBody);
+    const bodyHasCacheControl = hasCacheControl(anthropicBody);
+    const route = resolveRoute(config, { pathLaneId, headers: req.headers, body: translatedPayload });
+    const lane = route.selectedChannel || getDefaultLane();
+    const taskHint = route.taskHint;
+    const { lineage: reqLineage, source: reqLineageSource } = deriveLineageWithMeta({ headers: req.headers, body: translatedPayload });
+    const rawTrace = String(req.headers.traceparent || '');
+    const traceMatch = rawTrace.match(/^00-([0-9a-f]{32})-/);
+    const traceId = traceMatch ? traceMatch[1] : crypto.randomBytes(16).toString('hex');
+    const sessionAffinityKey = String(req.headers['x-switch-session-id'] || (lane.sessionAffinity && anthropicBody.metadata?.user_id ? anthropicBody.metadata.user_id : '') || '').trim();
+
+    const result = await executeLaneRequest(lane, taskHint, translatedPayload, req.headers.authorization || '', {
+      requestId,
+      matchedBy: route.matchedBy,
+      reqLineage,
+      reqLineageSource,
+      continuityPolicy: req.headers['x-switch-continuity-policy'] || '',
+      sessionAffinityKey,
+      traceId,
+      client: extractClientLabel(req),
+    });
+
+    const winnerTarget = result.target || null;
+    if (bodyHasCacheControl && cacheControlDropped && winnerTarget && !isAnthropicProvider(winnerTarget)) {
+      const attList = result.attempts || [];
+      if (attList.length > 0) attList[attList.length - 1].cache_control = 'dropped';
+    }
+
+    if (!result.upstreamRes) {
+      res.writeHead(result.status || 502, {
+        'Content-Type': 'application/json',
+        'x-switch-request-id': requestId,
+        'x-switch-lineage': reqLineage,
+        'x-switch-lineage-source': reqLineageSource,
+        ...(result.headers || {}),
+        'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+      });
+      res.end(result.body || JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'All upstream models failed' } }));
+      return;
+    }
+
+    const resHeaders = {
+      ...(result.headers || {}),
+      'x-switch-request-id': requestId,
+      'x-switch-lineage': reqLineage,
+      'x-switch-lineage-source': reqLineageSource,
+      ...(bodyHasCacheControl && winnerTarget && !isAnthropicProvider(winnerTarget) ? { 'x-switch-cache-control': 'dropped' } : {}),
+      'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+    };
+    const argsSchema = lane.toolPolicy?.argsSchema || null;
+
+    if (result.sse && result.upstreamRes.body && result.sseState) {
+      resHeaders['Content-Type'] = 'text/event-stream; charset=utf-8';
+      resHeaders['Cache-Control'] = 'no-cache';
+      resHeaders.Connection = 'keep-alive';
+      res.writeHead(result.upstreamRes.status, resHeaders);
+      const translator = createOpenAIToAnthropicStreamTranslator({
+        messageId: requestId.replace(/^req_/, 'msg_'),
+        model: winnerTarget?.model || anthropicBody.model || '',
+      });
+      const writeFrames = (frames) => {
+        for (const f of frames) {
+          if (!res.writableEnded && !res.destroyed) res.write(f);
+        }
+      };
+      const processLine = (rawLine) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') return;
+        try {
+          const obj = JSON.parse(dataStr);
+          writeFrames(translator.pushChunk(obj));
+        } catch {}
+      };
+      try {
+        for (const pl of (result.sseState.pendingLines || [])) {
+          for (const l of String(pl).split(/\r?\n/)) processLine(l);
+        }
+        const reader = result.sseState.reader;
+        const decoder = result.sseState.decoder || new TextDecoder();
+        let buf = result.sseState.sseBuffer || '';
+        const drainBuf = () => {
+          const parts = buf.split(/\r?\n/);
+          buf = parts.pop() || '';
+          for (const p of parts) processLine(p);
+        };
+        if (buf) drainBuf();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          drainBuf();
+        }
+        if (buf.trim()) processLine(buf);
+
+        const toolUses = translator.getAssembledToolUses();
+        for (const tu of toolUses) {
+          const check = validateToolArgsAgainstSchema(tu.name, tu.rawArgs, argsSchema);
+          if (!check.ok) {
+            res.write(formatAnthropicSse('error', {
+              type: 'error',
+              error: { type: 'MALFORMED_TOOL_ARGS', message: check.reason },
+            }));
+            return;
+          }
+          if (tu.id) {
+            toolLedger.recordEmitted({
+              lineage: reqLineage,
+              lineage_source: reqLineageSource,
+              tool_call_id: tu.id,
+              name: tu.name,
+              args: tu.rawArgs,
+              strict: Boolean(toolLedgerFilePath),
+            });
+          }
+        }
+        writeFrames(translator.finish());
+      } catch (writeErr) {
+        if (writeErr?.code === 'tool_ledger_write_failed') {
+          tripDurabilityLatch('tool', writeErr, 'tool_ledger_write_failed');
+          res.write(formatAnthropicSse('error', {
+            type: 'error',
+            error: { type: 'tool_ledger_write_failed', message: 'Failed to persist tool-call ledger entry' },
+          }));
+        }
+      } finally {
+        if (!res.writableEnded) res.end();
+      }
+      return;
+    }
+
+    const upstreamText = await result.upstreamRes.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(upstreamText || '{}');
+    } catch {
+      res.writeHead(502, { ...resHeaders, 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'Invalid JSON from upstream' } }));
+      return;
+    }
+
+    // Validate tool_calls before committing to ledger
+    const choiceToolCalls = parsed?.choices?.[0]?.message?.tool_calls;
+    if (Array.isArray(choiceToolCalls) && choiceToolCalls.length > 0) {
+      for (const tc of choiceToolCalls) {
+        const fn = tc?.function || {};
+        const check = validateToolArgsAgainstSchema(fn.name || '', fn.arguments ?? '{}', argsSchema);
+        if (!check.ok) {
+          res.writeHead(502, { ...resHeaders, 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ type: 'error', error: { type: 'MALFORMED_TOOL_ARGS', message: check.reason } }));
+          return;
+        }
+      }
+      try {
+        for (const tc of choiceToolCalls) {
+          if (!tc?.id) continue;
+          toolLedger.recordEmitted({
+            lineage: reqLineage,
+            lineage_source: reqLineageSource,
+            tool_call_id: tc.id,
+            name: tc.function?.name || '',
+            args: tc.function?.arguments ?? '{}',
+            strict: Boolean(toolLedgerFilePath),
+          });
+        }
+      } catch (writeErr) {
+        tripDurabilityLatch('tool', writeErr, 'tool_ledger_write_failed');
+        sendDurabilityLatchedError(res, { requestId, message: 'Failed to persist tool-call ledger entry' });
+        return;
+      }
+    }
+
+    const anthropicRes = openAIResponseToAnthropic(parsed, { model: winnerTarget?.model || anthropicBody.model || '' });
+    res.writeHead(result.upstreamRes.status, { ...resHeaders, 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(anthropicRes));
   }
 
   async function handleChatCompletions(req, res, pathLaneId = '') {
@@ -3318,6 +3537,17 @@ export function createSwitchProxy({
     if (req.method === 'POST' && (urlPath === '/v1/chat/completions' || urlPath === '/chat/completions')) {
       if (!checkProxyAuth(req, res)) return;
       await handleChatCompletions(req, res, '');
+      return;
+    }
+    const laneMessagesMatch = urlPath.match(/^\/(?:v1\/)?lanes\/([^/]+)\/messages$/);
+    if (req.method === 'POST' && laneMessagesMatch) {
+      if (!checkProxyAuth(req, res)) return;
+      await handleAnthropicMessages(req, res, decodeURIComponent(laneMessagesMatch[1]));
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/v1/messages') {
+      if (!checkProxyAuth(req, res)) return;
+      await handleAnthropicMessages(req, res, '');
       return;
     }
     const laneModelsMatch = urlPath.match(/^\/(?:v1\/)?lanes\/([^/]+)\/models$/);
