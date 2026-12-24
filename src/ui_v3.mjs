@@ -190,9 +190,13 @@ export const V3_MARKUP = `
         </span>
       </div>
       <details style="margin-top:12px;">
-        <summary style="cursor:pointer;font-weight:600;font-size:0.84rem;color:var(--text);">Advanced configuration (apiKeys, continuityPolicy, sessionAffinity, toolPolicy, cost rails)</summary>
-        <p class="v3-muted" style="margin-top:6px;">Use the full Patch Panel editor to configure credential pools, continuity policies, session affinity, per-tool argument schemas, and cost rails with safe validation.</p>
-        <button type="button" class="v3-nav-btn" onclick="openConfigModal()">Open Patch Panel</button>
+        <summary style="cursor:pointer;font-weight:600;font-size:0.84rem;color:var(--text);">Advanced route policy (continuityPolicy, sessionAffinity, cost rails, toolPolicy)</summary>
+        <p class="v3-muted" style="margin-top:6px;">Quick-edit per-route safety and cost rails below, or open Full Config for API keys, providers, SMTP alerts, and patch rules.</p>
+        <div id="v3-routes-advanced" style="display:grid;gap:8px;margin:8px 0;"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="v3-nav-btn primary" onclick="v3SaveAdvancedRoutes()">Save Advanced Policy</button>
+          <button type="button" class="v3-nav-btn" onclick="openConfigModal()">Open Full Config</button>
+        </div>
       </details>
     </div>
     <div class="v3-panel">
@@ -231,8 +235,11 @@ export const V3_MARKUP = `
   <section id="v3-view-system" class="v3-view" aria-label="System incident dashboard">
     <div class="v3-panel">
       <h3>Health &amp; Cooldowns</h3>
-      <p class="v3-muted">Current route, target, and credential pool health. Clearing a cooldown shows a 10-second Undo toast.</p>
+      <p class="v3-muted">Current route, target, and credential pool health. Clearing cooldowns starts a 10-second Undo window before resetting.</p>
       <div id="v3-sys-health">Loading…</div>
+      <div style="margin-top:10px;">
+        <button type="button" id="v3-sys-clear-cd-btn" class="v3-nav-btn" onclick="v3ClearCooldownsWithUndo()">Clear cooldowns</button>
+      </div>
     </div>
     <div class="v3-panel">
       <h3>In-flight &amp; Queue</h3>
@@ -557,19 +564,21 @@ export const V3_SCRIPT = `
 
   window.v3ApplyRouteDraft = async () => {
     if (!v3DraftModels) return;
+    const cfg = v3HealthCache?.config;
+    if (!cfg || !Array.isArray(cfg.lanes)) {
+      showToast('Save failed: config not loaded yet');
+      return;
+    }
     const btn = document.getElementById('v3-routes-save-btn');
     if (btn) btn.disabled = true;
     try {
-      const cfgRes = await fetch('/api/config');
-      const cfgData = await cfgRes.json();
-      const cfg = cfgData.config || cfgData;
-      const nextLanes = (Array.isArray(cfg.lanes) ? cfg.lanes : []).map((l) => (
+      const nextLanes = cfg.lanes.map((l) => (
         v3DraftModels[l.id] ? { ...l, models: v3DraftModels[l.id] } : l
       ));
       const saveRes = await fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ config: { ...cfg, lanes: nextLanes } }),
+        body: JSON.stringify({ ...cfg, lanes: nextLanes }),
       });
       if (!saveRes.ok) {
         const err = await saveRes.json().catch(() => ({}));
@@ -584,6 +593,107 @@ export const V3_SCRIPT = `
       showToast('Save failed (network error)');
     } finally {
       if (btn) btn.disabled = false;
+    }
+  };
+
+  function v3SparklineSvg(samples) {
+    const vals = Array.isArray(samples) ? samples.filter((n) => Number.isFinite(Number(n)) && Number(n) >= 0).map(Number) : [];
+    if (vals.length < 2) return '';
+    const w = 112;
+    const h = 24;
+    const max = Math.max(...vals, 1);
+    const min = Math.min(...vals, 0);
+    const span = Math.max(max - min, 1);
+    const pts = vals.map((v, i) => {
+      const x = Math.round((i / (vals.length - 1)) * (w - 4) + 2);
+      const y = Math.round(h - 3 - ((v - min) / span) * (h - 6));
+      return x + ',' + y;
+    }).join(' ');
+    const avg = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+    return '<span style="display:inline-flex;align-items:center;gap:6px;margin-left:8px;" title="15m latency sparkline (avg ' + avg + 'ms, ' + vals.length + ' samples)">'
+      + '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" aria-hidden="true" style="vertical-align:middle;">'
+      + '<polyline fill="none" stroke="#60a5fa" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" points="' + pts + '"/></svg>'
+      + '<span class="v3-muted" style="margin:0;font-size:0.72rem;">' + avg + 'ms</span></span>';
+  }
+
+  function v3RenderAdvancedRoutes() {
+    const box = document.getElementById('v3-routes-advanced');
+    if (!box || !v3HealthCache?.config) return;
+    const lanes = Array.isArray(v3HealthCache.config.lanes) ? v3HealthCache.config.lanes : [];
+    const provs = Array.isArray(v3HealthCache.providers) ? v3HealthCache.providers : [];
+    const keyPoolCount = provs.reduce((acc, p) => acc + (Array.isArray(p.apiKeys) ? p.apiKeys.length : (p.hasApiKey ? 1 : 0)), 0);
+    const poolSummary = '<div class="v3-muted" style="margin:0;">Configured provider keys (apiKeys): <strong>' + keyPoolCount + '</strong> across ' + provs.filter((p) => p.hasApiKey || (Array.isArray(p.apiKeys) && p.apiKeys.length)).length + ' provider(s).</div>';
+    box.innerHTML = poolSummary + lanes.map((l) => {
+      const safeId = escHtml(l.id);
+      const cp = String(l.continuityPolicy || 'best-effort');
+      const sa = l.sessionAffinity ? 'checked' : '';
+      const ma = l.maxAttempts ?? '';
+      const mcs = l.maxChainSpend ?? '';
+      const mfcm = l.maxFallbackCostMultiple ?? '';
+      const tp = Array.isArray(l.toolPolicy) && l.toolPolicy.length ? l.toolPolicy.length + ' rule(s)' : 'none';
+      return '<div data-adv-lane="' + safeId + '" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:#101318;">'
+        + '<div style="font-size:0.82rem;font-weight:600;margin-bottom:6px;">' + escHtml(l.label || l.id) + ' <span class="v3-muted">(' + safeId + ' · toolPolicy: ' + escHtml(tp) + ')</span></div>'
+        + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;align-items:end;">'
+        + '<label style="font-size:0.74rem;color:var(--muted);">continuityPolicy<select data-adv-field="continuityPolicy" style="margin-top:2px;">'
+        + '<option value="best-effort"' + (cp === 'best-effort' ? ' selected' : '') + '>best-effort</option>'
+        + '<option value="preserve"' + (cp === 'preserve' ? ' selected' : '') + '>preserve</option>'
+        + '<option value="stateless-only"' + (cp === 'stateless-only' ? ' selected' : '') + '>stateless-only</option>'
+        + '</select></label>'
+        + '<label style="font-size:0.74rem;color:var(--muted);">maxAttempts<input data-adv-field="maxAttempts" type="number" min="1" placeholder="auto" value="' + escHtml(ma) + '" style="margin-top:2px;" /></label>'
+        + '<label style="font-size:0.74rem;color:var(--muted);">maxChainSpend ($)<input data-adv-field="maxChainSpend" type="number" min="0" step="0.001" placeholder="off" value="' + escHtml(mcs) + '" style="margin-top:2px;" /></label>'
+        + '<label style="font-size:0.74rem;color:var(--muted);">maxCostMultiple<input data-adv-field="maxFallbackCostMultiple" type="number" min="0.1" step="0.1" placeholder="off" value="' + escHtml(mfcm) + '" style="margin-top:2px;" /></label>'
+        + '<label style="font-size:0.78rem;color:var(--text);display:flex;align-items:center;gap:6px;padding-bottom:6px;"><input data-adv-field="sessionAffinity" type="checkbox" style="width:auto;" ' + sa + ' />sessionAffinity</label>'
+        + '</div></div>';
+    }).join('');
+  }
+
+  window.v3SaveAdvancedRoutes = async () => {
+    const cfg = v3HealthCache?.config;
+    if (!cfg || !Array.isArray(cfg.lanes)) { showToast('Save failed: config not loaded yet'); return; }
+    const box = document.getElementById('v3-routes-advanced');
+    if (!box) return;
+    const byId = new Map();
+    box.querySelectorAll('[data-adv-lane]').forEach((row) => {
+      const id = row.getAttribute('data-adv-lane');
+      const patch = {};
+      patch.continuityPolicy = row.querySelector('[data-adv-field="continuityPolicy"]')?.value || 'best-effort';
+      patch.sessionAffinity = Boolean(row.querySelector('[data-adv-field="sessionAffinity"]')?.checked);
+      const maRaw = row.querySelector('[data-adv-field="maxAttempts"]')?.value.trim();
+      patch.maxAttempts = maRaw ? Number(maRaw) : undefined;
+      const mcsRaw = row.querySelector('[data-adv-field="maxChainSpend"]')?.value.trim();
+      patch.maxChainSpend = mcsRaw ? Number(mcsRaw) : undefined;
+      const mfcmRaw = row.querySelector('[data-adv-field="maxFallbackCostMultiple"]')?.value.trim();
+      patch.maxFallbackCostMultiple = mfcmRaw ? Number(mfcmRaw) : undefined;
+      byId.set(id, patch);
+    });
+    const nextLanes = cfg.lanes.map((l) => {
+      const p = byId.get(l.id);
+      if (!p) return l;
+      const updated = { ...l, continuityPolicy: p.continuityPolicy, sessionAffinity: p.sessionAffinity };
+      if (p.maxAttempts !== undefined && Number.isFinite(p.maxAttempts)) updated.maxAttempts = p.maxAttempts;
+      else delete updated.maxAttempts;
+      if (p.maxChainSpend !== undefined && Number.isFinite(p.maxChainSpend)) updated.maxChainSpend = p.maxChainSpend;
+      else delete updated.maxChainSpend;
+      if (p.maxFallbackCostMultiple !== undefined && Number.isFinite(p.maxFallbackCostMultiple)) updated.maxFallbackCostMultiple = p.maxFallbackCostMultiple;
+      else delete updated.maxFallbackCostMultiple;
+      return updated;
+    });
+    try {
+      const saveRes = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...cfg, lanes: nextLanes }),
+      });
+      if (!saveRes.ok) {
+        const err = await saveRes.json().catch(() => ({}));
+        showToast('Save failed: ' + (err.error || saveRes.status));
+        return;
+      }
+      showToast('Advanced route policies saved');
+      await v3RefreshStatus();
+      v3RenderRoutes();
+    } catch {
+      showToast('Save failed (network error)');
     }
   };
 
@@ -603,6 +713,7 @@ export const V3_SCRIPT = `
           ? 'Single target (' + escHtml(models[0]) + '). Add a second target to enable failover.'
           : 'If ' + escHtml(models[0]) + ' fails, try ' + models.slice(1).map(escHtml).join(' → ') + '.';
       const safeLane = escHtml(l.id).replace(/'/g, '');
+      const spark = v3SparklineSvg(l.recentLatencies);
       const pills = models.map((m, i) => {
         const safeM = escHtml(m).replace(/'/g, '');
         return '<span class="v3-pill" draggable="true"'
@@ -618,9 +729,10 @@ export const V3_SCRIPT = `
           + '<button type="button" class="v3-pill-test" onclick="v3TestTarget(\\'' + safeM + '\\')" aria-label="Test ' + escHtml(m) + '">Test</button>'
           + '</span>';
       }).join(' <span class="v3-muted" style="margin:0;">→</span> ');
-      return '<div style="padding:10px 0;border-bottom:1px solid var(--border);"><strong>' + escHtml(l.label || l.id) + '</strong> <span class="v3-muted">(' + escHtml(l.id) + ' · ' + escHtml(l.strategy || 'auto') + ')</span><div class="v3-pill-row">' + (pills || '<span class="v3-muted">Empty chain</span>') + '</div><div class="v3-muted" style="margin:0;">' + preview + '</div></div>';
+      return '<div style="padding:10px 0;border-bottom:1px solid var(--border);"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;"><strong>' + escHtml(l.label || l.id) + '</strong> <span class="v3-muted" style="margin:0;">(' + escHtml(l.id) + ' · ' + escHtml(l.strategy || 'auto') + ')</span>' + spark + '</div><div class="v3-pill-row">' + (pills || '<span class="v3-muted">Empty chain</span>') + '</div><div class="v3-muted" style="margin:0;">' + preview + '</div></div>';
     }).join('');
     updateDiffBar();
+    v3RenderAdvancedRoutes();
   }
 
   window.v3TestTarget = async (target) => {
@@ -630,6 +742,23 @@ export const V3_SCRIPT = `
       const d = await r.json();
       showToast(d.ok ? target + ' OK (' + d.latencyMs + 'ms)' : target + ': ' + (d.errorClass || 'error'));
     } catch { showToast('Test failed for ' + target); }
+  };
+
+  let v3PendingClearTimer = null;
+  window.v3ClearCooldownsWithUndo = () => {
+    if (v3PendingClearTimer) clearTimeout(v3PendingClearTimer);
+    showToast('Clearing cooldowns in 10s…', () => {
+      if (v3PendingClearTimer) { clearTimeout(v3PendingClearTimer); v3PendingClearTimer = null; }
+      showToast('Cooldown clear cancelled');
+    });
+    v3PendingClearTimer = setTimeout(async () => {
+      v3PendingClearTimer = null;
+      try {
+        const r = await fetch('/api/reset-cooldowns', { method: 'POST' });
+        if (r.ok) { showToast('Cooldowns cleared'); await v3RefreshStatus(); v3RenderSystem(); }
+        else showToast('Failed to clear cooldowns');
+      } catch { showToast('Failed to clear cooldowns'); }
+    }, 10000);
   };
 
   function v3RenderSystem() {
@@ -646,7 +775,7 @@ export const V3_SCRIPT = `
     const qEl = document.getElementById('v3-sys-queue');
     if (qEl) qEl.textContent = 'In-flight global=' + adm.inFlight.global + ' (stream=' + adm.inFlight.stream + ', non-stream=' + adm.inFlight.nonStream + ') · queueDepth=' + adm.queueDepth + ' · shedCount=' + adm.shedCount;
     const cEl = document.getElementById('v3-sys-config');
-    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '3.0.0') + ' · Node: ' + (d.system?.node || '');
+    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '3.1.0') + ' · Node: ' + (d.system?.nodeVersion || d.system?.node || '');
   }
 
   window.v3LoadLedger = async () => {

@@ -7,10 +7,51 @@ test('classifies HTTP 429 as RATE_LIMIT with cooldown and failover', () => {
   assert.equal(res.errorClass, ERROR_CLASSES.RATE_LIMIT);
   assert.equal(res.shouldCooldown, true);
   assert.equal(res.cooldownKind, 'rate_limit');
+  assert.equal(res.quotaWindow, 'unknown');
   assert.equal(res.shouldFailover, true);
 });
 
-test('classifies quota exhaustion on 403/503 as RATE_LIMIT', () => {
+test('classifies per-minute 429 body as RATE_LIMIT with quotaWindow minute', () => {
+  const res = classifyUpstreamError({
+    status: 429,
+    bodyText: '{"error":{"message":"Rate limit reached for requests per minute (RPM): Limit 30"}}',
+  });
+  assert.equal(res.errorClass, ERROR_CLASSES.RATE_LIMIT);
+  assert.equal(res.cooldownKind, 'rate_limit');
+  assert.equal(res.quotaWindow, 'minute');
+  assert.equal(res.shouldFailover, true);
+});
+
+test('classifies daily-quota 429 bodies as QUOTA_EXHAUSTED with quotaWindow daily', () => {
+  for (const msg of [
+    'Quota exceeded for metric: GenerateRequestsPerDayPerProjectPerModel',
+    'Daily limit reached for free tier (RPD 1000)',
+    'Rate limit reached: tokens per day (TPD) exceeded',
+  ]) {
+    const res = classifyUpstreamError({
+      status: 429,
+      bodyText: JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED', message: msg } }),
+    });
+    assert.equal(res.errorClass, ERROR_CLASSES.QUOTA_EXHAUSTED);
+    assert.equal(res.cooldownKind, 'credential');
+    assert.equal(res.quotaWindow, 'daily');
+    assert.equal(res.shouldCooldown, true);
+    assert.equal(res.shouldFailover, true);
+  }
+});
+
+test('classifies HTTP 402 as QUOTA_EXHAUSTED with credential cooldown', () => {
+  const res = classifyUpstreamError({
+    status: 402,
+    bodyText: '{"error":{"message":"Payment required"}}',
+  });
+  assert.equal(res.errorClass, ERROR_CLASSES.QUOTA_EXHAUSTED);
+  assert.equal(res.cooldownKind, 'credential');
+  assert.equal(res.reason, '402');
+  assert.equal(res.shouldFailover, true);
+});
+
+test('classifies quota exhaustion on 403/503 as RATE_LIMIT when not daily/explicit quota', () => {
   for (const status of [403, 503]) {
     const res = classifyUpstreamError({
       status,
@@ -20,6 +61,17 @@ test('classifies quota exhaustion on 403/503 as RATE_LIMIT', () => {
     assert.equal(res.shouldCooldown, true);
     assert.equal(res.shouldFailover, true);
   }
+});
+
+test('detects daily quotaWindow from x-ratelimit-reset-requests header', () => {
+  const headers = new Headers({ 'x-ratelimit-reset-requests': '14h20m' });
+  const res = classifyUpstreamError({
+    status: 429,
+    headers,
+    bodyText: '{"error":{"message":"Too many requests"}}',
+  });
+  assert.equal(res.errorClass, ERROR_CLASSES.QUOTA_EXHAUSTED);
+  assert.equal(res.quotaWindow, 'daily');
 });
 
 test('classifies 5xx and network/timeout errors as TRANSIENT_UPSTREAM', () => {

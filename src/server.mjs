@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   readEnvFile,
   writeEnvFile,
@@ -20,7 +21,7 @@ import { replayJsonlRecords } from './replay.mjs';
 import { buildTrustBoundaryReport, verifyAuditLogFile } from './security.mjs';
 import { createFaultInjectingFetch, FAULT_MODES } from './faults.mjs';
 
-const APP_VERSION = '3.0.0';
+const APP_VERSION = '3.1.0';
 
 const envFilePath = path.resolve(process.env.ENV_FILE_PATH || '.env');
 const configFilePath = path.resolve(process.env.CONFIG_FILE_PATH || './data/config.json');
@@ -73,28 +74,32 @@ if (initIdx !== -1) {
     console.error(`[init] ERROR: ${configFilePath} already exists. Re-run with --force to overwrite.`);
     process.exit(1);
   }
-  const srcPreset = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'examples', fileName);
+  const srcPreset = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'examples', fileName);
   if (!fs.existsSync(srcPreset)) {
     console.error(`[init] ERROR: Preset file not found: ${srcPreset}`);
     process.exit(1);
   }
   const presetData = JSON.parse(fs.readFileSync(srcPreset, 'utf8'));
-  writeJsonFile(configFilePath, presetData);
   const v = validateConfig(presetData, { env: mergedEnv });
-  console.log(`[init] Wrote preset "${presetName}" to ${configFilePath}`);
-  console.log(`[check] Summary: ${presetData.lanes.length} route(s), ${presetData.providers.length} cloud provider(s), ${v.errors.length} error(s), ${v.warnings.length} warning(s).`);
   for (const w of v.warnings) console.warn(`[check] WARN: ${w}`);
   for (const e of v.errors) console.error(`[check] ERROR: ${e}`);
-  process.exit(v.ok ? 0 : 1);
+  if (!v.ok) {
+    console.error(`[init] FAILED: preset "${presetName}" has ${v.errors.length} validation error(s); did not write ${configFilePath}.`);
+    process.exit(1);
+  }
+  writeJsonFile(configFilePath, presetData);
+  console.log(`[init] Wrote preset "${presetName}" to ${configFilePath}`);
+  console.log(`[check] Summary: ${presetData.lanes.length} route(s), ${presetData.providers.length} cloud provider(s), ${v.errors.length} error(s), ${v.warnings.length} warning(s).`);
+  process.exit(0);
 }
 
-// --simulate-fault <mode> (dev/test only)
+// --simulate-fault <mode> (dev/test only — strictly process.env, never .env)
 let faultFetchImpl = undefined;
 const faultIdx = process.argv.indexOf('--simulate-fault');
 if (faultIdx !== -1) {
   const mode = process.argv[faultIdx + 1];
-  if (String(mergedEnv.SUBSWITCH_DEV_FAULTS || '') !== '1') {
-    console.error('[fault] ERROR: --simulate-fault is dev-only and requires SUBSWITCH_DEV_FAULTS=1.');
+  if (String(process.env.SUBSWITCH_DEV_FAULTS || '') !== '1') {
+    console.error('[fault] ERROR: --simulate-fault is dev-only and requires SUBSWITCH_DEV_FAULTS=1 in process.env.');
     process.exit(1);
   }
   if (!mode || !FAULT_MODES.includes(mode)) {
@@ -106,8 +111,15 @@ if (faultIdx !== -1) {
 }
 
 if (process.argv.includes('--check')) {
-  const rawCfg = readJsonFile(configFilePath, null);
-  const candidate = rawCfg ?? loadOrMigrateConfig({ configFilePath, fileEnv }).config;
+  const loaded = loadOrMigrateConfig({ configFilePath, fileEnv, dryRun: true });
+  const candidate = loaded.config;
+  if (loaded.migrated) {
+    console.log(`[check] would migrate from .env (dry-run; did not write ${configFilePath})`);
+  } else if (loaded.created) {
+    console.log(`[check] would create from defaults (dry-run; did not write ${configFilePath})`);
+  } else {
+    console.log(`[check] checked existing config: ${configFilePath}`);
+  }
   const result = validateConfig(candidate, { env: mergedEnv });
   for (const w of result.warnings) console.warn(`[check] WARN: ${w}`);
   for (const e of result.errors) console.error(`[check] ERROR: ${e}`);
@@ -149,7 +161,7 @@ if (replayFlagIdx !== -1) {
     process.exit(1);
   }
   const rawCfg = readJsonFile(configFilePath, null);
-  const candidate = rawCfg ?? loadOrMigrateConfig({ configFilePath, fileEnv }).config;
+  const candidate = rawCfg ?? loadOrMigrateConfig({ configFilePath, fileEnv, dryRun: true }).config;
   const jsonlText = fs.readFileSync(absReplay, 'utf8');
   const summary = replayJsonlRecords(candidate, jsonlText);
   for (const r of summary.results) {
@@ -207,6 +219,7 @@ const { server, gracefulShutdown } = createSwitchProxy({
   adminPassword: mergedEnv.ADMIN_PASSWORD || '',
   port,
   auditFilePath: mergedEnv.AUDIT_LOG_PATH || '',
+  idempotencyFilePath: mergedEnv.IDEMPOTENCY_LEDGER_PATH || '',
   toolLedgerFilePath: mergedEnv.TOOL_LEDGER_PATH || '',
   toolLedgerMaxEntries: Number(mergedEnv.TOOL_LEDGER_MAX_ENTRIES || config.toolLedgerMaxEntries || 2000),
   toolLedgerTtlMs: Number(mergedEnv.TOOL_LEDGER_TTL_MS || config.toolLedgerTtlMs || 3_600_000),
@@ -223,24 +236,19 @@ const { server, gracefulShutdown } = createSwitchProxy({
   updateChecker,
   onSaveConfig: (nextConfig) => writeJsonFile(configFilePath, nextConfig),
   onSaveSecrets: (updates) => writeEnvFile(envFilePath, updates),
-  onEventsChange: (events) => writeJsonFile(eventsFilePath, events.slice(0, nextMaxEvents())),
+  onEventsChange: (events) => writeJsonFile(eventsFilePath, events),
   onCooldownsChange: (cooldowns) => writeJsonFile(cooldownsFilePath, cooldowns || {}),
 });
 
-/** Clamp retained event history size to a safe range. */
-function nextMaxEvents() {
-  return Math.min(200, Math.max(20, Number(config.maxEvents || 80)));
-}
-
 server.listen(port, host, () => {
   console.log(`[subswitch] v${APP_VERSION} listening on http://${host}:${port}`);
-  console.log(`[subswitch] Dashboard: http://${host}:${port}/health`);
+  console.log(`[subswitch] Dashboard: http://${host}:${port}/`);
   console.log(`[subswitch] OpenAI endpoint: http://${host}:${port}/v1`);
   if (migrated) console.log(`[subswitch] Migrated legacy .env settings into ${configFilePath}`);
   else if (created) console.log(`[subswitch] Created default config at ${configFilePath}`);
   for (const lane of config.lanes) {
     const tag = lane.isDefault ? ' [default]' : '';
-    console.log(`[subswitch] Lane "${lane.id}" (${lane.label})${tag}: ${lane.models.join(' -> ') || '(no models)'}`);
+    console.log(`[subswitch] Route "${lane.id}" (${lane.label})${tag}: ${lane.models.join(' -> ') || '(no models)'}`);
   }
 });
 

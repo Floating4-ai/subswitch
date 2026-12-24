@@ -29,7 +29,7 @@ import { validateJsonAgainstSchema } from './schema.mjs';
 import { V3_STYLES, V3_TOP_BAR, V3_MARKUP, V3_SCRIPT } from './ui_v3.mjs';
 import { createOtlpExporter } from './otlp.mjs';
 
-const APP_VERSION = '3.0.0';
+const APP_VERSION = '3.1.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -231,8 +231,30 @@ function sanitizeJsonResponse(rawText, { doStripThought = true, doSpokenCleanup 
 }
 
 export const MAX_COOLDOWN_TTL_MS = 3_600_000;
+export const MAX_QUOTA_COOLDOWN_TTL_MS = 86_400_000;
 export const PROBE_LEASE_MS = 30_000;
 export const MAX_REASONING_BUFFER_BYTES = 16_384;
+
+/**
+ * Derive a lightweight, non-sensitive caller attribution label for shared-lane logs.
+ * Prefers `x-switch-client` header; falls back to the first safe token of `User-Agent`.
+ * Never reads request bodies or raw IP addresses.
+ */
+export function extractClientLabel(req) {
+  const headers = req?.headers || {};
+  const explicit = String(headers['x-switch-client'] || '').trim();
+  const raw = explicit || String(headers['user-agent'] || '').trim().split(/[\s/(;]/)[0] || '';
+  if (!raw) return '';
+  const cleaned = raw
+    .replace(/[^a-zA-Z0-9._ -]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 32);
+  if (!cleaned || /^(mozilla|curl|python|node|undici)$/i.test(cleaned) && !explicit) {
+    return explicit ? cleaned : '';
+  }
+  return cleaned;
+}
 
 /**
  * Buffer an SSE stream until first disqualifying content (non-empty answer content
@@ -517,6 +539,8 @@ export function createSwitchProxy({
   const rrCursors = new Map();
   const laneStats = new Map();
   const laneModelStats = new Map();
+  const laneLatencySamples = new Map();
+  const SPARKLINE_WINDOW_MS = 15 * 60 * 1000;
   const recentEvents = Array.isArray(initialEvents) ? initialEvents.slice(0, config.maxEvents) : [];
 
   const initNow = now();
@@ -650,7 +674,7 @@ export function createSwitchProxy({
   }
 
 
-  const EXPOSE_SWITCH_HEADERS = 'x-switch-request-id, x-switch-matched-by, x-switch-provider, x-switch-model-used, x-switch-fallback, x-switch-chain-index, x-switch-degraded, x-switch-degraded-reason, x-switch-continuity, x-switch-lineage, x-switch-lineage-source, x-switch-idempotency-token, x-switch-deduped-tool-results, x-switch-affinity, x-switch-trace-id, x-switch-ttft-ms';
+  const EXPOSE_SWITCH_HEADERS = 'x-switch-request-id, x-switch-matched-by, x-switch-provider, x-switch-model-used, x-switch-fallback, x-switch-chain-index, x-switch-degraded, x-switch-degraded-reason, x-switch-continuity, x-switch-continuity-reason, x-switch-lineage, x-switch-lineage-source, x-switch-idempotency-token, x-switch-deduped-tool-results, x-switch-affinity, x-switch-trace-id, x-switch-ttft-ms, x-switch-shed';
 
   function validateToolCallArgs(lane, toolName, rawArgs) {
     const policies = Array.isArray(lane?.toolPolicy) ? lane.toolPolicy : [];
@@ -865,6 +889,16 @@ export function createSwitchProxy({
     cur.hits += 1;
     cur.totalMs += ms;
     map.set(model, cur);
+    let samples = laneLatencySamples.get(laneId);
+    if (!samples) {
+      samples = [];
+      laneLatencySamples.set(laneId, samples);
+    }
+    const ts = now();
+    samples.push({ ts, ms: Math.max(0, Math.round(ms)) });
+    const cutoff = ts - SPARKLINE_WINDOW_MS;
+    while (samples.length > 0 && samples[0].ts < cutoff) samples.shift();
+    if (samples.length > 60) samples.splice(0, samples.length - 60);
   }
 
   function recordModelError(laneId, model) {
@@ -1404,12 +1438,19 @@ export function createSwitchProxy({
     const mem = process.memoryUsage();
     const defLane = getDefaultLane();
     const agg = aggregateStats();
-    const lanesOut = config.lanes.map((lane) => ({
-      ...lane,
-      effectiveStrategy: getEffectiveStrategy(lane, currentTime),
-      targets: buildTargetStates(lane, currentTime),
-      stats: { ...getLaneStats(lane.id) },
-    }));
+    const lanesOut = config.lanes.map((lane) => {
+      const cutoff = currentTime - SPARKLINE_WINDOW_MS;
+      const recentLatencies = (laneLatencySamples.get(lane.id) || [])
+        .filter((s) => s.ts >= cutoff)
+        .map((s) => s.ms);
+      return {
+        ...lane,
+        effectiveStrategy: getEffectiveStrategy(lane, currentTime),
+        targets: buildTargetStates(lane, currentTime),
+        stats: { ...getLaneStats(lane.id) },
+        recentLatencies,
+      };
+    });
     const defState = lanesOut.find((l) => l.id === defLane.id) || lanesOut[0];
     const lfTarget = getLocalFallbackTarget();
     const localFallbackState = lfTarget ? {
@@ -1551,10 +1592,12 @@ export function createSwitchProxy({
     digestState.requests += 1;
     lastRequestAt = new Date(now()).toISOString();
 
+    const clientLabel = String(meta.client || '').trim();
     const laneBase = lane.bus ? `${lane.bus} / ${lane.label}` : lane.label;
-    const laneTag = taskHint && taskHint.toLowerCase() !== lane.id.toLowerCase()
+    const laneTagBase = taskHint && taskHint.toLowerCase() !== lane.id.toLowerCase()
       ? `${laneBase} · ${taskHint}`
       : laneBase;
+    const laneTag = clientLabel ? `${laneTagBase} · ${clientLabel}` : laneTagBase;
     const pinnedModel = lane.features?.pinToolCallModel ? findPinnedModel(payload) : null;
     const reqTime = now();
     const traceStartedMs = reqTime;
@@ -1839,9 +1882,9 @@ export function createSwitchProxy({
             ls.failovers += 1;
             digestState.failovers += 1;
             lastSwapAt = new Date(now()).toISOString();
-            ev = recordEvent('failover', `[${laneTag}] failover to ${credTarget.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, taskHint, requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
+            ev = recordEvent('failover', `[${laneTag}] failover to ${credTarget.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, taskHint, ...(clientLabel ? { client: clientLabel } : {}), requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
           } else {
-            ev = recordEvent('success', `[${laneTag}] → ${credTarget.model} (${ms}ms, ${transport})`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, taskHint, requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
+            ev = recordEvent('success', `[${laneTag}] → ${credTarget.model} (${ms}ms, ${transport})`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, taskHint, ...(clientLabel ? { client: clientLabel } : {}), requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
           }
 
           const resHeaders = {
@@ -1950,6 +1993,7 @@ export function createSwitchProxy({
         const cls = classifyUpstreamError({
           status: upstreamRes.status,
           bodyText: errorText,
+          headers: upstreamRes.headers,
           cooldownOn503: config.cooldownOn503 !== false,
         });
         lastDegradedReason = cls.reason;
@@ -1958,17 +2002,25 @@ export function createSwitchProxy({
           ls.rateLimitsHit += 1;
           digestState.rateLimits += 1;
           recordModelError(lane.id, credTarget.model);
-          const retryMs = parseRetryAfterMs(upstreamRes.headers.get('retry-after'), credTarget.cooldownMs, errorText);
+          const isQuota = cls.errorClass === ERROR_CLASSES.QUOTA_EXHAUSTED;
+          const maxQuotaCd = Math.max(MAX_COOLDOWN_TTL_MS, Number(config.maxQuotaCooldownMs) || MAX_QUOTA_COOLDOWN_TTL_MS);
+          const fallbackQuotaCd = Math.max(1000, Number(config.quotaCooldownMs) || MAX_COOLDOWN_TTL_MS);
+          const retryMs = isQuota
+            ? parseRetryAfterMs(upstreamRes.headers.get('retry-after'), fallbackQuotaCd, errorText, { maxCooldownMs: maxQuotaCd })
+            : parseRetryAfterMs(upstreamRes.headers.get('retry-after'), credTarget.cooldownMs, errorText);
           const hitAt = now();
           cooldownUntil.set(credKey, hitAt + retryMs);
           credentialLastFailed.set(credKey, hitAt);
           const promoted = maybePromoteAggregateCooldown(credTarget, hitAt);
           persistCooldowns();
-          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: true });
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, quotaWindow: cls.quotaWindow, latencyMs: attemptMs, cooldownTriggered: true });
           const durLabel = formatDurationSeconds(retryMs / 1000);
-          const label = cls.errorClass === ERROR_CLASSES.QUOTA_EXHAUSTED ? 'Quota exhausted' : 'Rate limit';
-          skippedReasons.push(`${credTarget.model}[${cred.id}]: ${upstreamRes.status} (${durLabel})`);
-          recordEvent('rate_limit', `[${laneTag}] ${label} (${upstreamRes.status}) on ${credTarget.model} [${cred.id}] → cooldown ${durLabel}${promoted ? ' (all creds cooling)' : ''}`, { model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass });
+          const windowNote = isQuota
+            ? (cls.quotaWindow === 'daily' ? 'daily quota reset' : 'quota exhausted')
+            : (cls.quotaWindow === 'minute' ? 'per-minute rate limit' : 'rate limit');
+          const label = isQuota ? 'Quota exhausted' : 'Rate limit';
+          skippedReasons.push(`${credTarget.model}[${cred.id}]: ${upstreamRes.status} (${durLabel}, ${windowNote})`);
+          recordEvent('rate_limit', `[${laneTag}] ${label} (${upstreamRes.status}, ${windowNote}) on ${credTarget.model} [${cred.id}] → cooldown ${durLabel}${promoted ? ' (all creds cooling)' : ''}`, { model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, lane: lane.id, ...(clientLabel ? { client: clientLabel } : {}), requestId, errorClass: cls.errorClass, quotaWindow: cls.quotaWindow });
           void maybeTriggerAsyncJudge(lane, credTarget, retryMs, hitAt, requestId);
           if (cIdx < activeCreds.usable.length - 1) continue;
           break;
@@ -2296,6 +2348,7 @@ export function createSwitchProxy({
       continuityPolicy: req.headers['x-switch-continuity-policy'] || '',
       sessionAffinityKey: String(req.headers['x-switch-session-id'] || (lane.sessionAffinity && payload.prompt_cache_key ? payload.prompt_cache_key : '') || '').trim(),
       traceId,
+      client: extractClientLabel(req),
     });
     if (idempotencyScopedKey) {
       if (result.upstreamRes) {
@@ -2479,6 +2532,7 @@ export function createSwitchProxy({
         res.write(`event: error\ndata: ${JSON.stringify({ error: { message: `Stream interrupted on ${target.model}: ${errMsg}`, type: errType, retryable: false } })}\n\n`);
       } finally {
         let malformedToolCall = toolCallWindowExceeded;
+        let streamSyntheticToken = '';
         const tcSummary = toolCallAcc.finalize();
         if (!streamError && tcSummary.calls.length > 0) {
           for (const c of tcSummary.calls) {
@@ -2492,7 +2546,24 @@ export function createSwitchProxy({
             }
             if (c.id) {
               try {
-                toolLedger.recordEmitted({ lineage: reqLineage, lineage_source: reqLineageSource, tool_call_id: c.id, name: c.name, args: c.arguments, strict: true });
+                const rec = toolLedger.recordEmitted({ lineage: reqLineage, lineage_source: reqLineageSource, tool_call_id: c.id, name: c.name, args: c.arguments, strict: true });
+                if (!rawIdempKey && rec && !streamSyntheticToken) {
+                  streamSyntheticToken = idempotencyLedger.deriveSyntheticToken({
+                    lineage: reqLineage,
+                    tool_call_id: c.id,
+                    args_hash: rec.args_hash,
+                  });
+                  idempotencyLedger.begin({
+                    authIdentity: deriveAuthIdentity(req.headers.authorization),
+                    channelId: lane.id,
+                    endpoint: '/v1/chat/completions',
+                    idempotencyKey: streamSyntheticToken,
+                    payload: rawPayload || {},
+                    requestId,
+                    clientDeclared: false,
+                    source: 'tool_ledger',
+                  });
+                }
               } catch (writeErr) {
                 streamError = true;
                 recordEvent('error', `[${laneBase}] tool_ledger_write_failed on ${target.model}: ${writeErr?.message || writeErr}`, { model: target.model, lane: lane.id, requestId, errorClass: 'tool_ledger_write_failed' });
@@ -2500,6 +2571,9 @@ export function createSwitchProxy({
                 break;
               }
             }
+          }
+          if (!streamError && streamSyntheticToken) {
+            res.write(`event: idempotency_token\ndata: ${JSON.stringify({ token: streamSyntheticToken })}\n\n`);
           }
         }
         if (!streamError && tcSummary.malformed.length > 0) {
@@ -2689,17 +2763,26 @@ export function createSwitchProxy({
       return;
     }
 
+    const wrapped = (body && typeof body.config === 'object' && body.config && !Array.isArray(body.config)) ? body.config : {};
+    const bodyLanes = Array.isArray(body.lanes)
+      ? body.lanes
+      : Array.isArray(wrapped.lanes)
+        ? wrapped.lanes
+        : config.lanes;
     const rawCandidate = {
       schemaVersion: 2,
-      defaultCooldownMs: body.defaultCooldownMs ?? config.defaultCooldownMs,
-      cooldownOn503: body.cooldownOn503 ?? config.cooldownOn503,
-      cooldown503Ms: body.cooldown503Ms ?? config.cooldown503Ms,
-      maxEvents: body.maxEvents ?? config.maxEvents,
-      providers: Array.isArray(body.providers) ? body.providers : config.providers,
-      localFallback: body.localFallback ?? config.localFallback,
-      alerts: body.alerts ?? config.alerts,
-      lanes: Array.isArray(body.lanes) ? body.lanes : config.lanes,
-      taskRules: Array.isArray(body.taskRules) ? body.taskRules : config.taskRules,
+      defaultCooldownMs: body.defaultCooldownMs ?? wrapped.defaultCooldownMs ?? config.defaultCooldownMs,
+      quotaCooldownMs: body.quotaCooldownMs ?? wrapped.quotaCooldownMs ?? config.quotaCooldownMs,
+      maxQuotaCooldownMs: body.maxQuotaCooldownMs ?? wrapped.maxQuotaCooldownMs ?? config.maxQuotaCooldownMs,
+      cooldownOn503: body.cooldownOn503 ?? wrapped.cooldownOn503 ?? config.cooldownOn503,
+      cooldown503Ms: body.cooldown503Ms ?? wrapped.cooldown503Ms ?? config.cooldown503Ms,
+      maxEvents: body.maxEvents ?? wrapped.maxEvents ?? config.maxEvents,
+      providers: Array.isArray(body.providers) ? body.providers : (Array.isArray(wrapped.providers) ? wrapped.providers : config.providers),
+      localFallback: body.localFallback ?? wrapped.localFallback ?? config.localFallback,
+      alerts: body.alerts ?? wrapped.alerts ?? config.alerts,
+      admission: body.admission ?? wrapped.admission ?? config.admission,
+      lanes: bodyLanes,
+      taskRules: Array.isArray(body.taskRules) ? body.taskRules : (Array.isArray(wrapped.taskRules) ? wrapped.taskRules : config.taskRules),
     };
 
     const nextSecretsPreview = { ...secrets };
@@ -3103,6 +3186,20 @@ export function createSwitchProxy({
     if (req.method === 'GET' && (urlPath === '/api/health' || urlPath === '/health')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(buildHealthPayload()));
+      return;
+    }
+    if (req.method === 'GET' && urlPath === '/api/config') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        config: {
+          ...config,
+          alerts: {
+            ...config.alerts,
+            hasSmtpPass: Boolean(secrets.SMTP_PASS),
+            maskedSmtpPass: maskSecret(secrets.SMTP_PASS),
+          },
+        },
+      }));
       return;
     }
     if (req.method === 'POST' && urlPath === '/api/config') {
@@ -3572,7 +3669,7 @@ ${V3_TOP_BAR}
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v3.0.0</span>
+          <span id="app-version" class="badge">v3.1.0</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -3585,7 +3682,7 @@ ${V3_TOP_BAR}
           <span class="badge"><span class="dot"></span> <span id="active-model-badge">Running: -</span></span>
         </div>
         <div class="header-actions">
-          <button type="button" class="action-btn primary-action" onclick="openConfigModal()">&#9881; Patch Panel</button>
+          <button type="button" class="action-btn primary-action" onclick="openConfigModal()" title="Full settings modal: providers, API keys, SMTP alerts, rules &amp; defaults">&#9881; Full Config</button>
           <button type="button" class="action-btn test-action" onclick="openTestModal()">Test Models</button>
           <button type="button" class="action-btn warn-action" onclick="resetCooldowns()">Clear Cooldowns</button>
         </div>
@@ -3992,7 +4089,7 @@ ${V3_MARKUP}
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '3.0.0');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '3.1.0');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';
@@ -4222,6 +4319,29 @@ ${V3_MARKUP}
       if (!ev || !ev.inspect) return;
       currentInspectEv = ev;
       const ins = ev.inspect;
+      if (typeof window.v3OpenInspector === 'function') {
+        window.v3OpenInspector({
+          laneId: ins.laneId,
+          laneLabel: ins.laneLabel,
+          lane: ev.lane || ins.laneId,
+          matchedBy: ev.matchedBy || '',
+          model: ins.model || ev.model || '',
+          status: ins.status || ev.status || 200,
+          ms: ins.ms ?? ev.ms,
+          tokens: ins.tokens,
+          attempts: ev.attempts || [],
+          degraded: Boolean(ev.degraded),
+          degradedReason: ev.degradedReason || '',
+          continuity: ev.continuity || '',
+          continuityReason: ev.continuityReason || '',
+          traceId: ev.traceId || '',
+          request: ins.request || '',
+          response: ins.response || '',
+          rawPayload: ins.rawPayload,
+          client: ev.client || '',
+        });
+        return;
+      }
       const hintTxt = ins.taskHint && ins.taskHint.toLowerCase() !== String(ins.laneId || '').toLowerCase() ? ' · ' + ins.taskHint : '';
       document.getElementById('inspect-meta').textContent = (ins.laneLabel || ins.laneId || '') + hintTxt + ' · ' + (ins.model || '-') + ' · HTTP ' + (ins.status || 200) + ' · ' + (ins.ms != null ? ins.ms + 'ms' : '-');
       document.getElementById('inspect-req').textContent = ins.request || '(empty)';

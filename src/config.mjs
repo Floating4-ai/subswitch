@@ -567,12 +567,30 @@ export function normalizeConfig(raw = {}) {
     : [];
   const lf = raw.localFallback && typeof raw.localFallback === 'object' ? raw.localFallback : {};
   const al = raw.alerts && typeof raw.alerts === 'object' ? raw.alerts : {};
+  const rawAdm = raw.admission && typeof raw.admission === 'object' && !Array.isArray(raw.admission) ? raw.admission : {};
+  const toNonNegInt = (v, fb = 0) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : fb);
+  const admission = {
+    maxGlobal: toNonNegInt(rawAdm.maxGlobal, 0),
+    maxStream: toNonNegInt(rawAdm.maxStream, 0),
+    maxNonStream: toNonNegInt(rawAdm.maxNonStream, 0),
+    maxPerChannel: toNonNegInt(rawAdm.maxPerChannel, 0),
+    maxQueueDepth: toNonNegInt(rawAdm.maxQueueDepth, 0),
+    maxQueueWaitMs: Number.isFinite(Number(rawAdm.maxQueueWaitMs)) && Number(rawAdm.maxQueueWaitMs) >= 0
+      ? Math.round(Number(rawAdm.maxQueueWaitMs))
+      : 1000,
+  };
 
   return {
     schemaVersion: 2,
     defaultCooldownMs: Number.isFinite(Number(raw.defaultCooldownMs)) && Number(raw.defaultCooldownMs) >= 1000
       ? Number(raw.defaultCooldownMs)
       : 60_000,
+    quotaCooldownMs: Number.isFinite(Number(raw.quotaCooldownMs)) && Number(raw.quotaCooldownMs) >= 1000
+      ? Math.round(Number(raw.quotaCooldownMs))
+      : 3_600_000,
+    maxQuotaCooldownMs: Number.isFinite(Number(raw.maxQuotaCooldownMs)) && Number(raw.maxQuotaCooldownMs) >= 1000
+      ? Math.round(Number(raw.maxQuotaCooldownMs))
+      : 86_400_000,
     cooldownOn503: raw.cooldownOn503 !== false,
     cooldown503Ms: Number.isFinite(Number(raw.cooldown503Ms)) && Number(raw.cooldown503Ms) >= 1000
       ? Math.min(3_600_000, Math.round(Number(raw.cooldown503Ms)))
@@ -607,6 +625,7 @@ export function normalizeConfig(raw = {}) {
     },
     lanes,
     taskRules,
+    admission,
     modelCapabilities: normalizeModelCapabilities(raw.modelCapabilities),
   };
 }
@@ -844,7 +863,7 @@ export function migrateLegacyEnvToConfig(env = {}) {
   });
 }
 
-export function loadOrMigrateConfig({ configFilePath, fileEnv }) {
+export function loadOrMigrateConfig({ configFilePath, fileEnv, dryRun = false }) {
   const existing = readJsonFile(configFilePath, null);
   if (existing && typeof existing === 'object' && Array.isArray(existing.lanes)) {
     return { config: normalizeConfig(existing), migrated: false, created: false };
@@ -852,6 +871,8 @@ export function loadOrMigrateConfig({ configFilePath, fileEnv }) {
   const mergedEnv = { ...process.env, ...fileEnv };
   const isLegacy = hasLegacyEnv(mergedEnv);
   const config = isLegacy ? migrateLegacyEnvToConfig(mergedEnv) : buildDefaultConfig();
-  writeJsonFile(configFilePath, config);
+  if (!dryRun) {
+    writeJsonFile(configFilePath, config);
+  }
   return { config, migrated: isLegacy, created: !isLegacy };
 }
