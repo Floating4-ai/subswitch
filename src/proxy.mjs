@@ -4149,7 +4149,7 @@ ${V3_MARKUP}
       <div class="card"><div class="stat-label">Next Up (Default)</div><div class="stat-value kpi-model" id="stat-active">-</div></div>
       <div class="card"><div class="stat-label">Total Requests</div><div class="stat-value" id="stat-total">0</div></div>
       <div class="card"><div class="stat-label">Rate Limits (429)</div><div class="stat-value" id="stat-429">0</div></div>
-      <div class="card"><div class="stat-label">Failovers</div><div class="stat-value" id="stat-failovers">0</div></div>
+      <div class="card"><div class="stat-label">Requests rescued</div><div class="stat-value" id="stat-failovers">0</div></div>
     </div>
 
     <div class="row" style="justify-content:space-between;">
@@ -4212,6 +4212,7 @@ ${V3_MARKUP}
         <button type="button" class="secondary" onclick="saveInspectedAsPreset()">Save as Test Preset</button>
         <button type="button" class="secondary" onclick="copyInspectedAsCurl(this)">Copy as curl</button>
         <button type="button" class="secondary" onclick="exportInspectedJsonl()">Export JSONL</button>
+        <button type="button" class="secondary" onclick="exportInspectedCsv()">Export CSV</button>
         <span class="sub" id="save-preset-msg"></span>
       </div>
     </div>
@@ -4383,7 +4384,14 @@ ${V3_MARKUP}
         b.classList.toggle('active', b.dataset.v === tab);
       });
     }
-    let eventFilter = 'all';
+    let eventFilter = (() => { try { return new URLSearchParams(window.location.search).get('filter') || JSON.parse(localStorage.getItem('subswitch_saved_view_v1') || '{}').filter || 'all'; } catch { return 'all'; } })();
+    let clientFilter = (() => { try { return new URLSearchParams(window.location.search).get('client') || JSON.parse(localStorage.getItem('subswitch_saved_view_v1') || '{}').client || ''; } catch { return ''; } })();
+    let affinityFilter = (() => { try { return new URLSearchParams(window.location.search).get('affinity') || JSON.parse(localStorage.getItem('subswitch_saved_view_v1') || '{}').affinity || ''; } catch { return ''; } })();
+    function persistLiveFilters() {
+      if (window.v3SaveView) window.v3SaveView({ filter: eventFilter, client: clientFilter, affinity: affinityFilter });
+    }
+    function setClientFilter(c) { clientFilter = c === clientFilter ? '' : (c || ''); persistLiveFilters(); if (lastHealth) render(lastHealth); }
+    function setAffinityFilter(a) { affinityFilter = a === affinityFilter ? '' : (a || ''); persistLiveFilters(); if (lastHealth) render(lastHealth); }
     let monitorMode = 'stream';
     function setMonitorMode(m) {
       const bs = document.getElementById('mon-mode-stream');
@@ -4654,16 +4662,25 @@ ${V3_MARKUP}
         }
       }
 
+      const uniqueClients = Array.from(new Set((data.recentEvents || []).map(ev => ev.client).filter(Boolean)));
       const filterBtns = [
-        ['all', 'All'], ['success', '200 OK'], ['issues', 'Failovers & Errors'],
+        ['all', 'All'], ['success', '200 OK'], ['issues', 'Requests rescued & Errors'],
         ...data.lanes.map(l => ['lane:' + l.id, l.label])
       ];
+      const clientBtns = uniqueClients.map(c =>
+        '<button type="button" class="filter-btn ' + (clientFilter === c ? 'active' : '') + '" data-c="' + esc(c) + '" onclick="setClientFilter(this.dataset.c)">client: ' + esc(c) + '</button>'
+      ).join('');
+      const affBtns = ['hit', 'miss', 'broken'].map(a =>
+        '<button type="button" class="filter-btn ' + (affinityFilter === a ? 'active' : '') + '" data-a="' + esc(a) + '" onclick="setAffinityFilter(this.dataset.a)">affinity: ' + a + '</button>'
+      ).join('');
       document.getElementById('event-filter-bar').innerHTML = filterBtns.map(([id, lbl]) =>
         '<button type="button" class="filter-btn ' + (eventFilter === id ? 'active' : '') + '" data-f="' + esc(id) + '" onclick="setEventFilter(this.dataset.f)">' + esc(lbl) + '</button>'
-      ).join('');
+      ).join('') + clientBtns + affBtns;
 
-      const labelMap = { success:'200 OK', request:'200 OK', rate_limit:'429 LIMIT', failover:'FAILOVER', recovery:'READY', error:'ERROR', config:'CONFIG', startup:'START' };
+      const labelMap = { success:'200 OK', request:'200 OK', rate_limit:'429 LIMIT', failover:'RESCUED', recovery:'READY', error:'ERROR', config:'CONFIG', startup:'START' };
       const filtered = (data.recentEvents || []).filter(ev => {
+        if (clientFilter && ev.client !== clientFilter) return false;
+        if (affinityFilter && ev.affinity !== affinityFilter) return false;
         if (eventFilter === 'success') return ev.type === 'success' || ev.type === 'request';
         if (eventFilter === 'issues') return ev.type === 'failover' || ev.type === 'rate_limit' || ev.type === 'error';
         if (eventFilter.startsWith('lane:')) return ev.lane === eventFilter.slice(5);
@@ -4698,10 +4715,14 @@ ${V3_MARKUP}
       } else {
         document.getElementById('events-list').innerHTML = filtered.map(ev => {
           const hasIns = Boolean(ev.inspect);
+          const clientChip = ev.client ? ' <span class="badge" style="margin-left:6px;background:#1e293b;color:#cbd5e1;border:1px solid #334155;">' + esc(ev.client) + '</span>' : '';
+          const qwLabel = ev.quotaWindow === 'daily' ? 'daily quota reset' : (ev.quotaWindow === 'minute' ? 'per-minute' : '');
+          const qwPill = ev.type === 'rate_limit' && qwLabel ? ' <span class="v3-qw-pill">' + qwLabel + '</span>' : '';
+          const affBadge = ev.affinity ? ' <span class="v3-aff-badge v3-aff-' + esc(ev.affinity) + '" title="Session affinity: ' + esc(ev.affinity) + '">affinity: ' + esc(ev.affinity) + '</span>' : '';
           return '<div class="event">'
             + '<span class="event-time">' + new Date(ev.timestamp).toLocaleTimeString() + '</span>'
             + '<span class="tag ' + esc(ev.type) + '">' + esc(labelMap[ev.type] || ev.type) + '</span>'
-            + '<span style="flex:1;">' + esc(ev.message) + '</span>'
+            + '<span style="flex:1;">' + esc(ev.message) + clientChip + qwPill + affBadge + '</span>'
             + (hasIns ? '<button type="button" class="mini inspect-btn" aria-label="Inspect request ' + esc(String(ev.requestId || ev.id).slice(0, 8)) + ' on ' + esc(ev.lane || 'default') + '" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
             + '</div>';
         }).join('');
@@ -4835,6 +4856,31 @@ ${V3_MARKUP}
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = 'subswitch-events.jsonl';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    function exportInspectedCsv() {
+      const events = (lastHealth?.recentEvents || []).map(ev => ({
+        ts: ev.timestamp,
+        requestId: ev.requestId || ev.id,
+        channel: ev.lane || ev.inspect?.laneId || '',
+        client: ev.client || '',
+        affinity: ev.affinity || '',
+        quotaWindow: ev.quotaWindow || '',
+        matchedBy: ev.matchedBy || '',
+        model: ev.model || ev.inspect?.model || '',
+        status: ev.inspect?.status || ev.status || '',
+        latencyMs: ev.ms || ev.inspect?.ms || '',
+        degraded: Boolean(ev.degraded),
+        degradedReason: ev.degradedReason || '',
+        type: ev.type,
+        message: ev.message,
+      }));
+      const csv = window.v3ToCsv ? window.v3ToCsv(events) : '';
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'subswitch-events.csv';
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }

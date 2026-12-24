@@ -56,6 +56,18 @@ export function explainRequest(record) {
     parts.push(`Served by ${winner}${metrics.length ? ` (${metrics.join(', ')})` : ''}.`);
   }
 
+  const client = String(record.client || record['x-switch-client'] || '').trim();
+  if (client) {
+    parts.push(`Client: ${client}.`);
+  }
+
+  const cachedTok = Number(record.cachedTokens ?? record.cacheReadTokens ?? record.usage?.cache_read_input_tokens ?? 0);
+  if (Number.isFinite(cachedTok) && cachedTok > 0) {
+    const saved = Number(record.cacheSavingsUsd ?? record.estimatedCacheSavingsUsd ?? NaN);
+    const savedText = Number.isFinite(saved) && saved >= 0 ? ` (est. $${saved.toFixed(4)} saved)` : '';
+    parts.push(`Cached: ${Math.round(cachedTok)} tokens${savedText}.`);
+  }
+
   const deg = record.degradedReason || record.continuityReason || '';
   if (record.degraded && deg) {
     parts.push(`Degraded: ${deg}.`);
@@ -66,7 +78,37 @@ export function explainRequest(record) {
   return parts.length > 0 ? parts.join(' ') : 'Request recorded.';
 }
 
+/**
+ * Pure RFC 4180 CSV serializer for event/aggregate exports.
+ */
+export function toCsv(rows = [], columns = null) {
+  const list = Array.isArray(rows) ? rows : [];
+  const escapeCell = (val) => {
+    const s = val === null || val === undefined
+      ? ''
+      : (typeof val === 'object' ? JSON.stringify(val) : String(val));
+    if (/[",\r\n]/.test(s)) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+  if (list.length === 0) {
+    return Array.isArray(columns) && columns.length > 0 ? `${columns.map(escapeCell).join(',')}\n` : '';
+  }
+  const cols = Array.isArray(columns) && columns.length > 0
+    ? columns
+    : Array.from(new Set(list.flatMap((r) => (r && typeof r === 'object' ? Object.keys(r) : []))));
+  const header = cols.map(escapeCell).join(',');
+  const body = list.map((r) => cols.map((c) => escapeCell(r ? r[c] : '')).join(','));
+  return `${[header, ...body].join('\n')}\n`;
+}
+
 export const V3_STYLES = `
+.v3-aff-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 7px; font-size: 0.72rem; font-weight: 600; margin-left: 6px; }
+.v3-aff-hit { background: rgba(52, 211, 153, 0.14); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.4); }
+.v3-aff-miss { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); }
+.v3-aff-broken { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.55); }
+.v3-qw-pill { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 7px; font-size: 0.71rem; margin-left: 6px; background: rgba(251, 191, 36, 0.14); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.4); }
 /* SUB/SWITCH v3.0 — Native Matte Charcoal + Coral-Red Theme */
 @media (prefers-color-scheme: light) {
   body.v3-respect-scheme { --bg:#f6f7f9; --card:#ffffff; --border:#d8dde6; --text:#111827; --muted:#5b6472; }
@@ -348,7 +390,39 @@ export const V3_SCRIPT = `
 <script>
 (() => {
   const explainRequest = ${explainRequest.toString()};
+  const toCsv = ${toCsv.toString()};
   window.v3ExplainRequest = explainRequest;
+  window.v3ToCsv = toCsv;
+
+  const V3_VIEW_STORAGE_KEY = 'subswitch_saved_view_v1';
+  function v3ReadSavedView() {
+    let stored = {};
+    try { stored = JSON.parse(localStorage.getItem(V3_VIEW_STORAGE_KEY) || '{}') || {}; } catch {}
+    try {
+      const qs = new URLSearchParams(window.location.search || '');
+      for (const k of ['filter', 'client', 'affinity', 'ledgerState', 'orphans']) {
+        if (qs.has(k)) stored[k] = qs.get(k);
+      }
+    } catch {}
+    return stored;
+  }
+  function v3SaveView(patch = {}) {
+    const cur = { ...v3ReadSavedView(), ...patch };
+    try { localStorage.setItem(V3_VIEW_STORAGE_KEY, JSON.stringify(cur)); } catch {}
+    try {
+      const url = new URL(window.location.href);
+      for (const [k, v] of Object.entries(cur)) {
+        if (v === '' || v === null || v === undefined || v === 'false' || v === false || v === 'all') {
+          url.searchParams.delete(k);
+        } else {
+          url.searchParams.set(k, String(v));
+        }
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {}
+  }
+  window.v3SaveView = v3SaveView;
+  window.v3ReadSavedView = v3ReadSavedView;
   let v3LastInspect = null;
   let v3KeyPrefix = '';
   let v3UndoTimer = null;
@@ -773,7 +847,10 @@ export const V3_SCRIPT = `
           + '<button type="button" class="v3-pill-test" onclick="v3TestTarget(\\'' + safeM + '\\')" aria-label="Test ' + escHtml(m) + '">Test</button>'
           + '</span>';
       }).join(' <span class="v3-muted" style="margin:0;">→</span> ');
-      return '<div style="padding:10px 0;border-bottom:1px solid var(--border);"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;"><strong>' + escHtml(l.label || l.id) + '</strong> <span class="v3-muted" style="margin:0;">(' + escHtml(l.id) + ' · ' + escHtml(l.strategy || 'auto') + ')</span>' + spark + '</div><div class="v3-pill-row">' + (pills || '<span class="v3-muted">Empty chain</span>') + '</div><div class="v3-muted" style="margin:0;">' + preview + '</div></div>';
+      const costPrev = l.costPreview && Number.isFinite(Number(l.costPreview.minUsd)) && Number.isFinite(Number(l.costPreview.maxUsd))
+        ? ' · est. $' + Number(l.costPreview.minUsd).toFixed(4) + '–$' + Number(l.costPreview.maxUsd).toFixed(4) + ' for this request'
+        : '';
+      return '<div style="padding:10px 0;border-bottom:1px solid var(--border);"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;"><strong>' + escHtml(l.label || l.id) + '</strong> <span class="v3-muted" style="margin:0;">(' + escHtml(l.id) + ' · ' + escHtml(l.strategy || 'auto') + costPrev + ')</span>' + spark + '</div><div class="v3-pill-row">' + (pills || '<span class="v3-muted">Empty chain</span>') + '</div><div class="v3-muted" style="margin:0;">' + preview + '</div></div>';
     }).join('');
     updateDiffBar();
     v3RenderAdvancedRoutes();
@@ -851,8 +928,11 @@ export const V3_SCRIPT = `
   window.v3LoadLedger = async () => {
     const box = document.getElementById('v3-sys-ledger');
     if (!box) return;
-    const st = document.getElementById('v3-ledger-filter')?.value || '';
-    const orphans = document.getElementById('v3-ledger-orphans')?.checked;
+    const stEl = document.getElementById('v3-ledger-filter');
+    const orphEl = document.getElementById('v3-ledger-orphans');
+    const st = stEl?.value || '';
+    const orphans = Boolean(orphEl?.checked);
+    v3SaveView({ ledgerState: st, orphans: orphans ? 'true' : '' });
     const qs = new URLSearchParams();
     if (orphans) { qs.set('state', 'EMITTED'); qs.set('olderThanMs', '120000'); }
     else if (st) qs.set('state', st);
@@ -906,7 +986,19 @@ export const V3_SCRIPT = `
 
   window.v3OpenInspector = (rec) => {
     v3LastInspect = rec || {};
-    document.getElementById('v3-inspect-sentence').textContent = explainRequest(v3LastInspect);
+    const sentenceEl = document.getElementById('v3-inspect-sentence');
+    if (sentenceEl) {
+      const aff = String(v3LastInspect.affinity || v3LastInspect['x-switch-affinity'] || '').toLowerCase();
+      const affTips = {
+        hit: 'Session affinity pinned and reused the same cache-warm target.',
+        miss: 'No matching affinity pin was found; routed normally.',
+        broken: 'Pinned target was unavailable or cooling; failed over to another target.',
+      };
+      const affBadge = aff && affTips[aff]
+        ? ' <span class="v3-aff-badge v3-aff-' + escHtml(aff) + '" title="' + escHtml(affTips[aff]) + '">affinity: ' + escHtml(aff) + '</span>'
+        : '';
+      sentenceEl.innerHTML = escHtml(explainRequest(v3LastInspect)) + affBadge;
+    }
     document.getElementById('v3-inspect-raw').textContent = JSON.stringify(v3LastInspect, null, 2);
     v3InspectorTab('timeline', document.querySelector('#v3-inspector-drawer [role="tab"]'));
     document.getElementById('v3-drawer-backdrop').classList.add('open');
