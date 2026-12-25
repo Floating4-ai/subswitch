@@ -75,6 +75,23 @@ export function explainRequest(record) {
     parts.push(`Continuity: ${record.continuity}${deg ? ` (${deg})` : ''}.`);
   }
 
+  const cb = record.costBreakdown;
+  if (cb && Number.isFinite(Number(cb.attemptCostUsd))) {
+    const aCost = Number(cb.attemptCostUsd || 0).toFixed(4);
+    const cCost = Number(cb.chainTotalCostUsd ?? cb.attemptCostUsd ?? 0).toFixed(4);
+    const abCost = Number(cb.abandonedCostUsd || 0).toFixed(4);
+    parts.push(`est. $${aCost} this attempt · $${cCost} chain total · $${abCost} abandoned.`);
+  }
+
+  const isFailoverRecord = record.type === 'failover' || failed.length > 0;
+  if (isFailoverRecord && record.cpr_score !== null && record.cpr_score !== undefined && Number.isFinite(Number(record.cpr_score))) {
+    const cprScore = Number(record.cpr_score);
+    const cprThresh = Number.isFinite(Number(record.cpr_threshold)) ? Number(record.cpr_threshold) : 0.5;
+    const cprOutcome = record.cpr_outcome || (cprScore >= cprThresh ? 'preserved' : 'degraded');
+    const cloMs = Math.round(Number(record.cloMs || 0));
+    parts.push(`Continuity heuristic: ${cprOutcome} (score ${cprScore.toFixed(2)}) · +${cloMs}ms overhead.`);
+  }
+
   return parts.length > 0 ? parts.join(' ') : 'Request recorded.';
 }
 
@@ -964,7 +981,7 @@ export const V3_SCRIPT = `
     const qEl = document.getElementById('v3-sys-queue');
     if (qEl) qEl.textContent = 'In-flight global=' + adm.inFlight.global + ' (stream=' + adm.inFlight.stream + ', non-stream=' + adm.inFlight.nonStream + ') · queueDepth=' + adm.queueDepth + ' · shedCount=' + adm.shedCount;
     const cEl = document.getElementById('v3-sys-config');
-    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '3.4.0') + ' · Node: ' + (d.system?.nodeVersion || d.system?.node || '');
+    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '3.5.0') + ' · Node: ' + (d.system?.nodeVersion || d.system?.node || '');
     v3RenderMetricsPanel(d);
   }
 
@@ -998,14 +1015,15 @@ export const V3_SCRIPT = `
       ['Requests', totalReq, v3DeltaText(totalReq, prev.totalReq), spark],
       ['Success rate', successRate.toFixed(1) + '%', v3DeltaText(successRate, prev.successRate, '%'), ''],
       ['Requests rescued', rescued, v3DeltaText(rescued, prev.rescued), ''],
-      ['Estimated spend', '$' + spend.toFixed(4), v3DeltaText(spend, prev.spend), ''],
+      ['Cost per success', '$' + Number(ms.costPerSuccessUsd || 0).toFixed(4), v3DeltaText(Number(ms.costPerSuccessUsd || 0), prev.cps) + ' · total $' + spend.toFixed(4), ''],
       ['p95 TTFT', p95 + 'ms', v3DeltaText(p95, prev.p95, 'ms'), spark],
       ['Cache hit rate', hitPct.toFixed(1) + '%', v3DeltaText(hitPct, prev.hitPct, '%'), ''],
+      ['Continuity', ms.cprRate !== null && ms.cprRate !== undefined ? (Number(ms.cprRate) * 100).toFixed(1) + '%' : 'n/a', 'CLO median ' + Math.round(Number(ms.cloMedianMs || 0)) + 'ms', v3SparklineSvg((ms.cprSparkline || []).map((v) => Number(v) * 100))],
     ];
     cardsEl.innerHTML = cards.map(([lbl, val, delta, sp]) =>
       '<div class="v3-metric-card"><div class="v3-metric-label">' + escHtml(lbl) + '</div><div class="v3-metric-val">' + escHtml(String(val)) + '</div><div class="v3-metric-delta">' + escHtml(delta) + '</div>' + sp + '</div>'
     ).join('');
-    v3PrevHeadline = { totalReq, successRate, rescued, spend, p95, hitPct };
+    v3PrevHeadline = { totalReq, successRate, rescued, spend, cps: Number(ms.costPerSuccessUsd || 0), p95, hitPct };
 
     if (histEl) {
       const h = ms.latencyHistogram || { buckets: [], maxCount: 0, count: 0 };

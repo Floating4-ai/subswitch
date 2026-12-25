@@ -150,7 +150,7 @@ test('v3.3 UI contract: System Metrics panel, 6 headline cards, /metrics link, E
   assert.ok(V3_MARKUP.includes('v3ExportExploreCsv()'));
   assert.ok(V3_SCRIPT.includes('Success rate'));
   assert.ok(V3_SCRIPT.includes('Requests rescued'));
-  assert.ok(V3_SCRIPT.includes('Estimated spend'));
+  assert.ok(V3_SCRIPT.includes('Cost per success'));
   assert.ok(V3_SCRIPT.includes('p95 TTFT'));
   assert.ok(V3_SCRIPT.includes('Cache hit rate'));
   assert.ok(V3_SCRIPT.includes('Cost per Route'));

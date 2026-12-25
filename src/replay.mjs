@@ -35,11 +35,53 @@ function computeChannelContextFloor(config, lane) {
 }
 
 /**
+ * Evaluate decisionMatch strictly from a captured record's decision.inputs snapshot
+ * without consulting live server state.
+ */
+function evaluateDecisionFromInputs(decision) {
+  if (!decision || typeof decision !== 'object') return true;
+  const inputs = decision.inputs && typeof decision.inputs === 'object' ? decision.inputs : null;
+  if (!inputs) return true;
+
+  const expectedModel = decision.selected?.model ? String(decision.selected.model) : null;
+  const expectedStrategy = decision.strategy ? String(decision.strategy) : null;
+  const recordedStrategy = inputs.strategy?.name ? String(inputs.strategy.name) : null;
+  const strategyMatch = !expectedStrategy || !recordedStrategy || expectedStrategy === recordedStrategy;
+
+  const cooldowns = Array.isArray(inputs.cooldowns) ? inputs.cooldowns : [];
+  const coolingModels = new Set();
+  for (const cd of cooldowns) {
+    const parts = String(cd?.key || '').split('|');
+    if (parts.length >= 2 && (Number(cd?.remainingSeconds) || 0) > 0) {
+      coolingModels.add(parts[1]);
+    }
+  }
+
+  const candidates = Array.isArray(inputs.candidates) ? inputs.candidates : [];
+  let replayedModel = null;
+  for (const c of candidates) {
+    if (!c || typeof c !== 'object') continue;
+    const status = String(c.status || '').toLowerCase();
+    const skipped = Boolean(c.skipReason) || (status && status !== 'eligible' && status !== 'ready');
+    if (skipped) continue;
+    const modelName = String(c.model || '');
+    const qualified = c.provider && modelName && !modelName.includes(':') ? `${c.provider}:${modelName}` : modelName;
+    if (coolingModels.has(modelName) || coolingModels.has(qualified)) continue;
+    replayedModel = modelName;
+    break;
+  }
+
+  const modelMatch = !expectedModel || replayedModel === expectedModel;
+  const cooldownsValid = Array.isArray(inputs.cooldowns);
+  return Boolean(modelMatch && strategyMatch && cooldownsValid);
+}
+
+/**
  * Offline replay of captured JSONL request records against a SUB/SWITCH config.
  * Makes zero network calls and never mutates config/state.
  *
  * Accepts lines from `LOG_FORMAT=jsonl`, Monitor Export JSONL, or synthetic fixtures:
- * `{ path?, pathLaneId?, headers?, body?, requestBody?, channel?, expectedChannel?, requestId? }`
+ * `{ path?, pathLaneId?, headers?, body?, requestBody?, channel?, expectedChannel?, requestId?, decision? }`
  */
 export function replayJsonlRecords(config, jsonlText, { bypassedModels = new Set() } = {}) {
   const lines = String(jsonlText || '').split(/\r?\n/);
@@ -64,7 +106,7 @@ export function replayJsonlRecords(config, jsonlText, { bypassedModels = new Set
     }
 
     const routePath = String(rec.path || '');
-    const pathMatch = routePath.match(/^\/(?:v1\/)?lanes\/([^/]+)\/chat\/completions$/);
+    const pathMatch = routePath.match(/^\/(?:v1\/)?lanes\/([^/]+)\/(?:chat\/completions|messages|responses)$/);
     const pathLaneId = pathMatch
       ? decodeURIComponent(pathMatch[1])
       : String(rec.pathLaneId || '');
@@ -72,7 +114,7 @@ export function replayJsonlRecords(config, jsonlText, { bypassedModels = new Set
       ? rec.body
       : (rec.requestBody && typeof rec.requestBody === 'object' ? rec.requestBody : {});
     const headers = (rec.headers && typeof rec.headers === 'object') ? rec.headers : {};
-    const expectedChannel = String(rec.expectedChannel || rec.channel || '').trim() || null;
+    const expectedChannel = String(rec.expectedChannel || rec.channel || rec.lane || '').trim() || null;
 
     const route = resolveRoute(
       config,
@@ -105,7 +147,8 @@ export function replayJsonlRecords(config, jsonlText, { bypassedModels = new Set
 
     const selectedId = route.selectedChannel ? route.selectedChannel.id : null;
     const channelMatch = expectedChannel ? selectedId === expectedChannel : true;
-    if (channelMatch) matched += 1;
+    const decisionMatch = evaluateDecisionFromInputs(rec.decision);
+    if (channelMatch && decisionMatch) matched += 1;
     else mismatched += 1;
 
     const firstReady = (route.candidateChain || []).find((c) => !c.bypassed && c.compatible) || null;
@@ -116,6 +159,7 @@ export function replayJsonlRecords(config, jsonlText, { bypassedModels = new Set
       matchedBy: route.matchedBy,
       expectedChannel,
       channelMatch,
+      decisionMatch,
       contextFloor: route.selectedChannel ? computeChannelContextFloor(config, route.selectedChannel) : null,
       firstReadyCandidate: firstReady ? firstReady.model : null,
       capabilities: route.capabilities,

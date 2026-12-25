@@ -103,6 +103,7 @@ export function createOtlpExporter({
     degradedReason = '',
     clientName = '',
     attempts = [],
+    decision = null,
   } = {}) {
     if (!enabled) return null;
     const traceId = /^[0-9a-f]{32}$/.test(explicitTraceId) ? explicitTraceId : toHexId(16);
@@ -122,6 +123,9 @@ export function createOtlpExporter({
         'subswitch.degraded': Boolean(degraded),
         ...(degradedReason ? { 'subswitch.degraded_reason': degradedReason } : {}),
         ...(clampAgentName(clientName) ? { [GENAI_ATTRS.AGENT_NAME]: clampAgentName(clientName) } : {}),
+        ...(decision?.strategy ? { 'subswitch.decision.strategy': String(decision.strategy) } : {}),
+        ...(decision?.selected?.model ? { 'subswitch.decision.selected_model': String(decision.selected.model) } : {}),
+        ...(decision?.inputs?.affinity?.state ? { 'subswitch.decision.affinity_state': String(decision.inputs.affinity.state) } : {}),
       }),
       status: { code: status >= 500 ? 2 : 1 },
     };
@@ -148,6 +152,7 @@ export function createOtlpExporter({
           [GENAI_ATTRS.OPERATION_NAME]: 'chat',
           ...(Number.isFinite(att?.ttftMs) ? { [GENAI_ATTRS.TTFT_MS]: att.ttftMs } : {}),
           ...(Number.isFinite(att?.tpotMs) ? { [GENAI_ATTRS.TPOT_MS]: att.tpotMs } : {}),
+          // Any credential-like attribute MUST come from deriveCredentialId or safeCredentialId, never raw config.
           'subswitch.credential_id': att?.credentialId || '',
           'http.status_code': att?.status ?? 0,
           'subswitch.error_class': att?.errorClass || '',

@@ -1,5 +1,45 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const SAFE_LABEL_RE = /^[a-z][a-z0-9._-]{0,23}$/i;
+export const KEY_PREFIX_RE = /^(sk-|sk_|gsk_|sk-ant-|sk-or-|AIza|cf-|hf_|glpat-)/i;
+
+function hashCredentialMaterial(val) {
+  return `k_${crypto.createHash('sha256').update(String(val)).digest('hex').slice(0, 8)}`;
+}
+
+/**
+ * Layer 2 sanitizer: preserve safe operator labels, hash everything else deterministically.
+ */
+export function safeCredentialId(val) {
+  const s = String(val || '').trim();
+  if (!s) return 'default';
+  if (SAFE_LABEL_RE.test(s) && !KEY_PREFIX_RE.test(s)) return s;
+  return hashCredentialMaterial(s);
+}
+
+/**
+ * Layer 1 credential ID derivation: explicit IDs go through safeCredentialId();
+ * raw API keys always hash to k_<sha256[:8]>.
+ */
+export function deriveCredentialId(apiKey, explicitId = '') {
+  const cleanId = String(explicitId || '').trim();
+  if (cleanId) return safeCredentialId(cleanId);
+  const raw = String(apiKey || '').trim();
+  if (!raw) return 'default';
+  return hashCredentialMaterial(raw);
+}
+
+/**
+ * Clamp and strip disallowed characters from session affinity keys before logging/export.
+ */
+export function sanitizeAffinityKey(val) {
+  return String(val || '')
+    .replace(/[^a-zA-Z0-9._ -]/g, '')
+    .trim()
+    .slice(0, 64);
+}
 
 export const BUILTIN_PROVIDERS = [
   {

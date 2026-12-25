@@ -87,6 +87,14 @@ export function formatPrometheusMetrics({
   shedTotal = 0,
   ledgerOrphans = 0,
   estimatedCosts = [],
+  costPerSuccess = [],
+  attemptCosts = [],
+  abandonedAttemptCosts = [],
+  failedRequestCosts = [],
+  continuityCpr = [],
+  continuityThresholds = [],
+  continuityOverheadSecondsTotal = [],
+  continuityOverheadSeconds = [],
   ringBufferMax = DEFAULT_RING_BUFFER_MAX,
 } = {}) {
   const lines = [];
@@ -152,6 +160,67 @@ export function formatPrometheusMetrics({
     });
     lines.push(`subswitch_estimated_cost_usd_total${labels} ${Math.max(0, Number(row.usd) || 0).toFixed(6)}`);
   }
+
+  lines.push('# HELP subswitch_cost_per_success_usd Total attempt spend divided by successful requests per route.');
+  lines.push('# TYPE subswitch_cost_per_success_usd gauge');
+  for (const row of costPerSuccess) {
+    const labels = formatLabels({ route: row.route || 'unknown' });
+    lines.push(`subswitch_cost_per_success_usd${labels} ${Math.max(0, Number(row.usd) || 0).toFixed(6)}`);
+  }
+
+  lines.push('# HELP subswitch_attempt_cost_usd_total Cumulative estimated spend across all upstream attempts by outcome.');
+  lines.push('# TYPE subswitch_attempt_cost_usd_total counter');
+  for (const row of attemptCosts) {
+    const labels = formatLabels({
+      route: row.route || 'unknown',
+      provider: row.provider || 'unknown',
+      model: row.model || 'unknown',
+      outcome: row.outcome || 'failed',
+    });
+    lines.push(`subswitch_attempt_cost_usd_total${labels} ${Math.max(0, Number(row.usd) || 0).toFixed(6)}`);
+  }
+
+  lines.push('# HELP subswitch_abandoned_attempt_cost_usd_total Estimated spend on failed/pre-commit-aborted attempts whose request later succeeded on another target.');
+  lines.push('# TYPE subswitch_abandoned_attempt_cost_usd_total counter');
+  for (const row of abandonedAttemptCosts) {
+    const labels = formatLabels({ route: row.route || 'unknown' });
+    lines.push(`subswitch_abandoned_attempt_cost_usd_total${labels} ${Math.max(0, Number(row.usd) || 0).toFixed(6)}`);
+  }
+
+  lines.push('# HELP subswitch_failed_request_cost_usd_total Estimated spend on attempts for requests that fully failed.');
+  lines.push('# TYPE subswitch_failed_request_cost_usd_total counter');
+  for (const row of failedRequestCosts) {
+    const labels = formatLabels({ route: row.route || 'unknown' });
+    lines.push(`subswitch_failed_request_cost_usd_total${labels} ${Math.max(0, Number(row.usd) || 0).toFixed(6)}`);
+  }
+
+  lines.push('# HELP subswitch_continuity_preservation_rate_structural Fraction of failover responses preserving salient tokens from prior turns (structural lexical Jaccard heuristic; see docs/continuity-heuristic.md).');
+  lines.push('# TYPE subswitch_continuity_preservation_rate_structural gauge');
+  for (const row of continuityCpr) {
+    const labels = formatLabels({ route: row.route || 'unknown' });
+    lines.push(`subswitch_continuity_preservation_rate_structural${labels} ${Math.max(0, Math.min(1, Number(row.rate) || 0)).toFixed(4)}`);
+  }
+
+  lines.push('# HELP subswitch_continuity_threshold_info Configured CPR heuristic threshold per route (default 0.5; see docs/continuity-heuristic.md).');
+  lines.push('# TYPE subswitch_continuity_threshold_info gauge');
+  for (const row of continuityThresholds) {
+    const labels = formatLabels({ route: row.route || 'unknown' });
+    lines.push(`subswitch_continuity_threshold_info${labels} ${Math.max(0, Math.min(1, Number(row.threshold ?? 0.5))).toFixed(4)}`);
+  }
+
+  lines.push('# HELP subswitch_continuity_latency_overhead_seconds_total Cumulative measured latency overhead in seconds from failed attempts preceding winning failover attempts.');
+  lines.push('# TYPE subswitch_continuity_latency_overhead_seconds_total counter');
+  for (const row of continuityOverheadSecondsTotal) {
+    const labels = formatLabels({ route: row.route || 'unknown' });
+    lines.push(`subswitch_continuity_latency_overhead_seconds_total${labels} ${Math.max(0, Number(row.seconds) || 0).toFixed(6)}`);
+  }
+
+  renderHistogram(
+    lines,
+    'subswitch_continuity_latency_overhead_seconds',
+    `Measured continuity latency overhead in seconds on failover requests (bounded ring buffer, last ${ringBufferMax} samples).`,
+    continuityOverheadSeconds,
+  );
 
   return `${lines.join('\n')}\n`;
 }

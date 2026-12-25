@@ -14,7 +14,11 @@ import {
   normalizeSlug,
   normalizeOllamaBaseUrl,
   normalizeTestPreset,
+  deriveCredentialId,
+  safeCredentialId,
+  sanitizeAffinityKey,
 } from './config.mjs';
+export { deriveCredentialId, safeCredentialId, sanitizeAffinityKey };
 import { LANE_TEMPLATES } from './templates.mjs';
 import { classifyUpstreamError, ERROR_CLASSES } from './errors.mjs';
 import { resolveRoute, inspectRequestCapabilities, MATCHED_BY } from './router.mjs';
@@ -47,7 +51,7 @@ import {
   createChatToResponsesStreamTranslator,
 } from './responses_ir.mjs';
 
-const APP_VERSION = '3.4.0';
+const APP_VERSION = '3.5.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -547,12 +551,42 @@ export async function probeSseBeforeCommit(upstreamRes, { doStripThought = true,
  * Derive a non-secret credential identifier from an explicit label or short sha256 prefix.
  * Raw API keys are never returned, logged, or persisted.
  */
-export function deriveCredentialId(apiKey, explicitId = '') {
-  const cleanId = String(explicitId || '').trim();
-  if (cleanId) return cleanId;
-  const raw = String(apiKey || '').trim();
-  if (!raw) return 'default';
-  return `k_${crypto.createHash('sha256').update(raw).digest('hex').slice(0, 8)}`;
+export function credentialCooldownKey(target, credId) {
+  const cid = safeCredentialId(credId || target?.credentialId || 'default');
+  return `${target?.baseUrl || ''}|${target?.model || ''}|${cid}`;
+}
+
+export function sanitizeCooldownKey(rawKey) {
+  const s = String(rawKey || '');
+  const idx = s.lastIndexOf('|');
+  if (idx === -1) return s;
+  return `${s.slice(0, idx)}|${safeCredentialId(s.slice(idx + 1))}`;
+}
+
+/**
+ * Redact secret-bearing keys and normalize legacy unsafe credentialId / cooldown key segments.
+ */
+export function redactSecrets(obj) {
+  if (!obj || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) return obj.map(redactSecrets);
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const lower = k.toLowerCase();
+    if (lower === 'authorization' || lower === 'api_key' || lower === 'apikey' || lower.includes('secret') || lower.includes('password') || lower === 'x-api-key') {
+      out[k] = '[REDACTED]';
+    } else if (lower === 'credentialid' && typeof v === 'string') {
+      out[k] = safeCredentialId(v);
+    } else if (lower === 'cooldowns' && Array.isArray(v)) {
+      out[k] = v.map((item) => (
+        item && typeof item === 'object' && typeof item.key === 'string'
+          ? { ...redactSecrets(item), key: sanitizeCooldownKey(item.key) }
+          : redactSecrets(item)
+      ));
+    } else {
+      out[k] = redactSecrets(v);
+    }
+  }
+  return out;
 }
 
 /**
@@ -635,6 +669,95 @@ function safeEqual(a, b) {
 }
 
 /** Create the OpenAI-compatible failover proxy HTTP server and embedded dashboard. */
+export function extractSalientTokens(text) {
+  const snippet = String(text || '').slice(0, 500);
+  const tokens = new Set();
+  if (!snippet) return tokens;
+
+  const quotedRe = /"([^"\\]{2,})"|'([^'\\]{2,})'/g;
+  for (const m of snippet.matchAll(quotedRe)) {
+    const inner = (m[1] ?? m[2] ?? '').trim().toLowerCase();
+    if (inner.length >= 2) tokens.add(inner);
+  }
+  const capRe = /\b[A-Z][A-Za-z]{1,}\b/g;
+  for (const m of snippet.matchAll(capRe)) {
+    tokens.add(m[0].toLowerCase());
+  }
+  const codeIdRe = /[A-Za-z_][A-Za-z0-9_]{3,}/g;
+  for (const m of snippet.matchAll(codeIdRe)) {
+    tokens.add(m[0].toLowerCase());
+  }
+  const numRe = /\b\d{4,}\b/g;
+  for (const m of snippet.matchAll(numRe)) {
+    tokens.add(m[0]);
+  }
+  return tokens;
+}
+
+export function computeStructuralCpr(priorText, answerText, threshold = 0.5) {
+  const thresh = Number.isFinite(Number(threshold)) ? Math.max(0, Math.min(1, Number(threshold))) : 0.5;
+  const setA = extractSalientTokens(priorText);
+  const setB = extractSalientTokens(answerText);
+  if (setA.size === 0 || setB.size === 0) {
+    return {
+      cpr_score: 0,
+      cpr_outcome: 0 >= thresh ? 'preserved' : 'degraded',
+      cpr_threshold: thresh,
+    };
+  }
+  let inter = 0;
+  for (const t of setA) {
+    if (setB.has(t)) inter += 1;
+  }
+  const union = setA.size + setB.size - inter;
+  const score = union > 0 ? Number((inter / union).toFixed(4)) : 0;
+  return {
+    cpr_score: score,
+    cpr_outcome: score >= thresh ? 'preserved' : 'degraded',
+    cpr_threshold: thresh,
+  };
+}
+
+export function computeContinuityLatencyOverheadMs(attempts) {
+  if (!Array.isArray(attempts) || attempts.length === 0) return 0;
+  let total = 0;
+  for (const a of attempts) {
+    if (!a || typeof a !== 'object') continue;
+    if (a.ok === true) break;
+    const ms = Number(a.latencyMs ?? a.ms ?? 0);
+    if (Number.isFinite(ms) && ms > 0) total += ms;
+  }
+  return Math.round(total);
+}
+
+function extractPriorTurnsText(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const chunks = [];
+  const pushContent = (c) => {
+    if (typeof c === 'string') {
+      chunks.push(c);
+    } else if (Array.isArray(c)) {
+      for (const part of c) {
+        if (typeof part === 'string') chunks.push(part);
+        else if (part && typeof part.text === 'string') chunks.push(part.text);
+      }
+    }
+  };
+  if (Array.isArray(payload.messages)) {
+    for (const m of payload.messages) {
+      if (m && typeof m === 'object') pushContent(m.content);
+    }
+  } else if (typeof payload.input === 'string') {
+    chunks.push(payload.input);
+  } else if (Array.isArray(payload.input)) {
+    for (const item of payload.input) {
+      if (typeof item === 'string') chunks.push(item);
+      else if (item && typeof item === 'object') pushContent(item.content);
+    }
+  }
+  return chunks.join(' ').slice(0, 500);
+}
+
 export function createSwitchProxy({
   initialConfig,
   initialSecrets = {},
@@ -781,8 +904,18 @@ export function createSwitchProxy({
   const promRequests = new Map();
   const promFailovers = new Map();
   const promCostUsd = new Map();
+  const promAttemptCost = new Map();
+  function recordPromAttemptCost(route, provider, model, outcome, usd) {
+    const val = Number(usd);
+    if (!Number.isFinite(val) || val < 0) return;
+    const key = JSON.stringify([route || 'unknown', provider || 'unknown', model || 'unknown', outcome || 'failed']);
+    const cur = promAttemptCost.get(key) || { route: route || 'unknown', provider: provider || 'unknown', model: model || 'unknown', outcome: outcome || 'failed', usd: 0 };
+    cur.usd += val;
+    promAttemptCost.set(key, cur);
+  }
   const ttftSamplesSec = [];
   const tpotSamplesSec = [];
+  const cloSamplesSec = [];
   const sseEventClients = new Set();
   const tokenEconomics = {
     cacheReadTokens: 0,
@@ -846,20 +979,7 @@ export function createSwitchProxy({
   const logFormat = String(secrets.LOG_FORMAT || process.env.LOG_FORMAT || '').trim().toLowerCase();
   const logBodies = String(secrets.LOG_BODIES || process.env.LOG_BODIES || 'false').trim().toLowerCase() === 'true';
 
-  function redactSecrets(obj) {
-    if (!obj || typeof obj !== 'object') return obj;
-    if (Array.isArray(obj)) return obj.map(redactSecrets);
-    const out = {};
-    for (const [k, v] of Object.entries(obj)) {
-      const lower = k.toLowerCase();
-      if (lower === 'authorization' || lower === 'api_key' || lower === 'apikey' || lower.includes('secret') || lower.includes('password') || lower === 'x-api-key') {
-        out[k] = '[REDACTED]';
-      } else {
-        out[k] = redactSecrets(v);
-      }
-    }
-    return out;
-  }
+
 
   function emitJsonlLog(entry) {
     if (logFormat !== 'jsonl') return;
@@ -941,7 +1061,7 @@ export function createSwitchProxy({
   function getLaneStats(laneId) {
     let s = laneStats.get(laneId);
     if (!s) {
-      s = { totalRequests: 0, successfulRequests: 0, failedRequests: 0, failovers: 0, rateLimitsHit: 0, totalTokens: 0, lastActiveModel: '' };
+      s = { totalRequests: 0, successfulRequests: 0, failedRequests: 0, failovers: 0, rateLimitsHit: 0, totalTokens: 0, lastActiveModel: '', attemptCostUsdTotal: 0, abandonedAttemptCostUsd: 0, failedRequestCostUsd: 0, costPerSuccessUsd: 0, cprPreservedCount: 0, cprTotalCount: 0, cprScores: [], cloMsTotal: 0 };
       laneStats.set(laneId, s);
     }
     return s;
@@ -1080,10 +1200,7 @@ export function createSwitchProxy({
     return `${target.baseUrl}|${target.model}`;
   }
 
-  function credentialCooldownKey(target, credId) {
-    const cid = String(credId || target.credentialId || 'default').trim();
-    return `${target.baseUrl}|${target.model}|${cid}`;
-  }
+
 
   function maybePromoteAggregateCooldown(target, currentTime) {
     const creds = Array.isArray(target.credentials) && target.credentials.length > 0
@@ -1920,12 +2037,45 @@ export function createSwitchProxy({
         }
         const latHist = computeHistogram(allLatenciesMs, DEFAULT_LATENCY_BUCKETS_MS);
         const cacheEcon = computeRollingCacheEconomics(tokenEconomics);
+        let totalAttemptCost = 0;
+        let totalAbandonedCost = 0;
+        let totalFailedReqCost = 0;
+        let totalOk = 0;
+        let totalCprPreserved = 0;
+        let totalCprCount = 0;
+        const cprSparkline = [];
+        for (const s of laneStats.values()) {
+          totalAttemptCost += Number(s.attemptCostUsdTotal || 0);
+          totalAbandonedCost += Number(s.abandonedAttemptCostUsd || 0);
+          totalFailedReqCost += Number(s.failedRequestCostUsd || 0);
+          totalOk += Number(s.successfulRequests || 0);
+          totalCprPreserved += Number(s.cprPreservedCount || 0);
+          totalCprCount += Number(s.cprTotalCount || 0);
+          if (Array.isArray(s.cprScores)) {
+            for (const sc of s.cprScores) cprSparkline.push(sc);
+          }
+        }
+        let cloMedianMs = 0;
+        if (cloSamplesSec.length > 0) {
+          const sortedClo = [...cloSamplesSec].sort((a, b) => a - b);
+          const mid = Math.floor(sortedClo.length / 2);
+          const medSec = sortedClo.length % 2 === 1 ? sortedClo[mid] : (sortedClo[mid - 1] + sortedClo[mid]) / 2;
+          cloMedianMs = Math.round(medSec * 1000);
+        }
         return {
           totalSpendUsd,
+          costPerSuccessUsd: totalOk > 0 ? Number((totalAttemptCost / totalOk).toFixed(6)) : 0,
+          abandonedAttemptCostUsd: Number(totalAbandonedCost.toFixed(6)),
+          failedRequestCostUsd: Number(totalFailedReqCost.toFixed(6)),
           spendByRoute: spentByRoute,
           p95TtftMs: latHist.p95,
           latencyHistogram: latHist,
           cacheEconomics: cacheEcon,
+          cprPreservedCount: totalCprPreserved,
+          cprTotalCount: totalCprCount,
+          cprRate: totalCprCount > 0 ? Number((totalCprPreserved / totalCprCount).toFixed(4)) : null,
+          cprSparkline: cprSparkline.slice(-20),
+          cloMedianMs,
         };
       })(),
       recentEvents,
@@ -2037,6 +2187,7 @@ export function createSwitchProxy({
     const reqCaps = inspectRequestCapabilities(payload);
     const capabilityPolicy = lane.capabilityPolicy === 'strict' ? 'strict' : 'best-effort';
     const attempts = [];
+    const chainAttemptCosts = [];
     const skippedReasons = [];
     let skipGeminiForThoughtSig = false;
     let lastDegradedReason = '';
@@ -2246,7 +2397,9 @@ export function createSwitchProxy({
           const cls = classifyUpstreamError({ status: 0, error: err });
           lastDegradedReason = cls.reason;
           const ms = now() - attemptStarted;
-          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: 0, errorClass: cls.errorClass, latencyMs: ms, cooldownTriggered: false });
+          const netFailCost = targetCost && targetCost.known ? Number(targetCost.estimatedCost) || 0 : 0;
+          chainAttemptCosts.push({ provider: credTarget.provider, model: credTarget.model, usd: netFailCost });
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: 0, errorClass: cls.errorClass, latencyMs: ms, cooldownTriggered: false, estimatedCost: netFailCost });
           recordModelError(lane.id, credTarget.model);
           skippedReasons.push(`${credTarget.model}: ${cls.reason}`);
           recordEvent('error', `[${laneTag}] ${cls.errorClass} on ${credTarget.model} (${ms}ms): ${err.message}`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, requestId, errorClass: cls.errorClass });
@@ -2268,7 +2421,22 @@ export function createSwitchProxy({
           if (targetCost && targetCost.known && targetCost.estimatedCost > 0) {
             recordPromCost(lane.id, credTarget.provider, targetCost.estimatedCost);
           }
+          const winCost = targetCost && targetCost.known ? Number(targetCost.estimatedCost) || 0 : 0;
+          const abandonedCost = chainAttemptCosts.reduce((acc, c) => acc + (Number(c.usd) || 0), 0);
+          const chainTotalCost = winCost + abandonedCost;
           ls.successfulRequests += 1;
+          ls.attemptCostUsdTotal += chainTotalCost;
+          ls.abandonedAttemptCostUsd += abandonedCost;
+          ls.costPerSuccessUsd = ls.successfulRequests > 0 ? ls.attemptCostUsdTotal / ls.successfulRequests : 0;
+          for (const fc of chainAttemptCosts) {
+            recordPromAttemptCost(lane.id, fc.provider, fc.model, 'failover', fc.usd);
+          }
+          recordPromAttemptCost(lane.id, credTarget.provider, credTarget.model, 'success', winCost);
+          const costBreakdown = {
+            attemptCostUsd: Number(winCost.toFixed(6)),
+            chainTotalCostUsd: Number(chainTotalCost.toFixed(6)),
+            abandonedCostUsd: Number(abandonedCost.toFixed(6)),
+          };
           digestState.successes += 1;
           ls.lastActiveModel = credTarget.model;
           lastActiveModel = credTarget.model;
@@ -2292,18 +2460,101 @@ export function createSwitchProxy({
           const isDegraded = isFallback || Boolean(credTarget.isLocalFallback) || Boolean(capDegradedReason);
           const degradedReason = isDegraded ? (capDegradedReason || lastDegradedReason || (credTarget.isLocalFallback ? 'local_fallback' : 'fallback')) : '';
 
+          let affinityOutcome = 'none';
+          if (sessionAffinityKey) {
+            if (affinityPin && credTarget.model === affinityPin.model && credTarget.baseUrl === affinityPin.baseUrl) {
+              affinityOutcome = 'hit';
+            } else if (affinityPin) {
+              affinityOutcome = 'broken';
+            } else {
+              affinityOutcome = 'miss';
+            }
+            affinityStore.set(sessionAffinityKey, {
+              baseUrl: credTarget.baseUrl,
+              model: credTarget.model,
+              credentialId: safeCredentialId(cred.id),
+              provider: credTarget.provider,
+            });
+          }
+          const decNow = now();
+          const stratMeta = getLaneStrategyMeta(lane, decNow);
+          const targetStates = buildTargetStates(lane, decNow);
+          const mStatsForDec = getLaneModelStats(lane.id);
+          const decisionCooldowns = [];
+          for (const [cdKeyRaw, cdUntil] of cooldownUntil.entries()) {
+            if (cdUntil > decNow) {
+              decisionCooldowns.push({
+                key: sanitizeCooldownKey(cdKeyRaw),
+                remainingSeconds: Math.max(1, Math.ceil((cdUntil - decNow) / 1000)),
+              });
+            }
+          }
+          const decision = {
+            selected: {
+              provider: credTarget.provider,
+              model: credTarget.model,
+              credentialId: safeCredentialId(cred.id),
+            },
+            strategy: stratMeta.strategy,
+            inputs: {
+              router: {
+                matchedBy,
+                matchedRule: meta.matchedRule || null,
+                taskHint: taskHint || null,
+              },
+              candidates: targetStates.map((ts) => ({
+                provider: ts.provider,
+                model: ts.model,
+                status: ts.status === 'ready' ? 'eligible' : ts.status,
+                skipReason: ts.status === 'bypassed' ? 'bypassed' : (ts.status === 'cooldown' ? 'cooldown' : null),
+              })),
+              capability: {
+                policy: capabilityPolicy,
+                reasonsPerTarget: {},
+              },
+              contextFloor: {
+                floor: computeLaneContextFloor(lane) || 0,
+                requestEstimate: (reqCaps?.estimatedTokens || 0) + outputMarginForCost,
+                skippedTargets: [],
+              },
+              affinity: {
+                state: affinityOutcome,
+                key: sanitizeAffinityKey(sessionAffinityKey),
+              },
+              cooldowns: decisionCooldowns,
+              strategy: {
+                name: stratMeta.strategy,
+                coldStart: stratMeta.coldStart,
+                effectiveStrategy: stratMeta.effectiveStrategy,
+                samples: targetStates.map((ts) => {
+                  const tS = targetLatencySamples.get(`${lane.id}|${ts.model}`) || [];
+                  const msRec = mStatsForDec.get(ts.model) || { hits: 0, errors: 0 };
+                  const tot = Math.max(1, (msRec.hits || 0) + (msRec.errors || 0));
+                  const p50 = computeMedianMs(tS);
+                  return {
+                    model: ts.model,
+                    sampleCount: tS.length,
+                    p50Ms: Number.isFinite(p50) ? Math.round(p50) : null,
+                    errorRate: Number(((msRec.errors || 0) / tot).toFixed(4)),
+                  };
+                }),
+              },
+            },
+          };
+
           emitJsonlLog({
             requestId,
             channel: lane.id,
             matchedBy,
             provider: credTarget.provider,
             modelUsed: credTarget.model,
-            credentialId: cred.id,
+            credentialId: safeCredentialId(cred.id),
             fallback: isFallback,
             chainIndex: i,
             degraded: isDegraded,
             degradedReason,
             attempts,
+            decision,
             ...(logBodies ? { requestBody: payload } : {}),
           });
           const reqTraceId = /^[0-9a-f]{32}$/.test(meta.traceId || '') ? meta.traceId : crypto.randomBytes(16).toString('hex');
@@ -2319,6 +2570,7 @@ export function createSwitchProxy({
             degradedReason,
             clientName: clientLabel,
             attempts,
+            decision,
           });
           recordTraceEntry({
             traceId: reqTraceId,
@@ -2329,6 +2581,7 @@ export function createSwitchProxy({
             degraded: isDegraded,
             degradedReason,
             attempts,
+            decision,
             createdAt: new Date(now()).toISOString(),
           });
 
@@ -2338,12 +2591,17 @@ export function createSwitchProxy({
               const prevAtt = attempts[attempts.length - 2];
               recordPromFailover(`${prevAtt?.provider || 'unknown'}/${prevAtt?.model || 'unknown'}`, `${credTarget.provider}/${credTarget.model}`);
             }
+            const cloMs = computeContinuityLatencyOverheadMs(attempts);
+            const cprThreshold = Number.isFinite(Number(lane.cprThreshold)) ? Math.max(0, Math.min(1, Number(lane.cprThreshold))) : 0.5;
             ls.failovers += 1;
+            ls.cloMsTotal = Number(ls.cloMsTotal || 0) + cloMs;
+            cloSamplesSec.push(Math.max(0, cloMs / 1000));
+            if (cloSamplesSec.length > DEFAULT_RING_BUFFER_MAX) cloSamplesSec.shift();
             digestState.failovers += 1;
             lastSwapAt = new Date(now()).toISOString();
-            ev = recordEvent('failover', `[${laneTag}] failover to ${credTarget.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, taskHint, ...(clientLabel ? { client: clientLabel } : {}), requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
+            ev = recordEvent('failover', `[${laneTag}] failover to ${credTarget.model} (${ms}ms, ${transport}) [after ${skippedReasons.join(', ')}]`, { model: credTarget.model, credentialId: safeCredentialId(cred.id), ms, lane: lane.id, taskHint, ...(clientLabel ? { client: clientLabel } : {}), requestId, matchedBy, degraded: isDegraded, degradedReason, attempts, decision, costBreakdown, cpr_score: null, cpr_outcome: null, cpr_threshold: cprThreshold, cloMs });
           } else {
-            ev = recordEvent('success', `[${laneTag}] → ${credTarget.model} (${ms}ms, ${transport})`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, taskHint, ...(clientLabel ? { client: clientLabel } : {}), requestId, matchedBy, degraded: isDegraded, degradedReason, attempts });
+            ev = recordEvent('success', `[${laneTag}] → ${credTarget.model} (${ms}ms, ${transport})`, { model: credTarget.model, credentialId: safeCredentialId(cred.id), ms, lane: lane.id, taskHint, ...(clientLabel ? { client: clientLabel } : {}), requestId, matchedBy, degraded: isDegraded, degradedReason, attempts, decision, costBreakdown, cpr_score: null, cloMs: 0 });
           }
 
           const resHeaders = {
@@ -2371,22 +2629,7 @@ export function createSwitchProxy({
             continuity = 'degraded';
             continuityReason = stateInfo.reason;
           }
-          let affinityOutcome = 'none';
-          if (sessionAffinityKey) {
-            if (affinityPin && credTarget.model === affinityPin.model && credTarget.baseUrl === affinityPin.baseUrl) {
-              affinityOutcome = 'hit';
-            } else if (affinityPin) {
-              affinityOutcome = 'broken';
-            } else {
-              affinityOutcome = 'miss';
-            }
-            affinityStore.set(sessionAffinityKey, {
-              baseUrl: credTarget.baseUrl,
-              model: credTarget.model,
-              credentialId: cred.id,
-              provider: credTarget.provider,
-            });
-          }
+
           resHeaders['x-switch-affinity'] = affinityOutcome;
           resHeaders['x-switch-continuity'] = continuity;
           if (ev) ev.affinity = affinityOutcome;
@@ -2414,7 +2657,9 @@ export function createSwitchProxy({
               recordModelError(lane.id, credTarget.model);
               cooldownUntil.set(cooldownKey(credTarget), now() + applyCooldownJitter(Math.max(5000, Math.min(30_000, Number(config.cooldown503Ms) || 30_000))));
               persistCooldowns();
-              attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: 502, errorClass: ERROR_CLASSES.TRANSIENT_UPSTREAM, latencyMs: failMs, cooldownTriggered: true, reason: sseState.reason });
+              const sseFailCost = targetCost && targetCost.known ? Number(targetCost.estimatedCost) || 0 : 0;
+              chainAttemptCosts.push({ provider: credTarget.provider, model: credTarget.model, usd: sseFailCost });
+              attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: 502, errorClass: ERROR_CLASSES.TRANSIENT_UPSTREAM, latencyMs: failMs, cooldownTriggered: true, reason: sseState.reason, estimatedCost: sseFailCost });
               skippedReasons.push(`${credTarget.model}: ${sseState.reason}`);
               recordEvent('error', `[${laneTag}] Stream failed before commit on ${credTarget.model} (${sseState.reason}): ${sseState.errorMessage}`, { model: credTarget.model, credentialId: cred.id, ms: failMs, lane: lane.id, requestId, errorClass: ERROR_CLASSES.TRANSIENT_UPSTREAM });
               lastErrorStatus = 502;
@@ -2481,7 +2726,9 @@ export function createSwitchProxy({
           credentialLastFailed.set(credKey, hitAt);
           const promoted = maybePromoteAggregateCooldown(credTarget, hitAt);
           persistCooldowns();
-          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, quotaWindow: cls.quotaWindow, latencyMs: attemptMs, cooldownTriggered: true });
+          const rlFailCost = targetCost && targetCost.known ? Number(targetCost.estimatedCost) || 0 : 0;
+          chainAttemptCosts.push({ provider: credTarget.provider, model: credTarget.model, usd: rlFailCost });
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, quotaWindow: cls.quotaWindow, latencyMs: attemptMs, cooldownTriggered: true, estimatedCost: rlFailCost });
           const durLabel = formatDurationSeconds(retryMs / 1000);
           const windowNote = isQuota
             ? (cls.quotaWindow === 'daily' ? 'daily quota reset' : 'quota exhausted')
@@ -2544,7 +2791,9 @@ export function createSwitchProxy({
 
         recordModelError(lane.id, credTarget.model);
         const shortCooldown = Boolean(cls.shouldCooldown && cls.cooldownKind === 'short');
-        attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: shortCooldown });
+        const genFailCost = targetCost && targetCost.known ? Number(targetCost.estimatedCost) || 0 : 0;
+        chainAttemptCosts.push({ provider: credTarget.provider, model: credTarget.model, usd: genFailCost });
+        attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: shortCooldown, estimatedCost: genFailCost });
         if (shortCooldown) {
           const cdMs = applyCooldownJitter(Math.max(1000, Number(config.cooldown503Ms) || 30_000));
           const durLabel = formatDurationSeconds(cdMs / 1000);
@@ -2560,7 +2809,14 @@ export function createSwitchProxy({
       }
     }
 
+    const failedTotalUsd = chainAttemptCosts.reduce((acc, c) => acc + (Number(c.usd) || 0), 0);
     ls.failedRequests += 1;
+    ls.attemptCostUsdTotal += failedTotalUsd;
+    ls.failedRequestCostUsd += failedTotalUsd;
+    ls.costPerSuccessUsd = ls.successfulRequests > 0 ? ls.attemptCostUsdTotal / ls.successfulRequests : 0;
+    for (const fc of chainAttemptCosts) {
+      recordPromAttemptCost(lane.id, fc.provider, fc.model, 'failed', fc.usd);
+    }
     digestState.failures += 1;
     const exhTraceId = /^[0-9a-f]{32}$/.test(meta.traceId || '') ? meta.traceId : crypto.randomBytes(16).toString('hex');
     const exhStatus = (lane.onExhausted === 'return_503' || (capabilityPolicy === 'strict' && attemptedCount === 0)) ? 503 : lastErrorStatus;
@@ -2759,6 +3015,22 @@ export function createSwitchProxy({
         degradedContinuity = true;
         degradedReason = 'response_not_stored';
       }
+    }
+
+    if (!hasInput && !hasPrevId) {
+      res.writeHead(400, {
+        'Content-Type': 'application/json',
+        'x-switch-request-id': requestId,
+        'x-switch-inbound-dialect': 'openai-responses',
+        'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+      });
+      res.end(JSON.stringify({
+        error: {
+          message: 'Missing required non-empty input field for /v1/responses',
+          type: 'invalid_request_error',
+        },
+      }));
+      return;
     }
 
     const { payload: translatedPayload } = responsesRequestToChat(respBody, { stripStatefulIds });
@@ -3592,7 +3864,19 @@ export function createSwitchProxy({
         if (ev) {
           ev.toolCallConformance = tcSummary.conformance;
           if (malformedToolCall) ev.malformedToolCall = true;
-          ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: streamError ? 502 : upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload };
+          if (ev.type === 'failover') {
+            const cpr = computeStructuralCpr(extractPriorTurnsText(payload), sseAcc || '', ev.cpr_threshold ?? lane.cprThreshold ?? 0.5);
+            ev.cpr_score = cpr.cpr_score;
+            ev.cpr_outcome = cpr.cpr_outcome;
+            ev.cpr_threshold = cpr.cpr_threshold;
+            const cprLs = getLaneStats(lane.id);
+            cprLs.cprTotalCount = Number(cprLs.cprTotalCount || 0) + 1;
+            if (cpr.cpr_outcome === 'preserved') cprLs.cprPreservedCount = Number(cprLs.cprPreservedCount || 0) + 1;
+            if (!Array.isArray(cprLs.cprScores)) cprLs.cprScores = [];
+            cprLs.cprScores.push(cpr.cpr_score);
+            if (cprLs.cprScores.length > 50) cprLs.cprScores.shift();
+          }
+          ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: streamError ? 502 : upstreamRes.status, ms, tokens: sseTokens, request: requestPreview, response: truncateText(sseAcc || '[streamed response]', 1800), rawPayload, ...(ev.type === 'failover' ? { cpr_score: ev.cpr_score, cpr_outcome: ev.cpr_outcome, cpr_threshold: ev.cpr_threshold, cloMs: ev.cloMs || 0 } : {}) };
           if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
         }
         res.end();
@@ -3758,7 +4042,21 @@ export function createSwitchProxy({
 
     res.writeHead(result.status, outHeaders);
     if (ev) {
-      ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: upstreamRes.status, ms, tokens: msgTokens, request: requestPreview, response: buildResponsePreview(finalText), rawPayload };
+      const respPreview = buildResponsePreview(finalText);
+      if (ev.type === 'failover') {
+        const answerText = parsedObj?.choices?.[0]?.message?.content || (typeof respPreview === 'string' ? respPreview : '');
+        const cpr = computeStructuralCpr(extractPriorTurnsText(payload), answerText, ev.cpr_threshold ?? lane.cprThreshold ?? 0.5);
+        ev.cpr_score = cpr.cpr_score;
+        ev.cpr_outcome = cpr.cpr_outcome;
+        ev.cpr_threshold = cpr.cpr_threshold;
+        const cprLs = getLaneStats(lane.id);
+        cprLs.cprTotalCount = Number(cprLs.cprTotalCount || 0) + 1;
+        if (cpr.cpr_outcome === 'preserved') cprLs.cprPreservedCount = Number(cprLs.cprPreservedCount || 0) + 1;
+        if (!Array.isArray(cprLs.cprScores)) cprLs.cprScores = [];
+        cprLs.cprScores.push(cpr.cpr_score);
+        if (cprLs.cprScores.length > 50) cprLs.cprScores.shift();
+      }
+      ev.inspect = { laneId: lane.id, laneLabel: laneBase, taskHint: taskHint || '', model: target.model, status: upstreamRes.status, ms, tokens: msgTokens, request: requestPreview, response: respPreview, rawPayload, ...(ev.type === 'failover' ? { cpr_score: ev.cpr_score, cpr_outcome: ev.cpr_outcome, cpr_threshold: ev.cpr_threshold, cloMs: ev.cloMs || 0 } : {}) };
       if (onEventsChange) try { onEventsChange(recentEvents.slice(0, config.maxEvents)); } catch {}
     }
     res.end(finalText);
@@ -4314,6 +4612,14 @@ export function createSwitchProxy({
         shedTotal: admStats.shedCount || 0,
         ledgerOrphans: toolLedger.getOrphanCount(),
         estimatedCosts: Array.from(promCostUsd.values()),
+        costPerSuccess: Array.from(laneStats.entries()).map(([route, s]) => ({ route, usd: s.costPerSuccessUsd || 0 })),
+        attemptCosts: Array.from(promAttemptCost.values()),
+        abandonedAttemptCosts: Array.from(laneStats.entries()).map(([route, s]) => ({ route, usd: s.abandonedAttemptCostUsd || 0 })),
+        failedRequestCosts: Array.from(laneStats.entries()).map(([route, s]) => ({ route, usd: s.failedRequestCostUsd || 0 })),
+        continuityCpr: Array.from(laneStats.entries()).filter(([, s]) => Number(s.cprTotalCount || 0) > 0).map(([route, s]) => ({ route, rate: Number(s.cprPreservedCount || 0) / Number(s.cprTotalCount || 1) })),
+        continuityThresholds: (Array.isArray(config.lanes) ? config.lanes : []).map((l) => ({ route: l.id, threshold: Number.isFinite(Number(l.cprThreshold)) ? Number(l.cprThreshold) : 0.5 })),
+        continuityOverheadSecondsTotal: Array.from(laneStats.entries()).map(([route, s]) => ({ route, seconds: Number(s.cloMsTotal || 0) / 1000 })),
+        continuityOverheadSeconds: cloSamplesSec,
       });
       res.writeHead(200, { 'Content-Type': PROMETHEUS_CONTENT_TYPE });
       res.end(body);
@@ -4836,7 +5142,7 @@ ${V3_TOP_BAR}
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v3.4.0</span>
+          <span id="app-version" class="badge">v3.5.0</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -5267,7 +5573,7 @@ ${V3_MARKUP}
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '3.4.0');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '3.5.0');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';

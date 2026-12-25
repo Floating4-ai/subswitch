@@ -21,7 +21,7 @@ import { replayJsonlRecords } from './replay.mjs';
 import { buildTrustBoundaryReport, verifyAuditLogFile } from './security.mjs';
 import { createFaultInjectingFetch, FAULT_MODES } from './faults.mjs';
 
-const APP_VERSION = '3.4.0';
+const APP_VERSION = '3.5.0';
 
 const envFilePath = path.resolve(process.env.ENV_FILE_PATH || '.env');
 const configFilePath = path.resolve(process.env.CONFIG_FILE_PATH || './data/config.json');
@@ -162,15 +162,32 @@ if (replayFlagIdx !== -1) {
   }
   const rawCfg = readJsonFile(configFilePath, null);
   const candidate = rawCfg ?? loadOrMigrateConfig({ configFilePath, fileEnv, dryRun: true }).config;
+  const asJson = process.argv.includes('--json');
   const jsonlText = fs.readFileSync(absReplay, 'utf8');
   const summary = replayJsonlRecords(candidate, jsonlText);
-  for (const r of summary.results) {
-    const tag = r.channelMatch ? 'MATCH' : 'DIFF ';
-    const exp = r.expectedChannel ? ` (expected=${r.expectedChannel})` : '';
-    const floor = r.contextFloor !== null ? ` floor=${r.contextFloor}` : '';
-    console.log(`[replay] ${tag} line=${r.line} channel=${r.channel || '-'} by=${r.matchedBy}${exp}${floor} first=${r.firstReadyCandidate || '-'}`);
+  if (asJson) {
+    for (const r of summary.results) {
+      console.log(JSON.stringify({
+        line: r.line,
+        requestId: r.requestId,
+        channel: r.channel,
+        matchedBy: r.matchedBy,
+        expectedChannel: r.expectedChannel,
+        channelMatch: r.channelMatch,
+        decisionMatch: r.decisionMatch,
+        contextFloor: r.contextFloor,
+        firstReadyCandidate: r.firstReadyCandidate,
+      }));
+    }
+  } else {
+    for (const r of summary.results) {
+      const tag = (r.channelMatch && r.decisionMatch) ? 'MATCH' : 'DIFF ';
+      const exp = r.expectedChannel ? ` (expected=${r.expectedChannel})` : '';
+      const floor = r.contextFloor !== null ? ` floor=${r.contextFloor}` : '';
+      console.log(`[replay] ${tag} line=${r.line} channel=${r.channel || '-'} by=${r.matchedBy}${exp}${floor} first=${r.firstReadyCandidate || '-'} decisionMatch=${r.decisionMatch}`);
+    }
+    console.log(`[replay] ${summary.total} request(s): ${summary.matched} matched, ${summary.mismatched} mismatched, ${summary.skippedInvalid} invalid`);
   }
-  console.log(`[replay] ${summary.total} request(s): ${summary.matched} matched, ${summary.mismatched} mismatched, ${summary.skippedInvalid} invalid`);
   process.exit(summary.mismatched === 0 ? 0 : 1);
 }
 
