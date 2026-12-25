@@ -273,7 +273,18 @@ export function extractClientLabel(req) {
  * Allows clean failover on keepalive-only, reasoning-only, zero-content terminal,
  * or pre-commit error streams.
  */
-async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxReasoningBytes = MAX_REASONING_BUFFER_BYTES } = {}) {
+const ANTHROPIC_SSE_EVENTS = new Set([
+  'message_start',
+  'content_block_start',
+  'content_block_delta',
+  'content_block_stop',
+  'message_delta',
+  'message_stop',
+  'ping',
+  'error',
+]);
+
+async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxReasoningBytes = MAX_REASONING_BUFFER_BYTES, dialect = 'openai' } = {}) {
   const reader = upstreamRes.body.getReader();
   const decoder = new TextDecoder();
   let sseBuffer = '';
@@ -281,6 +292,8 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
   let reasoningBytes = 0;
   let sawContentOrTool = false;
   let sawTerminal = false;
+  let currentEvent = '';
+  let detectedAnthropic = dialect === 'anthropic';
   const pendingLines = [];
 
   try {
@@ -292,6 +305,17 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
       sseBuffer = lines.pop() || '';
       for (let li = 0; li < lines.length; li += 1) {
         const line = lines[li];
+        if (line.startsWith('event:')) {
+          currentEvent = line.slice(6).trim();
+          if (ANTHROPIC_SSE_EVENTS.has(currentEvent)) detectedAnthropic = true;
+          pendingLines.push(`${line}\n`);
+          continue;
+        }
+        if (line.trim() === '') {
+          currentEvent = '';
+          pendingLines.push(`${line}\n`);
+          continue;
+        }
         if (line.startsWith('data: ') && line !== 'data: [DONE]') {
           let chunkObj = null;
           try {
@@ -300,15 +324,70 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
             pendingLines.push(`${line}\n`);
             continue;
           }
-          if (chunkObj?.error) {
+          const evType = currentEvent || String(chunkObj?.type || '');
+          if (ANTHROPIC_SSE_EVENTS.has(evType)) detectedAnthropic = true;
+
+          if (evType === 'error' || chunkObj?.error) {
             return {
               committed: false,
               reason: 'stream_error_pre_chunk',
-              errorMessage: chunkObj.error.message || JSON.stringify(chunkObj.error),
+              errorMessage: chunkObj?.error?.message || JSON.stringify(chunkObj?.error || chunkObj),
               reasoningDropped: reasoningBytes > 0,
               reader,
             };
           }
+
+          if (detectedAnthropic) {
+            pendingLines.push(`${line}\n`);
+            if (evType === 'ping' || evType === 'message_start' || evType === 'content_block_start' || evType === 'content_block_stop' || evType === 'message_delta') {
+              continue;
+            }
+            if (evType === 'content_block_delta') {
+              const dt = chunkObj?.delta?.type;
+              if (dt === 'thinking_delta' || dt === 'signature_delta') {
+                const rt = String(chunkObj?.delta?.thinking || chunkObj?.delta?.signature || '');
+                if (rt.length > 0) {
+                  reasoningBytes += Buffer.byteLength(rt, 'utf8');
+                  if (reasoningBytes >= maxReasoningBytes) {
+                    const rem = lines.slice(li + 1);
+                    const tailBuffer = rem.length > 0 ? `${rem.join('\n')}\n${sseBuffer}` : sseBuffer;
+                    return {
+                      committed: true,
+                      reader,
+                      decoder,
+                      pendingLines,
+                      sseBuffer: tailBuffer,
+                      inThought,
+                      initialChunkObj: chunkObj,
+                      dialect: 'anthropic',
+                    };
+                  }
+                }
+                continue;
+              }
+              if (dt === 'text_delta' || dt === 'input_json_delta') {
+                sawContentOrTool = true;
+                const rem = lines.slice(li + 1);
+                const tailBuffer = rem.length > 0 ? `${rem.join('\n')}\n${sseBuffer}` : sseBuffer;
+                return {
+                  committed: true,
+                  reader,
+                  decoder,
+                  pendingLines,
+                  sseBuffer: tailBuffer,
+                  inThought,
+                  initialChunkObj: chunkObj,
+                  dialect: 'anthropic',
+                };
+              }
+              continue;
+            }
+            if (evType === 'message_stop') {
+              sawTerminal = true;
+            }
+            continue;
+          }
+
           const choice = chunkObj?.choices?.[0];
           const delta = choice?.delta;
           const finishReason = choice?.finish_reason;
@@ -1935,10 +2014,18 @@ export function createSwitchProxy({
         attemptedCount += 1;
         attemptedTargets.add(targetDedupKey);
         if (targetCost.known) cumulativeEstimatedSpend += targetCost.estimatedCost;
-        const outgoingBody = JSON.stringify(sanitizePayloadForTarget(payload, credTarget, lane));
+        const useAnthropicNative = Boolean(meta.anthropicPassthroughPayload && isAnthropicProvider(credTarget));
+        const outgoingBody = useAnthropicNative
+          ? JSON.stringify({ ...meta.anthropicPassthroughPayload, model: credTarget.upstreamModel || credTarget.model })
+          : JSON.stringify(sanitizePayloadForTarget(payload, credTarget, lane));
         const headers = { 'Content-Type': 'application/json' };
-        if (credTarget.apiKey) headers.Authorization = `Bearer ${credTarget.apiKey}`;
-        else if (authHeaderFallback) headers.Authorization = authHeaderFallback;
+        if (useAnthropicNative) {
+          headers['anthropic-version'] = '2023-06-01';
+          if (credTarget.apiKey) headers['x-api-key'] = credTarget.apiKey;
+        } else {
+          if (credTarget.apiKey) headers.Authorization = `Bearer ${credTarget.apiKey}`;
+          else if (authHeaderFallback) headers.Authorization = authHeaderFallback;
+        }
 
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), lane.timeoutMs || 120_000);
@@ -1949,7 +2036,10 @@ export function createSwitchProxy({
         }
         let upstreamRes;
         try {
-          upstreamRes = await fetchImpl(`${credTarget.baseUrl}/chat/completions`, { method: 'POST', headers, body: outgoingBody, signal: controller.signal });
+          const upstreamUrl = useAnthropicNative
+            ? `${String(credTarget.baseUrl || '').replace(/\/+$/, '')}/messages`
+            : `${credTarget.baseUrl}/chat/completions`;
+          upstreamRes = await fetchImpl(upstreamUrl, { method: 'POST', headers, body: outgoingBody, signal: controller.signal });
         } catch (err) {
           clearTimeout(timer);
           if (isHalfOpenProbe) probeInFlight.delete(credKey);
@@ -2125,7 +2215,7 @@ export function createSwitchProxy({
           let sseState = null;
           if (isSse && upstreamRes.body && typeof upstreamRes.body.getReader === 'function') {
             const doStripThought = lane.features?.stripThoughtTags !== false;
-            sseState = await probeSseBeforeCommit(upstreamRes, { doStripThought });
+            sseState = await probeSseBeforeCommit(upstreamRes, { doStripThought, dialect: useAnthropicNative ? 'anthropic' : 'openai' });
             if (!sseState.committed) {
               try { Promise.resolve(sseState.reader?.cancel?.()).catch(() => {}); } catch {}
               if (sseState.reasoningDropped) reasoningStateDropped = true;
@@ -2409,6 +2499,7 @@ export function createSwitchProxy({
       sessionAffinityKey,
       traceId,
       client: extractClientLabel(req),
+      anthropicPassthroughPayload: anthropicBody,
     });
 
     const winnerTarget = result.target || null;
@@ -2445,6 +2536,45 @@ export function createSwitchProxy({
       resHeaders['Cache-Control'] = 'no-cache';
       resHeaders.Connection = 'keep-alive';
       res.writeHead(result.upstreamRes.status, resHeaders);
+
+      if (winnerTarget && isAnthropicProvider(winnerTarget)) {
+        try {
+          for (const pl of (result.sseState.pendingLines || [])) {
+            if (!res.writableEnded && !res.destroyed) res.write(pl);
+          }
+          const reader = result.sseState.reader;
+          const decoder = result.sseState.decoder || new TextDecoder();
+          let buf = result.sseState.sseBuffer || '';
+          let sawPostCommitError = false;
+          const writeAndCheck = (chunkText) => {
+            if (!chunkText) return;
+            if (/^event:\s*error\b/m.test(chunkText) || /"type"\s*:\s*"error"/.test(chunkText)) {
+              sawPostCommitError = true;
+            }
+            if (!res.writableEnded && !res.destroyed) res.write(chunkText);
+          };
+          if (buf) {
+            writeAndCheck(buf);
+            buf = '';
+          }
+          if (!sawPostCommitError) {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              const decoded = decoder.decode(value, { stream: true });
+              writeAndCheck(decoded);
+              if (sawPostCommitError) {
+                try { Promise.resolve(reader.cancel?.()).catch(() => {}); } catch {}
+                break;
+              }
+            }
+          }
+        } catch {} finally {
+          if (!res.writableEnded) res.end();
+        }
+        return;
+      }
+
       const translator = createOpenAIToAnthropicStreamTranslator({
         messageId: requestId.replace(/^req_/, 'msg_'),
         model: winnerTarget?.model || anthropicBody.model || '',
@@ -2522,6 +2652,11 @@ export function createSwitchProxy({
     }
 
     const upstreamText = await result.upstreamRes.text();
+    if (winnerTarget && isAnthropicProvider(winnerTarget)) {
+      res.writeHead(result.upstreamRes.status, { ...resHeaders, 'Content-Type': 'application/json' });
+      res.end(upstreamText);
+      return;
+    }
     let parsed;
     try {
       parsed = JSON.parse(upstreamText || '{}');

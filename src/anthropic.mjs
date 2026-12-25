@@ -119,6 +119,8 @@ export function anthropicRequestToOpenAI(rawReq = {}) {
     }
     const blocks = Array.isArray(m.content) ? m.content : [];
     const textParts = [];
+    const orderedParts = [];
+    let hasImagePart = false;
     const toolCalls = [];
     const toolResults = [];
     let reasoningContent = '';
@@ -127,8 +129,27 @@ export function anthropicRequestToOpenAI(rawReq = {}) {
       if (!b || typeof b !== 'object') continue;
       if (b.type === 'text' && typeof b.text === 'string') {
         textParts.push(b.text);
+        orderedParts.push({ type: 'text', text: b.text });
+      } else if (b.type === 'image') {
+        hasImagePart = true;
+        const srcObj = b.source || {};
+        if (srcObj.type === 'base64' && srcObj.media_type && srcObj.data) {
+          orderedParts.push({
+            type: 'image_url',
+            image_url: { url: `data:${srcObj.media_type};base64,${srcObj.data}` },
+          });
+        } else if (srcObj.type === 'url' && srcObj.url) {
+          orderedParts.push({
+            type: 'image_url',
+            image_url: { url: String(srcObj.url) },
+          });
+        } else {
+          throw new Error(`Unsupported Anthropic image source type: ${String(srcObj.type || 'unknown')}`);
+        }
       } else if (b.type === 'thinking' && typeof b.thinking === 'string') {
         reasoningContent += (reasoningContent ? '\n' : '') + b.thinking;
+      } else if (b.type === 'redacted_thinking') {
+        // Omitted when translating to OpenAI Chat Completions
       } else if (b.type === 'tool_use') {
         toolCalls.push({
           id: String(b.id || ''),
@@ -144,12 +165,16 @@ export function anthropicRequestToOpenAI(rawReq = {}) {
           tool_call_id: String(b.tool_use_id || ''),
           content: toolResultContentToString(b.content),
         });
+      } else if (b.type === 'document' || b.type === 'file' || b.file_id) {
+        throw new Error(`Unsupported Anthropic content block type: ${String(b.type || 'file_id')}`);
       }
     }
 
     if (role === 'assistant') {
       const msgObj = { role: 'assistant' };
-      msgObj.content = textParts.length > 0 ? textParts.join('\n') : (toolCalls.length > 0 ? null : '');
+      msgObj.content = hasImagePart
+        ? orderedParts
+        : (textParts.length > 0 ? textParts.join('\n') : (toolCalls.length > 0 ? null : ''));
       if (reasoningContent) msgObj.reasoning_content = reasoningContent;
       if (toolCalls.length > 0) msgObj.tool_calls = toolCalls;
       messages.push(msgObj);
@@ -157,7 +182,9 @@ export function anthropicRequestToOpenAI(rawReq = {}) {
       for (const tr of toolResults) {
         messages.push(tr);
       }
-      if (textParts.length > 0 || toolResults.length === 0) {
+      if (hasImagePart) {
+        messages.push({ role: 'user', content: orderedParts });
+      } else if (textParts.length > 0 || toolResults.length === 0) {
         messages.push({ role: 'user', content: textParts.join('\n') });
       }
     }
@@ -507,4 +534,60 @@ export function createOpenAIToAnthropicStreamTranslator({
     getAssembledToolUses,
     getUsage: () => ({ ...usage }),
   };
+}
+
+/**
+ * Translate OpenAI Chat Completions message content (string or content parts array)
+ * into Anthropic Messages content blocks, handling multimodal `image_url` data URIs
+ * and remote HTTPS URLs. Throws explicitly on unsupported block types.
+ */
+export function openAIContentToAnthropic(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return content ?? '';
+  return content.map((part) => {
+    if (typeof part === 'string') return { type: 'text', text: part };
+    if (!part || typeof part !== 'object') {
+      throw new Error('Invalid OpenAI content part');
+    }
+    if (part.type === 'text' && typeof part.text === 'string') {
+      return { type: 'text', text: part.text };
+    }
+    if (part.type === 'image_url') {
+      const rawUrl = String(part.image_url?.url || part.image_url || '').trim();
+      const dataMatch = rawUrl.match(/^data:([^;]+);base64,(.+)$/s);
+      if (dataMatch) {
+        return {
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: dataMatch[1],
+            data: dataMatch[2],
+          },
+        };
+      }
+      if (/^https?:\/\//i.test(rawUrl)) {
+        return {
+          type: 'image',
+          source: {
+            type: 'url',
+            url: rawUrl,
+          },
+        };
+      }
+      throw new Error(`Unsupported OpenAI image_url format: ${rawUrl.slice(0, 48)}`);
+    }
+    throw new Error(`Unsupported OpenAI content block type: ${String(part.type || (part.file_id ? 'file_id' : 'unknown'))}`);
+  });
+}
+
+/**
+ * Translate an OpenAI Chat Completions request body into an Anthropic Messages payload
+ * (used for OpenAI -> Anthropic multimodal content translation).
+ */
+export function openAIRequestToAnthropic(rawReq = {}) {
+  const messages = (Array.isArray(rawReq.messages) ? rawReq.messages : []).map((m) => ({
+    ...m,
+    content: openAIContentToAnthropic(m?.content),
+  }));
+  return { ...rawReq, messages };
 }
