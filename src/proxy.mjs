@@ -291,7 +291,10 @@ const ANTHROPIC_SSE_EVENTS = new Set([
   'error',
 ]);
 
-async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxReasoningBytes = MAX_REASONING_BUFFER_BYTES, dialect = 'openai' } = {}) {
+export async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxReasoningBytes = MAX_REASONING_BUFFER_BYTES, dialect = 'openai-chat' } = {}) {
+  const normalizedDialect = dialect === 'anthropic' || dialect === 'anthropic-messages'
+    ? 'anthropic-messages'
+    : (dialect === 'openai-responses' ? 'openai-responses' : 'openai-chat');
   const reader = upstreamRes.body.getReader();
   const decoder = new TextDecoder();
   let sseBuffer = '';
@@ -300,7 +303,8 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
   let sawContentOrTool = false;
   let sawTerminal = false;
   let currentEvent = '';
-  let detectedAnthropic = dialect === 'anthropic';
+  let detectedAnthropic = normalizedDialect === 'anthropic-messages';
+  const isResponsesDialect = normalizedDialect === 'openai-responses';
   const pendingLines = [];
 
   try {
@@ -344,8 +348,68 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
             };
           }
 
+          if (isResponsesDialect) {
+            pendingLines.push(`${line}\n`);
+            if (evType === 'response.reasoning_summary_text.delta') {
+              const rt = String(chunkObj?.delta || '');
+              if (rt.length > 0) {
+                reasoningBytes += Buffer.byteLength(rt, 'utf8');
+                if (reasoningBytes >= maxReasoningBytes) {
+                  const rem = lines.slice(li + 1);
+                  const tailBuffer = rem.length > 0 ? `${rem.join('\n')}\n${sseBuffer}` : sseBuffer;
+                  return {
+                    committed: true,
+                    reader,
+                    decoder,
+                    pendingLines,
+                    sseBuffer: tailBuffer,
+                    inThought,
+                    initialChunkObj: chunkObj,
+                    dialect: 'openai-responses',
+                  };
+                }
+              }
+              continue;
+            }
+            if (evType === 'response.output_text.delta'
+              || (evType === 'response.output_item.added' && chunkObj?.item?.type === 'function_call')) {
+              sawContentOrTool = true;
+              const rem = lines.slice(li + 1);
+              const tailBuffer = rem.length > 0 ? `${rem.join('\n')}\n${sseBuffer}` : sseBuffer;
+              return {
+                committed: true,
+                reader,
+                decoder,
+                pendingLines,
+                sseBuffer: tailBuffer,
+                inThought,
+                initialChunkObj: chunkObj,
+                dialect: 'openai-responses',
+              };
+            }
+            if (evType === 'response.completed' || evType === 'response.failed') {
+              sawTerminal = true;
+            }
+            continue;
+          }
+
           if (detectedAnthropic) {
             pendingLines.push(`${line}\n`);
+            if (evType === 'content_block_start' && chunkObj?.content_block?.type === 'tool_use') {
+              sawContentOrTool = true;
+              const rem = lines.slice(li + 1);
+              const tailBuffer = rem.length > 0 ? `${rem.join('\n')}\n${sseBuffer}` : sseBuffer;
+              return {
+                committed: true,
+                reader,
+                decoder,
+                pendingLines,
+                sseBuffer: tailBuffer,
+                inThought,
+                initialChunkObj: chunkObj,
+                dialect: 'anthropic-messages',
+              };
+            }
             if (evType === 'ping' || evType === 'message_start' || evType === 'content_block_start' || evType === 'content_block_stop' || evType === 'message_delta') {
               continue;
             }
@@ -366,7 +430,7 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
                       sseBuffer: tailBuffer,
                       inThought,
                       initialChunkObj: chunkObj,
-                      dialect: 'anthropic',
+                      dialect: 'anthropic-messages',
                     };
                   }
                 }
@@ -384,7 +448,7 @@ async function probeSseBeforeCommit(upstreamRes, { doStripThought = true, maxRea
                   sseBuffer: tailBuffer,
                   inThought,
                   initialChunkObj: chunkObj,
-                  dialect: 'anthropic',
+                  dialect: 'anthropic-messages',
                 };
               }
               continue;
@@ -901,7 +965,7 @@ export function createSwitchProxy({
   }
 
 
-  const EXPOSE_SWITCH_HEADERS = 'x-switch-request-id, x-switch-matched-by, x-switch-provider, x-switch-model-used, x-switch-fallback, x-switch-chain-index, x-switch-degraded, x-switch-degraded-reason, x-switch-continuity, x-switch-continuity-reason, x-switch-lineage, x-switch-lineage-source, x-switch-idempotency-token, x-switch-deduped-tool-results, x-switch-affinity, x-switch-trace-id, x-switch-ttft-ms, x-switch-shed';
+  const EXPOSE_SWITCH_HEADERS = 'x-switch-request-id, x-switch-matched-by, x-switch-provider, x-switch-model-used, x-switch-fallback, x-switch-chain-index, x-switch-degraded, x-switch-degraded-reason, x-switch-continuity, x-switch-continuity-reason, x-switch-lineage, x-switch-lineage-source, x-switch-idempotency-token, x-switch-deduped-tool-results, x-switch-affinity, x-switch-trace-id, x-switch-ttft-ms, x-switch-shed, x-switch-inbound-dialect, x-switch-translated';
 
   function validateToolCallArgs(lane, toolName, rawArgs) {
     const policies = Array.isArray(lane?.toolPolicy) ? lane.toolPolicy : [];
@@ -2218,6 +2282,12 @@ export function createSwitchProxy({
             maybeSendCriticalAlert(`ollama_fallback:${lane.id}`, `Local fallback used (${lane.label})`, `Cloud targets were unavailable for "${lane.label}"; served by local Ollama (${credTarget.model}).`, skippedReasons);
           }
 
+          const inboundDialect = meta.anthropicPassthroughPayload
+            ? 'anthropic-messages'
+            : (reqDialect === 'responses' ? 'openai-responses' : 'openai-chat');
+          const isTranslated = inboundDialect === 'anthropic-messages'
+            ? !useAnthropicNative
+            : (inboundDialect === 'openai-responses' ? !useOpenAINativeResponses : false);
           const isFallback = i > 0 || cIdx > 0;
           const isDegraded = isFallback || Boolean(credTarget.isLocalFallback) || Boolean(capDegradedReason);
           const degradedReason = isDegraded ? (capDegradedReason || lastDegradedReason || (credTarget.isLocalFallback ? 'local_fallback' : 'fallback')) : '';
@@ -2289,6 +2359,8 @@ export function createSwitchProxy({
             'x-switch-fallback': String(isFallback),
             'x-switch-chain-index': String(i),
             'x-switch-degraded': String(isDegraded),
+            'x-switch-inbound-dialect': inboundDialect,
+            'x-switch-translated': String(isTranslated),
           };
           let continuity = 'preserved';
           let continuityReason = '';
@@ -2330,7 +2402,10 @@ export function createSwitchProxy({
           let sseState = null;
           if (isSse && upstreamRes.body && typeof upstreamRes.body.getReader === 'function') {
             const doStripThought = lane.features?.stripThoughtTags !== false;
-            sseState = await probeSseBeforeCommit(upstreamRes, { doStripThought, dialect: useAnthropicNative ? 'anthropic' : 'openai' });
+            const probeDialect = useAnthropicNative
+              ? 'anthropic-messages'
+              : (useOpenAINativeResponses ? 'openai-responses' : 'openai-chat');
+            sseState = await probeSseBeforeCommit(upstreamRes, { doStripThought, dialect: probeDialect });
             if (!sseState.committed) {
               try { Promise.resolve(sseState.reader?.cancel?.()).catch(() => {}); } catch {}
               if (sseState.reasoningDropped) reasoningStateDropped = true;
