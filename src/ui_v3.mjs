@@ -288,6 +288,7 @@ export const V3_MARKUP = `
         <button type="button" class="v3-nav-btn" onclick="v3CopyText(document.getElementById('v3-connect-endpoint').textContent, 'Endpoint copied')">Copy URL</button>
         <button type="button" class="v3-nav-btn" onclick="v3BrowserProbe()">Test from this browser</button>
         <span id="v3-probe-status" class="v3-muted" style="margin:0;"></span>
+        <button type="button" class="v3-nav-btn" onclick="v3CopyText(document.getElementById('v3-probe-status').textContent, 'Probe output copied')">Copy</button>
       </div>
       <div class="v3-nav" role="tablist" aria-label="Client code snippets" style="margin-top:10px;">
         <button type="button" role="tab" class="v3-nav-btn" aria-selected="true" onclick="v3ShowSnippet('python', this)">OpenAI SDK (Python)</button>
@@ -404,9 +405,11 @@ export const V3_MARKUP = `
     <button type="button" role="tab" class="v3-nav-btn" aria-selected="false" onclick="v3InspectorTab('trace', this)">Trace</button>
   </div>
   <div id="v3-inspect-body" class="v3-code" style="flex:1;"></div>
+  <button type="button" class="v3-nav-btn" style="align-self:flex-start;margin-top:6px;" onclick="v3CopyText(document.getElementById('v3-inspect-body').textContent, 'Inspector output copied')">Copy output</button>
   <details style="margin-top:10px;">
     <summary style="cursor:pointer;font-size:0.8rem;color:var(--muted);">Raw JSON</summary>
     <pre id="v3-inspect-raw" class="v3-code" style="margin-top:6px;"></pre>
+    <button type="button" class="v3-nav-btn" style="margin-top:6px;" onclick="v3CopyText(document.getElementById('v3-inspect-raw').textContent, 'Raw JSON copied')">Copy JSON</button>
   </details>
 </aside>
 

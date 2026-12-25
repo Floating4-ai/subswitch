@@ -2189,9 +2189,13 @@ export function createSwitchProxy({
           const isQuota = cls.errorClass === ERROR_CLASSES.QUOTA_EXHAUSTED;
           const maxQuotaCd = Math.max(MAX_COOLDOWN_TTL_MS, Number(config.maxQuotaCooldownMs) || MAX_QUOTA_COOLDOWN_TTL_MS);
           const fallbackQuotaCd = Math.max(1000, Number(config.quotaCooldownMs) || MAX_COOLDOWN_TTL_MS);
-          const retryMs = isQuota
+          const rawRetryMs = isQuota
             ? parseRetryAfterMs(upstreamRes.headers.get('retry-after'), fallbackQuotaCd, errorText, { maxCooldownMs: maxQuotaCd })
             : parseRetryAfterMs(upstreamRes.headers.get('retry-after'), credTarget.cooldownMs, errorText);
+          const dailyFloorMs = Math.min(fallbackQuotaCd, 900_000);
+          const retryMs = (isQuota && cls.quotaWindow === 'daily')
+            ? Math.max(rawRetryMs, dailyFloorMs)
+            : rawRetryMs;
           const hitAt = now();
           cooldownUntil.set(credKey, hitAt + retryMs);
           credentialLastFailed.set(credKey, hitAt);
@@ -3318,6 +3322,34 @@ export function createSwitchProxy({
     res.end(JSON.stringify({ ok: true, preset, health: buildHealthPayload() }));
   }
 
+  async function handleDeletePreset(req, res) {
+    const rawBody = await readRequestBody(req);
+    let body;
+    try { body = JSON.parse(rawBody || '{}'); } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+      return;
+    }
+    const lane = config.lanes.find((l) => l.id === body.laneId);
+    if (!lane) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Lane not found' }));
+      return;
+    }
+    const presetId = String(body.id || '').trim();
+    const idx = (lane.testPresets || []).findIndex((p) => p.id === presetId);
+    if (idx < 0) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Preset not found' }));
+      return;
+    }
+    const [removed] = lane.testPresets.splice(idx, 1);
+    if (onSaveConfig) await onSaveConfig(config);
+    recordEvent('config', `[${lane.label}] Deleted test preset "${removed.label}"`, { lane: lane.id });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, deletedId: removed.id, health: buildHealthPayload() }));
+  }
+
   async function handleTestModel(req, res) {
     const rawBody = await readRequestBody(req);
     let body;
@@ -3721,6 +3753,10 @@ export function createSwitchProxy({
     }
     if (req.method === 'POST' && urlPath === '/api/save-preset') {
       await handleSavePreset(req, res);
+      return;
+    }
+    if (req.method === 'POST' && urlPath === '/api/delete-preset') {
+      await handleDeletePreset(req, res);
       return;
     }
     if (req.method === 'POST' && urlPath === '/api/reset-cooldowns') {
@@ -4305,8 +4341,8 @@ ${V3_MARKUP}
         <button type="button" class="mini" onclick="closeInspect()">Close (Esc)</button>
       </div>
       <div class="sub" id="inspect-meta"></div>
-      <div><div class="stat-label" style="margin-bottom:4px;">Request Prompt / Tools</div><pre id="inspect-req" class="inspect-pre"></pre></div>
-      <div><div class="stat-label" style="margin-bottom:4px;">Response Output</div><pre id="inspect-res" class="inspect-pre"></pre></div>
+      <div><div class="row" style="justify-content:space-between;margin-bottom:4px;"><div class="stat-label">Request Prompt / Tools</div><button type="button" class="mini" onclick="copyField(document.getElementById('inspect-req').textContent, this)">Copy</button></div><pre id="inspect-req" class="inspect-pre"></pre></div>
+      <div><div class="row" style="justify-content:space-between;margin-bottom:4px;"><div class="stat-label">Response Output</div><button type="button" class="mini" onclick="copyField(document.getElementById('inspect-res').textContent, this)">Copy</button></div><pre id="inspect-res" class="inspect-pre"></pre></div>
       <div class="row" id="save-preset-row" style="border-top:1px solid var(--border);padding-top:10px;display:none;">
         <input id="preset-name-input" type="text" placeholder="Preset name (e.g. smoke-test)" style="max-width:260px;" />
         <button type="button" class="secondary" onclick="saveInspectedAsPreset()">Save as Test Preset</button>
@@ -4434,10 +4470,12 @@ ${V3_MARKUP}
       <div class="grid">
         <div><label>Lane</label><select id="test-lane-select" onchange="syncTestOptions()"></select></div>
         <div><label>Target</label><select id="test-target-select"></select></div>
-        <div><label>Test Preset</label><select id="test-preset-select"></select></div>
+        <div><label>Test Preset</label><select id="test-preset-select" onchange="updateDeletePresetBtn()"></select></div>
       </div>
       <div class="row">
         <button type="button" id="test-btn" onclick="runTest()">Run Test</button>
+        <button type="button" class="mini" id="test-copy-btn" style="display:none;" onclick="copyField(document.getElementById('test-output').textContent, this)">Copy Output</button>
+        <button type="button" class="mini" id="test-delete-preset-btn" style="display:none;" onclick="deleteSelectedPreset()">Delete Preset</button>
         <span class="sub" id="test-status"></span>
       </div>
       <pre id="test-output" class="inspect-pre" style="display:none;max-height:360px;"></pre>
@@ -4492,6 +4530,7 @@ ${V3_MARKUP}
     }
     function setClientFilter(c) { clientFilter = c === clientFilter ? '' : (c || ''); persistLiveFilters(); if (lastHealth) render(lastHealth); }
     function setAffinityFilter(a) { affinityFilter = a === affinityFilter ? '' : (a || ''); persistLiveFilters(); if (lastHealth) render(lastHealth); }
+    function resetLiveFilters() { eventFilter = 'all'; clientFilter = ''; affinityFilter = ''; persistLiveFilters(); if (lastHealth) render(lastHealth); }
     let monitorMode = 'stream';
     function setMonitorMode(m) {
       const bs = document.getElementById('mon-mode-stream');
@@ -4773,9 +4812,13 @@ ${V3_MARKUP}
       const affBtns = ['hit', 'miss', 'broken'].map(a =>
         '<button type="button" class="filter-btn ' + (affinityFilter === a ? 'active' : '') + '" data-a="' + esc(a) + '" onclick="setAffinityFilter(this.dataset.a)">affinity: ' + a + '</button>'
       ).join('');
+      const hasActiveFilters = eventFilter !== 'all' || Boolean(clientFilter) || Boolean(affinityFilter);
+      const resetFilterBtn = hasActiveFilters
+        ? '<button type="button" class="filter-btn" onclick="resetLiveFilters()">Reset filters</button>'
+        : '';
       document.getElementById('event-filter-bar').innerHTML = filterBtns.map(([id, lbl]) =>
         '<button type="button" class="filter-btn ' + (eventFilter === id ? 'active' : '') + '" data-f="' + esc(id) + '" onclick="setEventFilter(this.dataset.f)">' + esc(lbl) + '</button>'
-      ).join('') + clientBtns + affBtns;
+      ).join('') + clientBtns + affBtns + resetFilterBtn;
 
       const labelMap = { success:'200 OK', request:'200 OK', rate_limit:'429 LIMIT', failover:'RESCUED', recovery:'READY', error:'ERROR', config:'CONFIG', startup:'START' };
       const filtered = (data.recentEvents || []).filter(ev => {
@@ -5178,7 +5221,8 @@ ${V3_MARKUP}
         const swatch = toPickerHex(pc);
         return '<div class="lane-editor" style="border-left:3px solid ' + esc(pc) + ';">'
           + '<div class="row" style="justify-content:space-between;"><strong>' + esc(p.label) + ' <code style="color:' + esc(pc) + ';border:1px solid ' + esc(pc) + '44;">' + esc(p.id) + ':</code></strong>'
-          + '<span class="key-badge ' + (p.hasApiKey?'set':'unset') + '">' + (p.hasApiKey?'Configured':'Not set') + '</span></div>'
+          + '<div class="row" style="gap:8px;flex-wrap:nowrap;"><span class="key-badge ' + (p.hasApiKey?'set':'unset') + '">' + (p.hasApiKey?'Configured':'Not set') + '</span>'
+          + '<button type="button" class="mini" onclick="removeProvider(' + i + ')" title="Remove provider">Delete</button></div></div>'
           + '<div class="grid">'
           + '<div><label>Label</label><input value="' + esc(p.label) + '" oninput="draftProviders[' + i + '].label=this.value" /></div>'
           + '<div><label>Color</label><div class="row" style="flex-wrap:nowrap;gap:6px;"><input type="color" value="' + esc(swatch) + '" oninput="setProvColor(' + i + ',this.value,true)" style="width:36px;height:34px;padding:2px;flex:0 0 auto;cursor:pointer;" /><input type="text" aria-label="Custom hex color" value="' + esc(pc) + '" oninput="setProvColor(' + i + ',this.value,false)" /><button type="button" class="mini" aria-label="Auto color" onclick="autoColorProvider(' + i + ')" style="flex:0 0 auto;">Auto</button></div></div>'
@@ -5190,8 +5234,23 @@ ${V3_MARKUP}
       }).join('');
     }
 
+    function removeProvider(idx) {
+      const prov = draftProviders[idx];
+      if (!prov) return;
+      const prefix = prov.id + ':';
+      const usedIn = draftLanes.filter(l => (l.models || []).some(m => String(m).startsWith(prefix))).map(l => l.label || l.id);
+      const msg = usedIn.length
+        ? 'Delete provider "' + (prov.label || prov.id) + '"? It is still referenced by: ' + usedIn.join(', ') + '. Save Config to persist.'
+        : 'Delete provider "' + (prov.label || prov.id) + '"? Save Config to persist.';
+      if (!window.confirm(msg)) return;
+      draftProviders.splice(idx, 1);
+      renderProvidersEditor(); syncDiscoverSelects();
+    }
+
     function addCustomProvider() {
-      const n = draftProviders.length + 1;
+      const existing = new Set(draftProviders.map(p => p.id));
+      let n = draftProviders.length + 1;
+      while (existing.has('custom-' + n)) n += 1;
       const used = [...draftProviders.map(p => p.color), ...draftLanes.map(l => l.color)];
       draftProviders.push({ id:'custom-'+n, label:'Custom '+n, type:'openai', baseUrl:'https://api.example.com/v1', apiKeyEnv:'CUSTOM_'+n+'_API_KEY', accountIdEnv:'', color:pickDistinctColor(used), quirks:{}, hasApiKey:false, maskedApiKey:'', newApiKey:'' });
       renderProvidersEditor(); syncDiscoverSelects();
@@ -5221,7 +5280,7 @@ ${V3_MARKUP}
       statusEl.textContent = 'Found ' + data.total + ' models — click to append to selected lane:';
       listEl.innerHTML = Object.entries(data.groups || {}).map(([g, items]) =>
         '<div style="margin-top:8px;"><div class="stat-label">' + esc(g) + ' (' + items.length + ')</div><div class="pill-list">'
-        + items.map(m => '<span class="model-pill"><span>' + esc(m.id) + '</span><button type="button" data-id="' + esc(m.id) + '" onclick="appendDiscovered(this.dataset.id)">+ Add</button></span>').join('')
+        + items.map(m => '<span class="model-pill"><span>' + esc(m.id) + '</span><button type="button" data-id="' + esc(m.id) + '" onclick="copyField(this.dataset.id, this)">Copy</button><button type="button" data-id="' + esc(m.id) + '" onclick="appendDiscovered(this.dataset.id)">+ Add</button></span>').join('')
         + '</div></div>'
       ).join('');
     }
@@ -5280,6 +5339,7 @@ ${V3_MARKUP}
       document.getElementById('test-lane-select').innerHTML = lastHealth.lanes.map(l => '<option value="' + esc(l.id) + '">' + esc(l.label) + '</option>').join('');
       syncTestOptions();
       document.getElementById('test-output').style.display = 'none';
+      document.getElementById('test-copy-btn').style.display = 'none';
       document.getElementById('test-backdrop').style.display = 'flex';
     }
     function closeTestModal() { document.getElementById('test-backdrop').style.display = 'none'; }
@@ -5292,6 +5352,38 @@ ${V3_MARKUP}
         + (lane.models || []).map(m => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('');
       const presets = [...(lastHealth.builtinTestPresets || []), ...(lane.testPresets || [])];
       document.getElementById('test-preset-select').innerHTML = presets.map(p => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('');
+      updateDeletePresetBtn();
+    }
+
+    function updateDeletePresetBtn() {
+      const btn = document.getElementById('test-delete-preset-btn');
+      if (!btn || !lastHealth) return;
+      const laneId = document.getElementById('test-lane-select').value;
+      const presetId = document.getElementById('test-preset-select').value;
+      const lane = (lastHealth.lanes || []).find(l => l.id === laneId);
+      const isCustom = Boolean(lane && (lane.testPresets || []).some(p => p.id === presetId));
+      btn.style.display = isCustom ? 'inline-flex' : 'none';
+    }
+
+    async function deleteSelectedPreset() {
+      const laneId = document.getElementById('test-lane-select').value;
+      const sel = document.getElementById('test-preset-select');
+      const presetId = sel.value;
+      const label = sel.options[sel.selectedIndex]?.text || presetId;
+      if (!window.confirm('Delete saved preset "' + label + '"?')) return;
+      const res = await fetch('/api/delete-preset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ laneId, id: presetId }),
+      });
+      const data = await res.json();
+      if (data.ok && data.health) {
+        render(data.health);
+        syncTestOptions();
+        document.getElementById('test-status').textContent = 'Deleted preset "' + label + '"';
+      } else {
+        document.getElementById('test-status').textContent = 'Delete failed: ' + (data.error || 'Unknown error');
+      }
     }
 
     async function runTest() {
@@ -5306,6 +5398,7 @@ ${V3_MARKUP}
       const data = await res.json();
       if (data.health) render(data.health);
       out.textContent = (data.results || []).map(r => '=== ' + r.model + ' | HTTP ' + r.status + ' (' + r.ms + 'ms) ===\\n' + r.body).join('\\n\\n');
+      document.getElementById('test-copy-btn').style.display = out.textContent ? 'inline-flex' : 'none';
       document.getElementById('test-status').textContent = 'Done';
       btn.disabled = false;
     }
