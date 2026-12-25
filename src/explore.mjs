@@ -139,6 +139,7 @@ export function buildExploreTable(events = [], groupBy = 'route') {
         ok: 0,
         rescued: 0,
         errors: 0,
+        rateLimits: 0,
         totalMs: 0,
         msCount: 0,
         totalTokens: 0,
@@ -149,7 +150,8 @@ export function buildExploreTable(events = [], groupBy = 'route') {
     row.requests += 1;
     if (ev.type === 'success' || ev.type === 'request') row.ok += 1;
     if (ev.type === 'failover') { row.ok += 1; row.rescued += 1; }
-    if (ev.type === 'error' || ev.type === 'rate_limit') row.errors += 1;
+    if (ev.type === 'error') row.errors += 1;
+    if (ev.type === 'rate_limit') row.rateLimits += 1;
     const ms = Number(ev.ms ?? ev.inspect?.ms ?? NaN);
     if (Number.isFinite(ms) && ms >= 0) {
       row.totalMs += ms;
@@ -169,6 +171,7 @@ export function buildExploreTable(events = [], groupBy = 'route') {
       ok: r.ok,
       rescued: r.rescued,
       errors: r.errors,
+      rateLimits: r.rateLimits,
       avgLatencyMs: r.msCount > 0 ? Math.round(r.totalMs / r.msCount) : 0,
       totalTokens: Math.round(r.totalTokens),
       estimatedCostUsd: Number(r.estimatedCostUsd.toFixed(6)),

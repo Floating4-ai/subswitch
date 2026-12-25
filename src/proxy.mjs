@@ -1233,6 +1233,7 @@ export function createSwitchProxy({
   function sanitizePayloadForTarget(payload, target, lane) {
     const copy = { ...payload, model: target.upstreamModel || target.model };
     const isGemini = target.providerType === 'gemini' || (target.baseUrl || '').includes('generativelanguage.googleapis.com');
+    const isCloudflare = target.providerType === 'cloudflare' || (target.baseUrl || '').includes('api.cloudflare.com');
     const cleaned = {};
     for (const [k, v] of Object.entries(copy)) {
       if (ALLOWED_OPENAI_CHAT_FIELDS.has(k)) cleaned[k] = v;
@@ -1241,6 +1242,17 @@ export function createSwitchProxy({
       cleaned.messages = cleaned.messages.map((m) => {
         if (!m || typeof m !== 'object') return m;
         let updated = m.role === 'developer' ? { ...m, role: 'system' } : m;
+        if (isCloudflare && Array.isArray(updated.content)) {
+          const allText = updated.content.every(
+            (p) => typeof p === 'string' || (p && typeof p === 'object' && p.type === 'text' && typeof p.text === 'string')
+          );
+          if (allText) {
+            updated = {
+              ...updated,
+              content: updated.content.map((p) => (typeof p === 'string' ? p : p.text)).join('\n'),
+            };
+          }
+        }
         if (isGemini && Array.isArray(updated.tool_calls)) {
           let changed = false;
           const patchedCalls = updated.tool_calls.map((tc) => {
@@ -3627,7 +3639,7 @@ export function createSwitchProxy({
       const format = String(exploreUrl.searchParams.get('format') || 'json').trim().toLowerCase();
       const rows = buildExploreTable(recentEvents, groupBy);
       if (format === 'csv') {
-        const csv = toCsv(rows, ['group', 'key', 'requests', 'ok', 'rescued', 'errors', 'avgLatencyMs', 'totalTokens', 'estimatedCostUsd']);
+        const csv = toCsv(rows, ['group', 'key', 'requests', 'ok', 'rescued', 'errors', 'rateLimits', 'avgLatencyMs', 'totalTokens', 'estimatedCostUsd']);
         res.writeHead(200, {
           'Content-Type': 'text/csv; charset=utf-8',
           'Content-Disposition': `attachment; filename="subswitch-explore-${groupBy}.csv"`,

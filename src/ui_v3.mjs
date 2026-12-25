@@ -1058,8 +1058,8 @@ export const V3_SCRIPT = `
       const rows = Array.isArray(d.rows) ? d.rows : [];
       v3LastExploreRows = rows;
       if (rows.length === 0) { box.innerHTML = '<p class="v3-muted">No events to aggregate yet.</p>'; return; }
-      box.innerHTML = '<table class="v3-table"><thead><tr><th>' + escHtml(groupBy) + '</th><th>Requests</th><th>OK</th><th>Rescued</th><th>Errors</th><th>Avg ms</th><th>Est. USD</th></tr></thead><tbody>' +
-        rows.map((row) => '<tr><td><code>' + escHtml(row.key) + '</code></td><td>' + row.requests + '</td><td>' + row.ok + '</td><td>' + row.rescued + '</td><td>' + row.errors + '</td><td>' + row.avgLatencyMs + '</td><td>$' + Number(row.estimatedCostUsd || 0).toFixed(4) + '</td></tr>').join('') +
+      box.innerHTML = '<table class="v3-table"><thead><tr><th>' + escHtml(groupBy) + '</th><th>Requests</th><th>OK</th><th>Rescued</th><th>Errors</th><th>429s</th><th>Avg ms</th><th>Est. USD</th></tr></thead><tbody>' +
+        rows.map((row) => '<tr><td><code>' + escHtml(row.key) + '</code></td><td>' + row.requests + '</td><td>' + row.ok + '</td><td>' + row.rescued + '</td><td>' + row.errors + '</td><td>' + (row.rateLimits || 0) + '</td><td>' + row.avgLatencyMs + '</td><td>$' + Number(row.estimatedCostUsd || 0).toFixed(4) + '</td></tr>').join('') +
         '</tbody></table>';
     } catch { box.textContent = 'Failed to load Explore aggregates.'; }
   };

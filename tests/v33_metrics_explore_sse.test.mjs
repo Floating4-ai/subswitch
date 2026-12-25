@@ -60,24 +60,30 @@ test('v3.3: renderTokenStackSvg produces ClaudeScope-style stacked inline SVG ba
   assert.ok(svg.includes('Output: 100'));
 });
 
-test('v3.3: buildExploreTable aggregates events by route, client, and error_class', () => {
+test('v3.3: buildExploreTable aggregates events by route, client, and error_class, separating rate_limit from errors', () => {
   const events = [
     { type: 'success', lane: 'default', client: 'n8n', ms: 100, tokens: 50 },
     { type: 'failover', lane: 'default', client: 'n8n', ms: 300, tokens: 70 },
     { type: 'error', lane: 'fast', client: 'web', errorClass: 'rate_limit' },
+    { type: 'rate_limit', lane: 'fast', client: 'web', errorClass: 'rate_limit' },
   ];
   const byRoute = buildExploreTable(events, 'route');
   assert.equal(byRoute[0].key, 'default');
   assert.equal(byRoute[0].requests, 2);
   assert.equal(byRoute[0].rescued, 1);
   assert.equal(byRoute[0].avgLatencyMs, 200);
+  assert.equal(byRoute[0].rateLimits, 0);
+
+  const fastRoute = byRoute.find((r) => r.key === 'fast');
+  assert.equal(fastRoute.errors, 1);
+  assert.equal(fastRoute.rateLimits, 1);
 
   const byClient = buildExploreTable(events, 'client');
   assert.equal(byClient[0].key, 'n8n');
   assert.equal(byClient[0].requests, 2);
 
   const byErr = buildExploreTable(events, 'error_class');
-  assert.ok(byErr.some((r) => r.key === 'rate_limit' && r.errors === 1));
+  assert.ok(byErr.some((r) => r.key === 'rate_limit' && r.errors === 1 && r.rateLimits === 1));
 });
 
 test('v3.3: GET /api/explore returns JSON and CSV, and GET /api/events/stream sends SSE snapshot', async () => {
@@ -113,7 +119,7 @@ test('v3.3: GET /api/explore returns JSON and CSV, and GET /api/events/stream se
     assert.equal(csvRes.status, 200);
     assert.ok((csvRes.headers.get('content-type') || '').includes('text/csv'));
     const csvText = await csvRes.text();
-    assert.ok(csvText.startsWith('group,key,requests,ok,rescued,errors,avgLatencyMs,totalTokens,estimatedCostUsd\n'));
+    assert.ok(csvText.startsWith('group,key,requests,ok,rescued,errors,rateLimits,avgLatencyMs,totalTokens,estimatedCostUsd\n'));
 
     const health = await (await fetch(`${base}/api/health`)).json();
     assert.ok(health.metricsSummary);
@@ -151,4 +157,43 @@ test('v3.3 UI contract: System Metrics panel, 6 headline cards, /metrics link, E
   assert.ok(V3_SCRIPT.includes(' of $'));
   assert.ok(proxySrc.includes("new EventSource('/api/events/stream')"));
   assert.ok(proxySrc.includes('startFallbackPolling'));
+});
+
+test('patch: Cloudflare target flattens text-only content arrays to string while preserving multimodal arrays', async () => {
+  const seenBodies = [];
+  const { server } = createSwitchProxy({
+    initialConfig: {
+      lanes: [{ id: 'default', label: 'Default', isDefault: true, models: ['cf:m1'], maxChainSpend: 1.0 }],
+      providers: [{ id: 'cf', providerType: 'cloudflare', baseUrl: 'https://mock.invalid/v1', apiKeyEnv: 'CF_KEY', models: ['m1'] }],
+    },
+    initialSecrets: { CF_KEY: 'cf-key' },
+    fetchImpl: async (_url, init) => {
+      seenBodies.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({
+        id: 'chatcmpl-cf',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+  const base = await listen(server);
+  try {
+    await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'default',
+        messages: [
+          { role: 'system', content: [{ type: 'text', text: 'line1' }, { type: 'text', text: 'line2' }] },
+          { role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }] },
+        ],
+      }),
+    });
+    assert.equal(seenBodies.length, 1);
+    assert.equal(seenBodies[0].messages[0].content, 'line1\nline2');
+    assert.ok(Array.isArray(seenBodies[0].messages[1].content));
+    assert.equal(seenBodies[0].messages[1].content.length, 2);
+  } finally {
+    server.close();
+  }
 });
