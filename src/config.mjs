@@ -128,6 +128,8 @@ function normalizeStrategy(val) {
   const s = String(val || '').trim().toLowerCase();
   if (s === 'priority') return 'priority';
   if (s === 'round_robin') return 'round_robin';
+  if (s === 'cheapest_healthy') return 'cheapest_healthy';
+  if (s === 'fastest_healthy') return 'fastest_healthy';
   return 'auto';
 }
 

@@ -39,8 +39,15 @@ import {
   hasCacheControl,
   formatAnthropicSse,
 } from './anthropic.mjs';
+import {
+  isOpenAIProvider,
+  hasResponsesInput,
+  responsesRequestToChat,
+  chatResponseToResponses,
+  createChatToResponsesStreamTranslator,
+} from './responses_ir.mjs';
 
-const APP_VERSION = '3.3.0';
+const APP_VERSION = '3.4.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -703,7 +710,10 @@ export function createSwitchProxy({
   const rrCursors = new Map();
   const laneStats = new Map();
   const laneModelStats = new Map();
+  const FASTEST_HEALTHY_MIN_SAMPLES = 10;
   const laneLatencySamples = new Map();
+  const targetLatencySamples = new Map();
+  const statefulOriginMap = new Map();
   const promRequests = new Map();
   const promFailovers = new Map();
   const promCostUsd = new Map();
@@ -1117,6 +1127,41 @@ export function createSwitchProxy({
     const cutoff = ts - SPARKLINE_WINDOW_MS;
     while (samples.length > 0 && samples[0].ts < cutoff) samples.shift();
     if (samples.length > 60) samples.splice(0, samples.length - 60);
+    const tKey = `${laneId}|${model}`;
+    let tSamples = targetLatencySamples.get(tKey);
+    if (!tSamples) {
+      tSamples = [];
+      targetLatencySamples.set(tKey, tSamples);
+    }
+    tSamples.push({ ts, ms: Math.max(0, Math.round(ms)) });
+    while (tSamples.length > 0 && tSamples[0].ts < cutoff) tSamples.shift();
+    if (tSamples.length > 60) tSamples.splice(0, tSamples.length - 60);
+  }
+
+  function computeMedianMs(samples) {
+    if (!Array.isArray(samples) || samples.length === 0) return Infinity;
+    const sorted = samples.map((s) => Number(s.ms ?? s)).filter((n) => Number.isFinite(n) && n >= 0).sort((a, b) => a - b);
+    if (sorted.length === 0) return Infinity;
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  function getLaneStrategyMeta(lane, currentTime) {
+    const chain = resolveLaneTargets(lane).filter((t) => !bypassedModels.has(t.model));
+    const samples = {};
+    let minSamples = chain.length > 0 ? Infinity : 0;
+    for (const t of chain) {
+      const cnt = (targetLatencySamples.get(`${lane.id}|${t.model}`) || []).length;
+      samples[t.model] = `${cnt}/${FASTEST_HEALTHY_MIN_SAMPLES}`;
+      if (cnt < minSamples) minSamples = cnt;
+    }
+    const coldStart = lane.strategy === 'fastest_healthy' && minSamples < FASTEST_HEALTHY_MIN_SAMPLES;
+    return {
+      strategy: lane.strategy || 'auto',
+      coldStart,
+      samples,
+      effectiveStrategy: getEffectiveStrategy(lane, currentTime),
+    };
   }
 
   function recordModelError(laneId, model) {
@@ -1379,6 +1424,14 @@ export function createSwitchProxy({
   function getEffectiveStrategy(lane, currentTime) {
     if (lane.strategy === 'priority') return 'priority';
     if (lane.strategy === 'round_robin') return 'round_robin';
+    if (lane.strategy === 'cheapest_healthy') return 'cheapest_healthy';
+    if (lane.strategy === 'fastest_healthy') {
+      const activeTargets = resolveLaneTargets(lane).filter((t) => !bypassedModels.has(t.model));
+      const allWarm = activeTargets.length > 0 && activeTargets.every(
+        (t) => (targetLatencySamples.get(`${lane.id}|${t.model}`) || []).length >= FASTEST_HEALTHY_MIN_SAMPLES
+      );
+      if (allWarm) return 'fastest_healthy';
+    }
     checkAndClearJudgePenalties(lane, currentTime);
     if (stressRoundRobinLanes.has(lane.id)) return 'round_robin';
     const active = resolveLaneTargets(lane).filter((t) => !bypassedModels.has(t.model));
@@ -1506,6 +1559,35 @@ export function createSwitchProxy({
         rrCursors.set(lane.id, (start + 1) % rotatePool.length);
       }
       ordered = pinned ? [pinned, ...rotated, ...tailPool] : [...rotated, ...tailPool];
+    } else if (eff === 'cheapest_healthy' && available.length > 0) {
+      const estIn = 1000;
+      const estOut = 256;
+      const scored = available.map((t, idx) => {
+        const c = estimateTargetCost(t, lane, estIn, estOut);
+        return { t, idx, known: c.known, cost: c.known ? c.estimatedCost : Infinity };
+      });
+      const baseEntry = scored.find((s) => s.known);
+      const maxMult = Number.isFinite(lane.maxFallbackCostMultiple) && lane.maxFallbackCostMultiple > 0
+        ? lane.maxFallbackCostMultiple
+        : null;
+      const filtered = (baseEntry && maxMult && baseEntry.cost > 0)
+        ? scored.filter((s) => !s.known || s.cost <= baseEntry.cost * maxMult)
+        : scored;
+      filtered.sort((a, b) => (a.cost - b.cost) || (a.idx - b.idx));
+      ordered = filtered.map((s) => s.t);
+    } else if (eff === 'fastest_healthy' && available.length > 0) {
+      const mStats = getLaneModelStats(lane.id);
+      const scored = available.map((t, idx) => {
+        const tSamples = targetLatencySamples.get(`${lane.id}|${t.model}`) || [];
+        const p50 = computeMedianMs(tSamples);
+        const st = mStats.get(t.model) || { hits: 0, errors: 0 };
+        const total = Math.max(1, (st.hits || 0) + (st.errors || 0));
+        const errRate = (st.errors || 0) / total;
+        const score = Number.isFinite(p50) ? p50 * (1 + errRate) : Infinity;
+        return { t, idx, score };
+      });
+      scored.sort((a, b) => (a.score - b.score) || (a.idx - b.idx));
+      ordered = scored.map((s) => s.t);
     }
 
     if (lane.onExhausted === 'return_503') {
@@ -1673,9 +1755,13 @@ export function createSwitchProxy({
       const recentLatencies = (laneLatencySamples.get(lane.id) || [])
         .filter((s) => s.ts >= cutoff)
         .map((s) => s.ms);
+      const stratMeta = getLaneStrategyMeta(lane, currentTime);
       return {
         ...lane,
-        effectiveStrategy: getEffectiveStrategy(lane, currentTime),
+        strategy: stratMeta.strategy,
+        coldStart: stratMeta.coldStart,
+        samples: stratMeta.samples,
+        effectiveStrategy: stratMeta.effectiveStrategy,
         targets: buildTargetStates(lane, currentTime),
         stats: { ...getLaneStats(lane.id) },
         recentLatencies,
@@ -1809,13 +1895,17 @@ export function createSwitchProxy({
     return false;
   }
 
-  function detectStatefulRequest(payloadObj) {
+  function detectStatefulRequest(payloadObj, { dialect = 'chat' } = {}) {
     if (!payloadObj || typeof payloadObj !== 'object') return { stateful: false, reason: '' };
     if (payloadObj.previous_response_id !== undefined && payloadObj.previous_response_id !== null && String(payloadObj.previous_response_id).trim() !== '') {
       return { stateful: true, reason: 'previous_response_id' };
     }
     if (payloadObj.conversation !== undefined && payloadObj.conversation !== null && String(payloadObj.conversation).trim() !== '') {
       return { stateful: true, reason: 'conversation' };
+    }
+    if (dialect === 'responses') {
+      if (payloadObj.store !== false) return { stateful: true, reason: 'store' };
+      return { stateful: false, reason: '' };
     }
     if (payloadObj.store === true) {
       return { stateful: true, reason: 'store' };
@@ -1898,10 +1988,12 @@ export function createSwitchProxy({
     const baselineCost = primaryCostInfo.known ? primaryCostInfo.estimatedCost : null;
     let cumulativeEstimatedSpend = 0;
     let costBlocked = false;
-    const stateInfo = detectStatefulRequest(payload);
+    const reqDialect = meta.dialect || 'chat';
+    const stateInfo = meta.stateInfo || detectStatefulRequest(payload, { dialect: reqDialect });
     const rawContPolicy = String(meta.continuityPolicy || lane.continuityPolicy || 'best-effort').toLowerCase();
     const continuityPolicy = ['preserve', 'best-effort', 'stateless-only'].includes(rawContPolicy) ? rawContPolicy : 'best-effort';
     const primaryProvider = candidates[0]?.provider || '';
+    const originPin = meta.originPin || null;
     let continuityUnportable = false;
     let reasoningStateDropped = false;
     const sessionAffinityKey = String(meta.sessionAffinityKey || '').trim();
@@ -2008,6 +2100,17 @@ export function createSwitchProxy({
         const cred = activeCreds.usable[cIdx];
         const credTarget = { ...target, apiKey: cred.key, credentialId: cred.id };
         const credKey = credentialCooldownKey(credTarget, cred.id);
+        if (stateInfo.stateful && originPin && continuityPolicy === 'preserve') {
+          const sameProv = credTarget.provider === originPin.provider;
+          const sameCred = credKey === originPin.credentialKey;
+          if (!sameProv || !sameCred) {
+            continuityUnportable = true;
+            lastDegradedReason = 'continuity_unportable';
+            skippedReasons.push(`${credTarget.model}[${cred.id}]: skipped (cross_credential_continuity_unportable)`);
+            attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: null, errorClass: 'CONTINUITY_UNPORTABLE', latencyMs: 0, cooldownTriggered: false, skipped: true, reason: 'cross_credential_continuity_unportable' });
+            continue;
+          }
+        }
         const isHalfOpenProbe = Boolean(cred.isProbe);
         if (isHalfOpenProbe) probeInFlight.set(credKey, now() + PROBE_LEASE_MS);
 
@@ -2015,9 +2118,19 @@ export function createSwitchProxy({
         attemptedTargets.add(targetDedupKey);
         if (targetCost.known) cumulativeEstimatedSpend += targetCost.estimatedCost;
         const useAnthropicNative = Boolean(meta.anthropicPassthroughPayload && isAnthropicProvider(credTarget));
+        const originCredAvailable = !originPin || (originPin.provider === credTarget.provider && originPin.credentialKey === credKey);
+        const useOpenAINativeResponses = Boolean(
+          meta.responsesPassthroughPayload
+          && isOpenAIProvider(credTarget)
+          && originCredAvailable
+          && !bypassedModels.has(credTarget.model)
+          && (cooldownUntil.get(credKey) || 0) <= now()
+        );
         const outgoingBody = useAnthropicNative
           ? JSON.stringify({ ...meta.anthropicPassthroughPayload, model: credTarget.upstreamModel || credTarget.model })
-          : JSON.stringify(sanitizePayloadForTarget(payload, credTarget, lane));
+          : useOpenAINativeResponses
+            ? JSON.stringify({ ...meta.responsesPassthroughPayload, model: credTarget.upstreamModel || credTarget.model })
+            : JSON.stringify(sanitizePayloadForTarget(payload, credTarget, lane));
         const headers = { 'Content-Type': 'application/json' };
         if (useAnthropicNative) {
           headers['anthropic-version'] = '2023-06-01';
@@ -2038,7 +2151,9 @@ export function createSwitchProxy({
         try {
           const upstreamUrl = useAnthropicNative
             ? `${String(credTarget.baseUrl || '').replace(/\/+$/, '')}/messages`
-            : `${credTarget.baseUrl}/chat/completions`;
+            : useOpenAINativeResponses
+              ? `${String(credTarget.baseUrl || '').replace(/\/+$/, '')}/responses`
+              : `${credTarget.baseUrl}/chat/completions`;
           upstreamRes = await fetchImpl(upstreamUrl, { method: 'POST', headers, body: outgoingBody, signal: controller.signal });
         } catch (err) {
           clearTimeout(timer);
@@ -2460,6 +2575,267 @@ export function createSwitchProxy({
       }
     }
     return false;
+  }
+
+  async function handleResponses(req, res, pathLaneId = '') {
+    if (durabilityLatch.latched) {
+      sendDurabilityLatchedError(res, { message: 'Proxy durability latch active' });
+      return;
+    }
+
+    const rawBody = await readRequestBody(req);
+    let respBody;
+    try {
+      respBody = JSON.parse(rawBody || '{}');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Invalid JSON body', type: 'invalid_request_error' } }));
+      return;
+    }
+
+    const requestId = req.headers['x-switch-request-id'] || `req_${crypto.randomUUID()}`;
+    const stateInfo = detectStatefulRequest(respBody, { dialect: 'responses' });
+    const hasPrevId = Boolean(
+      (respBody.previous_response_id && String(respBody.previous_response_id).trim())
+      || (respBody.conversation && String(respBody.conversation).trim())
+    );
+    const hasInput = hasResponsesInput(respBody);
+
+    const routeProbe = resolveRoute(config, { pathLaneId, headers: req.headers, body: respBody });
+    const lane = routeProbe.selectedChannel || getDefaultLane();
+    const rawContPolicy = String(req.headers['x-switch-continuity-policy'] || lane.continuityPolicy || 'best-effort').toLowerCase();
+    const continuityPolicy = ['preserve', 'best-effort', 'stateless-only'].includes(rawContPolicy) ? rawContPolicy : 'best-effort';
+
+    const prevKey = respBody.previous_response_id
+      ? `resp:${String(respBody.previous_response_id).trim()}`
+      : (respBody.conversation ? `conv:${String(respBody.conversation).trim()}` : '');
+    const sessionAffinityKey = String(req.headers['x-switch-session-id'] || '').trim();
+    const originPin = (prevKey && statefulOriginMap.get(prevKey))
+      || (sessionAffinityKey && statefulOriginMap.get(`sess:${sessionAffinityKey}`))
+      || null;
+
+    const originCooling = originPin
+      ? ((cooldownUntil.get(originPin.credentialKey) || 0) > now() || bypassedModels.has(originPin.model))
+      : false;
+
+    if (continuityPolicy === 'preserve' && originPin && originCooling) {
+      res.writeHead(409, {
+        'Content-Type': 'application/json',
+        'x-switch-request-id': requestId,
+        'x-switch-continuity': 'broken',
+        'x-switch-degraded-reason': 'origin_credential_cooling',
+        'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+      });
+      res.end(JSON.stringify({
+        error: {
+          message: 'Originating credential is currently cooling down; continuityPolicy=preserve forbids cross-credential failover',
+          type: 'continuity_unportable',
+        },
+      }));
+      return;
+    }
+
+    let degradedContinuity = false;
+    let degradedReason = '';
+    let stripStatefulIds = false;
+
+    if (continuityPolicy === 'best-effort') {
+      if (hasPrevId && !hasInput) {
+        res.writeHead(409, {
+          'Content-Type': 'application/json',
+          'x-switch-request-id': requestId,
+          'x-switch-continuity': 'broken',
+          'x-switch-degraded-reason': 'previous_response_id_unresolvable',
+          'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+        });
+        res.end(JSON.stringify({
+          error: {
+            message: 'previous_response_id or conversation cannot be resolved without input',
+            type: 'previous_response_id_unresolvable',
+          },
+        }));
+        return;
+      }
+      if (hasPrevId && hasInput) {
+        stripStatefulIds = true;
+        degradedContinuity = true;
+        degradedReason = 'response_not_stored';
+      } else if (originCooling) {
+        if (!hasInput) {
+          res.writeHead(409, {
+            'Content-Type': 'application/json',
+            'x-switch-request-id': requestId,
+            'x-switch-continuity': 'broken',
+            'x-switch-degraded-reason': 'response_not_stored',
+            'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+          });
+          res.end(JSON.stringify({
+            error: {
+              message: 'Originating credential is unavailable and no input was provided',
+              type: 'previous_response_id_unresolvable',
+            },
+          }));
+          return;
+        }
+        stripStatefulIds = true;
+        degradedContinuity = true;
+        degradedReason = 'response_not_stored';
+      } else if (respBody.store === true && !originPin) {
+        degradedContinuity = true;
+        degradedReason = 'response_not_stored';
+      }
+    }
+
+    const { payload: translatedPayload } = responsesRequestToChat(respBody, { stripStatefulIds });
+    const { lineage: reqLineage, source: reqLineageSource } = deriveLineageWithMeta({ headers: req.headers, body: translatedPayload });
+    const rawTrace = String(req.headers.traceparent || '');
+    const traceMatch = rawTrace.match(/^00-([0-9a-f]{32})-/);
+    const traceId = traceMatch ? traceMatch[1] : crypto.randomBytes(16).toString('hex');
+
+    const result = await executeLaneRequest(lane, routeProbe.taskHint, translatedPayload, req.headers.authorization || '', {
+      requestId,
+      matchedBy: routeProbe.matchedBy,
+      reqLineage,
+      reqLineageSource,
+      continuityPolicy,
+      sessionAffinityKey,
+      traceId,
+      client: extractClientLabel(req),
+      dialect: 'responses',
+      stateInfo,
+      originPin,
+      responsesPassthroughPayload: stripStatefulIds ? null : respBody,
+    });
+
+    if (!result.upstreamRes) {
+      res.writeHead(result.status || 502, {
+        'Content-Type': 'application/json',
+        'x-switch-request-id': requestId,
+        'x-switch-lineage': reqLineage,
+        'x-switch-lineage-source': reqLineageSource,
+        ...(result.headers || {}),
+        'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+      });
+      res.end(result.body || JSON.stringify({ error: { message: 'All upstream models failed', type: 'api_error' } }));
+      return;
+    }
+
+    const winnerTarget = result.target || null;
+    const responseId = requestId.replace(/^req_/, 'resp_');
+    if (stateInfo.stateful && winnerTarget) {
+      const winnerCredKey = credentialCooldownKey(winnerTarget, winnerTarget.credentialId || 'default');
+      const stamp = { provider: winnerTarget.provider, credentialKey: winnerCredKey, model: winnerTarget.model, ts: now() };
+      statefulOriginMap.set(`resp:${responseId}`, stamp);
+      if (respBody.conversation) statefulOriginMap.set(`conv:${String(respBody.conversation).trim()}`, stamp);
+      if (sessionAffinityKey) statefulOriginMap.set(`sess:${sessionAffinityKey}`, stamp);
+      if (statefulOriginMap.size > 500) {
+        const oldestKey = statefulOriginMap.keys().next().value;
+        if (oldestKey) statefulOriginMap.delete(oldestKey);
+      }
+    }
+
+    const resHeaders = {
+      ...(result.headers || {}),
+      'x-switch-request-id': requestId,
+      'x-switch-lineage': reqLineage,
+      'x-switch-lineage-source': reqLineageSource,
+      ...(degradedContinuity ? { 'x-switch-continuity': 'degraded' } : {}),
+      ...(degradedReason ? { 'x-switch-degraded-reason': degradedReason } : {}),
+      'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+    };
+
+    if (result.sse && result.upstreamRes.body && result.sseState) {
+      resHeaders['Content-Type'] = 'text/event-stream; charset=utf-8';
+      resHeaders['Cache-Control'] = 'no-cache';
+      resHeaders.Connection = 'keep-alive';
+      res.writeHead(result.upstreamRes.status, resHeaders);
+      const translator = createChatToResponsesStreamTranslator({
+        responseId,
+        model: winnerTarget?.model || respBody.model || '',
+      });
+      const writeFrames = (frames) => {
+        for (const f of frames) {
+          if (!res.writableEnded && !res.destroyed) res.write(f);
+        }
+      };
+      const processLine = (rawLine) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') return;
+        try {
+          const obj = JSON.parse(dataStr);
+          writeFrames(translator.pushChunk(obj));
+        } catch {}
+      };
+      try {
+        for (const pl of (result.sseState.pendingLines || [])) {
+          for (const l of String(pl).split(/\r?\n/)) processLine(l);
+        }
+        const reader = result.sseState.reader;
+        const decoder = result.sseState.decoder || new TextDecoder();
+        let buf = result.sseState.sseBuffer || '';
+        const drainBuf = () => {
+          const parts = buf.split(/\r?\n/);
+          buf = parts.pop() || '';
+          for (const pt of parts) processLine(pt);
+        };
+        if (buf) drainBuf();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          drainBuf();
+        }
+        if (buf.trim()) processLine(buf);
+        for (const tu of translator.getAssembledToolUses()) {
+          if (tu.id) {
+            toolLedger.recordEmitted({
+              lineage: reqLineage,
+              lineage_source: reqLineageSource,
+              tool_call_id: tu.id,
+              name: tu.name,
+              args: tu.rawArgs,
+              strict: Boolean(toolLedgerFilePath),
+            });
+          }
+        }
+        writeFrames(translator.finish());
+      } catch {} finally {
+        if (!res.writableEnded) res.end();
+      }
+      return;
+    }
+
+    const upstreamText = await result.upstreamRes.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(upstreamText || '{}');
+    } catch {
+      res.writeHead(502, { ...resHeaders, 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Invalid JSON from upstream', type: 'api_error' } }));
+      return;
+    }
+    if (parsed && parsed.object === 'response' && Array.isArray(parsed.output)) {
+      res.writeHead(result.upstreamRes.status, { ...resHeaders, 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ...parsed, id: parsed.id || responseId }));
+      return;
+    }
+    const respObj = chatResponseToResponses(parsed, { model: winnerTarget?.model || respBody.model || '', responseId });
+    for (const item of respObj.output) {
+      if (item.type === 'function_call' && item.call_id) {
+        toolLedger.recordEmitted({
+          lineage: reqLineage,
+          lineage_source: reqLineageSource,
+          tool_call_id: item.call_id,
+          name: item.name,
+          args: item.arguments,
+          strict: Boolean(toolLedgerFilePath),
+        });
+      }
+    }
+    res.writeHead(result.upstreamRes.status, { ...resHeaders, 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(respObj));
   }
 
   async function handleAnthropicMessages(req, res, pathLaneId = '') {
@@ -3775,6 +4151,11 @@ export function createSwitchProxy({
       await handleAnthropicMessages(req, res, '');
       return;
     }
+    if (req.method === 'POST' && urlPath === '/v1/responses') {
+      if (!checkProxyAuth(req, res)) return;
+      await handleResponses(req, res, '');
+      return;
+    }
     const laneModelsMatch = urlPath.match(/^\/(?:v1\/)?lanes\/([^/]+)\/models$/);
     if (req.method === 'GET' && laneModelsMatch) {
       if (!checkProxyAuth(req, res)) return;
@@ -4380,7 +4761,7 @@ ${V3_TOP_BAR}
             </svg>
             <h1>SUB/SWITCH</h1>
           </a>
-          <span id="app-version" class="badge">v3.3.0</span>
+          <span id="app-version" class="badge">v3.4.0</span>
           <a id="update-pill" class="badge" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;border-color:rgba(251,191,36,0.55);color:var(--amber);background:rgba(251,191,36,0.1);"></a>
           <button type="button" class="mini" onclick="toggleAbout()">? About</button>
         </div>
@@ -4811,7 +5192,7 @@ ${V3_MARKUP}
 
     function render(data) {
       lastHealth = data;
-      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '3.3.0');
+      document.getElementById('app-version').textContent = 'v' + (data.system?.version || '3.4.0');
       const updPill = document.getElementById('update-pill');
       if (data.update && data.update.updateAvailable && data.update.latestVersion) {
         updPill.style.display = 'inline-flex';

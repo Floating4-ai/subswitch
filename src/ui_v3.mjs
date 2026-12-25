@@ -964,7 +964,7 @@ export const V3_SCRIPT = `
     const qEl = document.getElementById('v3-sys-queue');
     if (qEl) qEl.textContent = 'In-flight global=' + adm.inFlight.global + ' (stream=' + adm.inFlight.stream + ', non-stream=' + adm.inFlight.nonStream + ') · queueDepth=' + adm.queueDepth + ' · shedCount=' + adm.shedCount;
     const cEl = document.getElementById('v3-sys-config');
-    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '3.3.0') + ' · Node: ' + (d.system?.nodeVersion || d.system?.node || '');
+    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '3.4.0') + ' · Node: ' + (d.system?.nodeVersion || d.system?.node || '');
     v3RenderMetricsPanel(d);
   }
 

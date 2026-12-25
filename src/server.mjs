@@ -21,7 +21,7 @@ import { replayJsonlRecords } from './replay.mjs';
 import { buildTrustBoundaryReport, verifyAuditLogFile } from './security.mjs';
 import { createFaultInjectingFetch, FAULT_MODES } from './faults.mjs';
 
-const APP_VERSION = '3.3.0';
+const APP_VERSION = '3.4.0';
 
 const envFilePath = path.resolve(process.env.ENV_FILE_PATH || '.env');
 const configFilePath = path.resolve(process.env.CONFIG_FILE_PATH || './data/config.json');
