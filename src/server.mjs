@@ -227,9 +227,15 @@ if (replayFlagIdx !== -1) {
     process.exit(2);
   }
   const summary = replayJsonlRecords(candidate, jsonlText, { policy: policyObj });
-  if ((policyFlagIdx !== -1 || asReport) && summary.total === 0 && summary.skippedInvalid > 0) {
-    console.error(`[replay] ERROR: Malformed JSONL (${summary.skippedInvalid} invalid line(s), 0 valid)`);
-    process.exit(2);
+  const rejectMalformed = (policyFlagIdx !== -1 || asReport) && summary.total === 0;
+  if (summary.skippedInvalid > 0 && (asReport || rejectMalformed)) {
+    const validLines = new Set(summary.results.map((result) => result.line));
+    const firstInvalidLine = jsonlText.split(/\r?\n/).findIndex(
+      (line, index) => line.trim() && !validLines.has(index + 1)
+    ) + 1;
+    const level = rejectMalformed ? 'ERROR' : 'WARNING';
+    console.error(`[replay] ${level}: Malformed JSONL at line ${firstInvalidLine} (${summary.skippedInvalid} invalid line(s), ${summary.total} valid)`);
+    if (rejectMalformed) process.exit(2);
   }
   if (asReport) {
     const gatePass = summary.mismatched === 0 && summary.policyFailed === 0;
