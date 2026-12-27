@@ -152,3 +152,31 @@ test('classifies 401/403/404 as AUTH_CONFIG with long cooldown, alert, and failo
     assert.equal(res.triggerAlert, true);
   }
 });
+
+test('distinguishes per-minute limits from daily reset headers on a provider 429', () => {
+  const bodyText = JSON.stringify([{ error: { status: 'RESOURCE_EXHAUSTED', message: 'Requests per minute' } }]);
+  const minute = classifyUpstreamError({ status: 429, bodyText });
+  assert.equal(minute.errorClass, ERROR_CLASSES.RATE_LIMIT);
+  assert.equal(minute.quotaWindow, 'minute');
+  assert.equal(minute.cooldownKind, 'rate_limit');
+
+  const headers = new Headers({ 'X-RateLimit-Reset-Tokens': '1D' });
+  const daily = classifyUpstreamError({ status: 429, bodyText, headers });
+  assert.equal(daily.errorClass, ERROR_CLASSES.QUOTA_EXHAUSTED);
+  assert.equal(daily.quotaWindow, 'daily');
+  assert.equal(daily.cooldownKind, 'credential');
+});
+
+test('truncated JSON preserves status fallbacks and explicit refusal signals', () => {
+  for (const [status, message, expected, failover] of [
+    [503, 'Unavailable', ERROR_CLASSES.TRANSIENT_UPSTREAM, true],
+    [401, 'Unauthorized', ERROR_CLASSES.AUTH_CONFIG, true],
+    [422, 'Invalid input', ERROR_CLASSES.INVALID_REQUEST, false],
+    [400, 'Prompt is too long', ERROR_CLASSES.CONTEXT_LENGTH, false],
+    [422, 'Blocked by moderation', ERROR_CLASSES.CONTENT_FILTER, false],
+  ]) {
+    const result = classifyUpstreamError({ status, bodyText: `{"error":{"message":"${message}` });
+    assert.equal(result.errorClass, expected, message);
+    assert.equal(result.shouldFailover, failover, message);
+  }
+});
