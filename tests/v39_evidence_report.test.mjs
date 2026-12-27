@@ -146,3 +146,26 @@ test('v3.9.0: CLI --replay --report supports --out, --json, and exit codes 0 / 1
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('v3.9.0: evidence report handles empty, single-entry, and sparse JSONL cleanly', () => {
+  const cfg = buildDefaultConfig();
+  cfg.lanes[0].models = ['groq:llama-3.3-70b'];
+
+  const emptySummary = replayJsonlRecords(cfg, '');
+  const emptyReportA = generateEvidenceReport(emptySummary, { jsonlText: '', config: cfg, version: '3.9.0', inputFile: 'empty.jsonl' });
+  const emptyReportB = generateEvidenceReport(emptySummary, { jsonlText: '', config: cfg, version: '3.9.0', inputFile: 'empty.jsonl' });
+  assert.equal(emptyReportA, emptyReportB);
+  assert.doesNotMatch(emptyReportA, /\bundefined\b|\bNaN\b/);
+
+  const singleLine = `${JSON.stringify({ id: 'req-1', status: 'ok', provider: 'groq', model: 'llama-3.3-70b' })}\n`;
+  const singleSummary = replayJsonlRecords(cfg, singleLine);
+  const singleReportA = generateEvidenceReport(singleSummary, { jsonlText: singleLine, config: cfg, version: '3.9.0', inputFile: 'single.jsonl' });
+  const singleReportB = generateEvidenceReport(singleSummary, { jsonlText: singleLine, config: cfg, version: '3.9.0', inputFile: 'single.jsonl' });
+  assert.equal(singleReportA, singleReportB);
+  assert.doesNotMatch(singleReportA, /\bundefined\b|\bNaN\b/);
+
+  const sparseLine = `${JSON.stringify({ id: 'req-sparse' })}\n`;
+  const sparseSummary = replayJsonlRecords(cfg, sparseLine);
+  const sparseReport = generateEvidenceReport(sparseSummary, { jsonlText: sparseLine, config: cfg, version: '3.9.0', inputFile: 'sparse.jsonl' });
+  assert.doesNotMatch(sparseReport, /\bundefined\b|\bNaN\b/);
+});
