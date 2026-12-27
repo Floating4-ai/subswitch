@@ -146,3 +146,55 @@ test('v3.9.0: CLI --replay --report supports --out, --json, and exit codes 0 / 1
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('v3.9.0: evidence report handles empty and minimal ledgers without undefined or NaN', () => {
+  const cfg = buildDefaultConfig();
+  const cases = [
+    { name: 'empty ledger', jsonlText: '', total: 0, validInvalid: '0 / 0' },
+    { name: 'blank lines only', jsonlText: '\n\n', total: 0, validInvalid: '0 / 0' },
+    { name: 'single entry with no fields', jsonlText: '{}\n', total: 1, validInvalid: '1 / 0' },
+    {
+      name: 'single entry missing optional fields',
+      jsonlText: `${JSON.stringify({ model: 'groq:llama-3.3-70b' })}\n`,
+      total: 1,
+      validInvalid: '1 / 0',
+    },
+  ];
+
+  for (const { name, jsonlText, total, validInvalid } of cases) {
+    const summary = replayJsonlRecords(cfg, jsonlText);
+    assert.equal(summary.total, total, `${name}: stable total`);
+
+    const options = { jsonlText, config: cfg, version: '3.9.0', inputFile: 'edge.jsonl' };
+    const report = generateEvidenceReport(summary, options);
+    assert.equal(report, generateEvidenceReport(summary, options), `${name}: deterministic`);
+    assert.match(report, new RegExp(`Valid / Invalid Records \\| ${validInvalid}`), name);
+    assert.match(report, /Gate Verdict \| \*\*PASS\*\*/, name);
+    assert.match(report, /Chain Total Cost \| \$0\.000000/, name);
+    assert.ok(!/\bundefined\b/.test(report), `${name}: no undefined in report`);
+    assert.ok(!/\bNaN\b/.test(report), `${name}: no NaN in report`);
+    assert.ok(!/\bInfinity\b/.test(report), `${name}: no Infinity in report`);
+  }
+});
+
+test('v3.9.0: CLI --replay --report on an empty ledger exits 0 with a valid report', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'subswitch-v39-empty-'));
+  try {
+    const { cfgPath } = makeTempConfig(dir);
+    const emptyPath = path.join(dir, 'empty.jsonl');
+    fs.writeFileSync(emptyPath, '', 'utf8');
+    const env = { ...process.env, CONFIG_FILE_PATH: cfgPath, ENV_FILE_PATH: path.join(dir, '.env') };
+
+    const res = spawnSync(
+      process.execPath,
+      [serverPath, '--replay', emptyPath, '--report'],
+      { env, encoding: 'utf8' }
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.match(res.stdout, /Valid \/ Invalid Records \| 0 \/ 0/);
+    assert.match(res.stdout, /Gate Verdict \| \*\*PASS\*\*/);
+    assert.ok(!/\bundefined\b|\bNaN\b/.test(res.stdout), 'no undefined or NaN on stdout');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
