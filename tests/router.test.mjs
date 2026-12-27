@@ -73,6 +73,37 @@ test('unmatched body model falls through to taskRules and then default', () => {
   assert.equal(defHit.matchedBy, MATCHED_BY.DEFAULT);
 });
 
+test('an unknown path falls through to a header alias ahead of a matching model and rule', () => {
+  const result = resolveRoute(sampleConfig, {
+    pathLaneId: 'retired',
+    headers: { 'X-Switch-Lane': ' QUICK ' },
+    body: { model: 'chat', messages: [{ role: 'user', content: 'Classify Mood' }] },
+  });
+  assert.equal(result.selectedChannel.id, 'fast');
+  assert.equal(result.matchedBy, MATCHED_BY.HEADER);
+  assert.deepEqual(result.ignoredSignals.map(({ source, reason }) => [source, reason]), [
+    [MATCHED_BY.PATH, 'no_matching_channel_or_alias'],
+    [MATCHED_BY.BODY_MODEL, 'overridden_by_header'],
+    [MATCHED_BY.TASK_RULE, 'overridden_by_header'],
+  ]);
+});
+
+test('unknown path and header still allow a model alias, then a task rule, then the default', () => {
+  const signals = { pathLaneId: 'retired', headers: { 'x-switch-lane': 'unknown' } };
+  const messages = [{ role: 'user', content: 'Please CLASSIFY MOOD' }];
+  const model = resolveRoute(sampleConfig, { ...signals, body: { model: 'Quick', messages } });
+  assert.equal(model.selectedChannel.id, 'fast');
+  assert.equal(model.matchedBy, MATCHED_BY.BODY_MODEL);
+
+  const rule = resolveRoute(sampleConfig, { ...signals, body: { messages } });
+  assert.equal(rule.selectedChannel.id, 'batch');
+  assert.equal(rule.matchedRule.id, 'r-tag');
+
+  const fallback = resolveRoute(sampleConfig, signals);
+  assert.equal(fallback.selectedChannel.id, 'default-chat');
+  assert.equal(fallback.matchedBy, MATCHED_BY.DEFAULT);
+});
+
 test('inspectRequestCapabilities detects tools, json, and rough token estimate', () => {
   const caps = inspectRequestCapabilities({
     messages: [{ role: 'user', content: 'a'.repeat(400) }],
