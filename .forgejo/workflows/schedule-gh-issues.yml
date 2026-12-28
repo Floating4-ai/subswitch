@@ -1,0 +1,58 @@
+name: Schedule GitHub Issues
+
+on:
+  schedule:
+    - cron: '0 14 29,30,31 12 *' # 9:00 AM EST (14:00 UTC) on Dec 29, 30, 31
+  workflow_dispatch:
+
+jobs:
+  post-daily-issues:
+    runs-on: Docker
+    steps:
+      - name: Post issues for today
+        env:
+          GH_TOKEN: ${{ secrets.GH_ISSUES_TOKEN }}
+        run: |
+          TODAY=$(date -u +%Y-%m-%d)
+          echo "Running for $TODAY"
+
+          post_issue() {
+            local title="$1"
+            local body="$2"
+            local labels="$3"
+            curl -fsSL -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "X-GitHub-Api-Version: 2026-03-10" \
+              https://api.github.com/repos/Floating4-ai/subswitch/issues \
+              -d "$(jq -n --arg t "$title" --arg b "$body" --argjson l "$labels" '{title:$t, body:$b, labels:$l}')"
+          }
+
+          if [ "$TODAY" = "2026-12-29" ]; then
+            post_issue \
+              "docs: fix README drift — comparison table & OpenAI-compatible claims" \
+              "Update outdated streaming failover and ingress claims in README.md to match v3.9.0." \
+              '["documentation","good first issue"]'
+            post_issue \
+              "docs: add docs/troubleshooting.md — error class -> degraded reason -> fix" \
+              "Map error classes from src/errors.mjs to x-switch-degraded-reason, likely cause, and fix." \
+              '["documentation","good first issue"]'
+          elif [ "$TODAY" = "2026-12-30" ]; then
+            post_issue \
+              "deploy: systemd unit + docker-compose example with ReadWritePaths and health probes" \
+              "Document ReadWritePaths, /health/liveness, and /health/ready for bare-metal/LXC and Docker." \
+              '["documentation","good first issue"]'
+            post_issue \
+              "docs: add docs/glossary.md — bus vs lane vs channel vs route vs chain" \
+              "Disambiguate core subswitch routing terms without renaming config keys." \
+              '["documentation","good first issue"]'
+          elif [ "$TODAY" = "2026-12-31" ]; then
+            post_issue \
+              "docs: add recipes/ cookbook (one client per PR)" \
+              "Add copy-paste client recipes (n8n, Open WebUI, Claude Code, Home Assistant, Paperless-AI) using synthetic placeholders only." \
+              '["documentation","help wanted"]'
+            post_issue \
+              "test: add anonymized golden replay fixtures from real deployments" \
+              "Contribute redacted/anonymized JSONL replay fixtures (no keys, prompts, IPs, or bearer tokens)." \
+              '["help wanted"]'
+          fi
