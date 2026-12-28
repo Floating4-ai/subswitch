@@ -9,7 +9,7 @@ jobs:
   post-daily-issues:
     runs-on: docker
     container:
-      image: curlimages/curl:latest
+      image: buildpack-deps:curl
     steps:
       - name: Post issues for today
         shell: sh
