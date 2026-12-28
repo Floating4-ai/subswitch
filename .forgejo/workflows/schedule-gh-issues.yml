@@ -10,6 +10,7 @@ jobs:
     runs-on: docker
     steps:
       - name: Post issues for today
+        shell: sh
         env:
           GH_TOKEN: ${{ secrets.GH_ISSUES_TOKEN }}
         run: |
