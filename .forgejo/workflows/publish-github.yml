@@ -27,7 +27,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
           TAG_NAME: ${{ github.event.release.tag_name }}
           TARGET_REPO: Floating4-ai/subswitch
-        run: |
+run: |
           set -eu
           if [ -z "${GH_TOKEN}" ]; then
             echo "Missing secret GH_PUBLISH_TOKEN in Forgejo repo settings."
@@ -35,8 +35,19 @@ jobs:
           fi
           git remote add github "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git" 2>/dev/null \
             || git remote set-url github "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git"
-          git push github "HEAD:refs/heads/main" "refs/tags/${TAG_NAME}"
 
+          git fetch github main --prune
+          if git show-ref --verify --quiet refs/remotes/github/main; then
+            if git merge-base --is-ancestor github/main HEAD; then
+              git push github "HEAD:refs/heads/main"
+            else
+              echo "Skipping main push: github/main is already ahead or diverged"
+            fi
+          else
+            git push github "HEAD:refs/heads/main"
+          fi
+          git push github "refs/tags/${TAG_NAME}"
+      
       - name: Create or update GitHub Release with Forgejo notes
         shell: sh
         env:
