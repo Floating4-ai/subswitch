@@ -7,7 +7,7 @@ on:
 
 jobs:
   post-daily-issues:
-    runs-on: Docker
+    runs-on: docker
     steps:
       - name: Post issues for today
         env:
