@@ -1,0 +1,1227 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "path": "docs/comparison.md",
+      "sha256": "63a3347706ce2c5b6331778d147c5a1f537265dc23a9d8d3980503d3ac70a07a"
+    },
+    {
+      "path": "docs/config-reference.md",
+      "sha256": "7cc17d1a4730755295bc19fadb3d79b10f813d13ee7b6cee2a65609e03200c9c"
+    },
+    {
+      "path": "docs/determinism.md",
+      "sha256": "f97d832a70f399a310dda582a0ed5e3198b8502d12b5aded554a209ab1648ee3"
+    },
+    {
+      "path": "docs/evidence-report.md",
+      "sha256": "01e80763de6d42b8c49fe76166a9ae0c8edb049ab23ba9de0f5ef2caba545e74"
+    },
+    {
+      "path": "docs/glossary.md",
+      "sha256": "627190b0a2821483db37bf33366eb7d4e11854d6f2eb490e024706572399697e"
+    },
+    {
+      "path": "docs/kb/edge-case-tooling.md",
+      "sha256": "7a8f0d838399b0ac9576bdbb972bb17c59d834a2675f453627805baf7845705b"
+    },
+    {
+      "path": "docs/kb/integrations.md",
+      "sha256": "efa9bcd3594db6f3acb28407b355e4c4b790b231e8c0d9510241e2d8a6ac51a1"
+    },
+    {
+      "path": "docs/kb/internal-tools.md",
+      "sha256": "2e914894a227fc72677b320f11e64810d41adf4f9b783df5dc04e43f5e0b891b"
+    },
+    {
+      "path": "docs/policy-dsl.md",
+      "sha256": "c4b28d49c5fb4f6ae188d5a8b59c0b84ab61473cf317fac0145309c60c4ac38f"
+    },
+    {
+      "path": "docs/responses-deviations.md",
+      "sha256": "a22f04785c43aabc40bcc20c380dda563f555beb90880ee3fd372b77b74acb1b"
+    },
+    {
+      "path": "docs/routing-guide.md",
+      "sha256": "7be65e480650e02c8e8a00170329ed0320b6bfec78f4e1ae203b4e47ceb47380"
+    },
+    {
+      "path": "docs/troubleshooting.md",
+      "sha256": "712fb5c2a3c89c595a619ed83d1a343d9cced083e3d0129facf32bde46a97a34"
+    },
+    {
+      "path": "docs/v381-regression-audit.md",
+      "sha256": "b12320b071a3ba0e987954832be5355214a8e93ab87ff5be984902f3f9b966f2"
+    },
+    {
+      "path": "examples/chat-cloud-plus-ollama.json",
+      "sha256": "e5ef88de3f90b0b6ca3565bdab68cacf003ee3942d2794369243eaa21ff94997"
+    },
+    {
+      "path": "examples/coding-agent-dual-cloud.json",
+      "sha256": "312b01a3d03d5f0b25936cfb616984693fee9ad0bfab9658bb9247edc4f50aef"
+    },
+    {
+      "path": "examples/homelab-local-only.json",
+      "sha256": "125a12637977d310c2e463453a2409a9123cf7dfd0200dbd66adefa16d3659f6"
+    },
+    {
+      "path": "README.md",
+      "sha256": "ef19dd0eb5a3f38a18bf1fba366a2f6943373f99799b53ea0427dfb179fb2ab8"
+    }
+  ],
+  "chunks": [
+    {
+      "chunkId": "docs/comparison.md#deep-dives",
+      "path": "docs/comparison.md",
+      "heading": "Deep Dives",
+      "parentHeading": "How SUB/SWITCH Compares",
+      "kind": "heading",
+      "text": "- [Determinism & Replay Guarantee](determinism.md) — `Math.random()` audit and offline replay contract\n- [Structural Continuity Heuristic (CPR)](continuity-heuristic.md) — salient token Jaccard proxy, CLO, and explicit non-claims\n- [Sample Evidence Report](evidence-report.md) — reproducible Markdown scorecard generated from `tests/fixtures/evidence_report_sample.jsonl`",
+      "sha256": "db5cf4a3686cdf601683764c6eb5a0a456649cac1c837ff4969ad2f23352bfcf"
+    },
+    {
+      "chunkId": "docs/comparison.md#how-sub-switch-compares",
+      "path": "docs/comparison.md",
+      "heading": "How SUB/SWITCH Compares",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "*Comparison reflects default self-hosted architectures.*\n\n| Dimension | SUB/SWITCH (v3.9.0) | FreeLLMAPI | LiteLLM | Portkey |\n| --- | --- | --- | --- | --- |\n| **Determinism & Replay** | Deterministic decider; offline `--replay --json` (`decisionMatch`, exit `1` on mismatch) | Non-deterministic (Thompson-sampling bandit / exploration bias; no offline replay) | Configurable strategies; no built-in offline JSONL replay gate | Load-balancing/fallback geared toward cloud control plane |\n| **Randomness Scope** | Isolated to cooldown/retry jitter and UI event IDs only | Core to selection/exploration | Strategy-dependent | Strategy-dependent |\n| **Evidence Scorecard** | Offline `--replay --report` Markdown/JSON scorecard (cost, structural CPR, CLO, cascade, hedge, policy, integrity) | None built in | Dashboards/logs (DB-backed) | Control-plane analytics |\n| **Policy Gate** | Zero-dep declarative 8-predicate policy (`warn`/`enforce`) evaluated live and offline in `--replay --policy` | None built in | Enterprise budgets / virtual-key scopes (DB-backed) | Managed/self-hosted guardrails |\n| **Runtime & Deps** | Zero npm deps, single process, Node ≥ 20 (≥ 22 recommended) | TS + SQLite + Electron / monorepo | Python; budgets/scopes typically need `DATABASE_URL` / Redis | Gateway + optional control plane |\n| **State & Persistence** | Flat files / JSONL + atomic ledger + audit chain + durability latch | Local DB / app state | External DB for enterprise governance | Managed/self-hosted telemetry store |\n| **Cost & Outcome Evidence** | Attempt, abandoned (incl. SSE pre-commit), failed, and per-success cost; structural CPR + CLO | Catalog/availability focus | Spend tracking & virtual-key budgets | Gateway analytics, retries, fallbacks |",
+      "sha256": "c6779ae1550ee6f2a28d516234214a28c4523fbd6da5071dffb2dd45770ddb67"
+    },
+    {
+      "chunkId": "docs/config-reference.md#admission",
+      "path": "docs/config-reference.md",
+      "heading": "admission",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** object (non-negative integers)\n- **Fields & defaults:** `maxGlobal` (`0`), `maxStream` (`0`), `maxNonStream` (`0`), `maxPerChannel` (`0`), `maxQueueDepth` (`0`), `maxQueueWaitMs` (`1000`). A value of `0` disables the limit.",
+      "sha256": "3d631553bd1c0a21183691cc21b947afdb307ec90a942225681df939bc70bcf0"
+    },
+    {
+      "chunkId": "docs/config-reference.md#alerts",
+      "path": "docs/config-reference.md",
+      "heading": "alerts",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** object\n- **Fields & defaults:** `enabled` (`false`), `smtpHost`, `smtpPort` (`587`), `smtpUser`, `from`, `to`, `dailyHour` (`8`, clamped `0..23`), `criticalDebounceMin` (`30`, min `1`). SMTP password lives in `SMTP_PASS`.",
+      "sha256": "0ac728be14a04374e346f3d20ca7c63041cb41260adec26192c365ba583bca96"
+    },
+    {
+      "chunkId": "docs/config-reference.md#aligndailyquotatoutcreset",
+      "path": "docs/config-reference.md",
+      "heading": "alignDailyQuotaToUtcReset",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** boolean\n- **Default:** `false` (opt-in)\n- **Behavior:** When `true` and a `QUOTA_EXHAUSTED` response has `quotaWindow === \"daily\"`, honors `parseResetHeaderMs()` (`Math.max` of `x-ratelimit-reset-requests` and `x-ratelimit-reset-tokens`, `120s` floor) or aligns to the next UTC midnight. At `00:00:01 UTC` with no reset header and no `Retry-After`, caps cooldown at `dailyFloorMs * 2` (`<= 30m`) instead of cooling ~24h.",
+      "sha256": "a4fbb769ffa63fa44eacfd39676e590fce5bd6f8cffddb03a13c5e012259aade"
+    },
+    {
+      "chunkId": "docs/config-reference.md#config-safety-rule",
+      "path": "docs/config-reference.md",
+      "heading": "Config Safety Rule",
+      "parentHeading": "Configuration Reference",
+      "kind": "heading",
+      "text": "Never commit `data/config.json`, `.env`, or raw API keys into documentation or the docs index. Keep secrets in environment variables referenced by `apiKeyEnv` / `apiKeys[].env`.",
+      "sha256": "59e3cdff4d6580f2cf6a30e704c67413b9ed74fc0b648748c731aae700715089"
+    },
+    {
+      "chunkId": "docs/config-reference.md#configuration-reference",
+      "path": "docs/config-reference.md",
+      "heading": "Configuration Reference",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "Canonical reference for `data/config.json` (`schemaVersion: 2`), derived from `src/config.mjs` (`normalizeConfig`) and `src/validate.mjs` (`validateConfig`).\n\n- **Source Modules:** `src/config.mjs`, `src/validate.mjs`\n- **Verify Offline:** `node src/server.mjs --check`",
+      "sha256": "10111907a312c9e848df75622c0cc01b53a02f62aee1d5fa1da4e200b6cd970c"
+    },
+    {
+      "chunkId": "docs/config-reference.md#cooldown503ms",
+      "path": "docs/config-reference.md",
+      "heading": "cooldown503Ms",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** number (milliseconds)\n- **Default:** `30000` (30 seconds)\n- **Bounds:** `>= 1000`, capped at `3600000`\n- **Behavior:** Base cooldown duration for HTTP `503` when `cooldownOn503` is `true`.",
+      "sha256": "f7b57c57577e4ac552e697f8e50b409c3a986f76b0f1836db51f4dc62a38fbea"
+    },
+    {
+      "chunkId": "docs/config-reference.md#cooldownon503",
+      "path": "docs/config-reference.md",
+      "heading": "cooldownOn503",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** boolean\n- **Default:** `true`\n- **Behavior:** Controls whether HTTP `503` (`TRANSIENT_UPSTREAM`) triggers a short cooldown on the failing target.",
+      "sha256": "815897b595437fdc63788b10ad3eb460e5c1d2aa93cf25277e75f8886ee913c3"
+    },
+    {
+      "chunkId": "docs/config-reference.md#defaultcooldownms",
+      "path": "docs/config-reference.md",
+      "heading": "defaultCooldownMs",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** number (milliseconds)\n- **Default:** `60000` (1 minute)\n- **Bounds:** `>= 1000` (hard validation error in `validateConfig` if `< 1000`)\n- **Behavior:** Base cooldown duration applied to generic rate-limit (`429`) responses when no `Retry-After` header is present. Subject to symmetric jitter (`±25%`).",
+      "sha256": "d0508f823d4bd919874ec500d112cdf4ebdac6f4cf91f2a98286940ace35f47f"
+    },
+    {
+      "chunkId": "docs/config-reference.md#features",
+      "path": "docs/config-reference.md",
+      "heading": "features",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** object (optional)\n- **Notable flags:** `imagesPassthrough` (boolean, opt-in; when not `true`, `/v1/images/*` returns `501`).",
+      "sha256": "b5739b59ca730df274cc50ed6b38f5781a892ba083bc0c925869c478cc0341f4"
+    },
+    {
+      "chunkId": "docs/config-reference.md#ingressidletimeoutms",
+      "path": "docs/config-reference.md",
+      "heading": "ingressIdleTimeoutMs",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** number (milliseconds)\n- **Default:** unset\n- **Bounds:** `>= 1000`\n- **Behavior:** Soft budget check in `validateConfig()`: warns if `firstByteTimeoutMs * maxAttempts >= ingressIdleTimeoutMs`.",
+      "sha256": "9f14dc4bed5708a066de8d88b0ef579f58f430dc6b5b34cd0d5c7cdfa74b8e08"
+    },
+    {
+      "chunkId": "docs/config-reference.md#lane-fields-lanes#part-2",
+      "path": "docs/config-reference.md",
+      "heading": "Lane Fields (lanes[])",
+      "parentHeading": "Configuration Reference",
+      "kind": "heading",
+      "text": "| Field | Default | Bounds / Notes |\n| --- | --- | --- |\n| `id` | required | Unique lowercase slug; must not collide with any alias |\n| `label` | `id` | Display name in UI and Monitor logs |\n| `bus` | `\"\"` | Optional grouping prefix shown as `<bus> / <label>` |\n| `color` | auto | Assigned from non-status distinct palette if omitted |\n| `isDefault` | `false` | Exactly one lane allowed (hard error if `> 1`) |\n| `aliases` | `[]` | Unique across all lanes; matched on `body.model` and `x-switch-lane` |\n| `models` | `[]` | Ordered candidate chain (`provider:model` or bare Gemini model) |\n| `strategy` | `\"auto\"` | `auto`, `priority`, `round_robin`, `cheapest_healthy`, `fastest_healthy`, `quota_headroom`, `cascade` |\n| `onExhausted` | `\"fallback_local\"` | `fallback_local` or `return_503` |\n| `capabilityPolicy` | `\"best-effort\"` | `best-effort` or `strict` |\n| `modelCapabilities` | `{}` | Per-lane capability overrides merged over global `modelCapabilities` |\n| `contextFloor` | computed | Optional explicit positive integer overriding `Math.min` window |\n| `modelPricing` | `{}` | Per-model `{ inputPer1M, outputPer1M, cacheReadPer1M?, cacheWritePer1M? }` |\n| `maxAttempts` | unset | Integer `>= 1` capping upstream attempts per request |\n| `maxChainSpend` | unset | Non-negative USD cap across attempts in one request chain |\n| `maxFallbackCostMultiple` | unset | Positive multiplier vs. primary candidate estimated cost |\n| `cascade` | unset | Cascade config object (`enabled: true`, `maxEscalations`, etc.) |\n| `hedgeAfterMs` | unset | Positive integer ms to fire hedged secondary on non-streaming stateless requests |\n| `sessionAffinity` | `false` | Enables sticky routing on `x-switch-session-id` / `prompt_cache_key` |\n| `continuityPolicy` | `\"best-effort\"` | `preserve`, `best-effort`, or `stateless-only` |\n| `toolPolicy` | `[]` | Array of `{ name, argsSchema?, replay?: \"cached\"|\"off\" }` |\n| `responseSchema` | unset | JSON Schema object validated locally before returning non-streaming",
+      "sha256": "c2d1dd28f01eaebda9838dd72bd54215025eaa848d6ccaf37fcca2c4b2c957d3"
+    },
+    {
+      "chunkId": "docs/config-reference.md#lane-fields-lanes#part-3",
+      "path": "docs/config-reference.md",
+      "heading": "Lane Fields (lanes[])",
+      "parentHeading": "Configuration Reference",
+      "kind": "heading",
+      "text": "JSON |\n| `timeoutMs` | `120000` | Must be `>= 1000` |\n| `judgeModel` | `\"\"` | Optional model used by async quality judge when enabled |\n| `features` | object | `stripThoughtTags` (`true`), `spokenCleanup` (`false`), `stripCloudflareResponseFormat` (`false`), `normalizeResponseModel` (`false`), `pinToolCallModel` (`false`), `enableAsyncJudge` (`false`) |\n| `taskOverrides` | `{}` | Map of `taskHint` → preferred model under `priority` routing |\n| `testPresets` | `[]` | Saved Patch Panel diagnostic payloads |",
+      "sha256": "2974a2503c54a0b34c93f3e35b134b5c2325400af291689c3805cd08ec919917"
+    },
+    {
+      "chunkId": "docs/config-reference.md#localfallback",
+      "path": "docs/config-reference.md",
+      "heading": "localFallback",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** object\n- **Fields:** `enabled` (boolean), `baseUrl` (string, auto-appends `/v1` via `normalizeOllamaBaseUrl`), `model` (string)\n- **Validation:** Soft warning if `enabled: true` without `baseUrl` or `model`.",
+      "sha256": "2e83ec6ff7259eaabfe43b5f54bc9fc1150831d73ca3e57e2aa85096a8d47410"
+    },
+    {
+      "chunkId": "docs/config-reference.md#maxevents",
+      "path": "docs/config-reference.md",
+      "heading": "maxEvents",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** number\n- **Default:** `80`\n- **Bounds:** `20` to `500` (hard validation error outside range)\n- **Behavior:** Maximum number of recent Monitor events retained in memory and persisted to `data/events.json`.",
+      "sha256": "143856e33cd5f4bf99505da90b8846c44655304651cf1da6346741139df6d332"
+    },
+    {
+      "chunkId": "docs/config-reference.md#maxquotacooldownms",
+      "path": "docs/config-reference.md",
+      "heading": "maxQuotaCooldownMs",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** number (milliseconds)\n- **Default:** `86400000` (24 hours)\n- **Bounds:** `1000` to `86400000` (`MAX_QUOTA_COOLDOWN_TTL_MS`)\n- **Behavior:** Upper clamp on any quota cooldown duration, including header-derived reset hints.",
+      "sha256": "198f30e7349d02edc8b65f23dabf6b83261b2b2a8cf7bfe573da6b52bc6431b0"
+    },
+    {
+      "chunkId": "docs/config-reference.md#modelcapabilities",
+      "path": "docs/config-reference.md",
+      "heading": "modelCapabilities",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** map of model ID → `{ supportsTools?: boolean, supportsJson?: boolean, contextWindow?: number }`\n- **Behavior:** Global capability metadata merged with lane-level `modelCapabilities` overrides. Used for context-floor computation, capability filtering, and config-time guardrail warnings.",
+      "sha256": "677c27b8f46fdd4f62bee22703ef4349c08eff30243ae5874e66e7ea377358a3"
+    },
+    {
+      "chunkId": "docs/config-reference.md#policy",
+      "path": "docs/config-reference.md",
+      "heading": "policy",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** object (optional)\n- **Behavior:** Declarative routing policy evaluated live and offline in `--replay --policy`. Validated by `validatePolicyConfig()`. See `docs/policy-dsl.md`.",
+      "sha256": "581e5f62798b9a75708419a0b49193f6b393e9eb54aeb54664dbbe17624f091b"
+    },
+    {
+      "chunkId": "docs/config-reference.md#providers",
+      "path": "docs/config-reference.md",
+      "heading": "providers",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** array of provider objects\n- **Built-in defaults:** `gemini`, `groq`, `openai`, `openrouter`, `cloudflare`\n- **Fields per provider:**\n  - `id` (string, required, unique slug)\n  - `label` (string, display name)\n  - `type` (`\"gemini\"` | `\"openai\"` | `\"cloudflare\"`)\n  - `baseUrl` (string, trailing slash stripped)\n  - `apiKeyEnv` (string, environment variable name for primary secret; never commit raw keys)\n  - `apiKeys` (array of `{ id, env?, key? }` for credential pools; `key` is excluded from docs/index and hashed by `deriveCredentialId()`)\n  - `maxCredentialAttempts` (integer `>= 1`, caps credential retries per target)\n  - `quotaLimits` (object, optional limits consumed by `capacityTracker` and `quota_headroom`)\n  - `accountIdEnv` (string, Cloudflare account ID env var)\n  - `color` (hex string)\n  - `quirks` (`{ dropResponseFormatWithTools: boolean }`)",
+      "sha256": "c8197bcc8a89fc5f18c508df6ae42cb96312461d0875e39746174fe2014a9f10"
+    },
+    {
+      "chunkId": "docs/config-reference.md#quotacooldownms",
+      "path": "docs/config-reference.md",
+      "heading": "quotaCooldownMs",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** number (milliseconds)\n- **Default:** `3600000` (1 hour)\n- **Bounds:** `>= 1000`\n- **Behavior:** Fallback cooldown for `QUOTA_EXHAUSTED` responses (`402`, daily quota, or explicit balance/plan limits).",
+      "sha256": "674a46e11513896d0f7a461ca9370960bbc9bce7c350811a1cdf05d5cc40e4f5"
+    },
+    {
+      "chunkId": "docs/config-reference.md#schemaversion",
+      "path": "docs/config-reference.md",
+      "heading": "schemaVersion",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** number\n- **Default:** `2`\n- **Notes:** Normalized to `2` by `normalizeConfig()`.",
+      "sha256": "fd3d8dc13b2c56a47e5f626ca1c2d94a5779310e9160df0870847c9716c31ef0"
+    },
+    {
+      "chunkId": "docs/config-reference.md#statusmonitor-catalogprovenance",
+      "path": "docs/config-reference.md",
+      "heading": "statusMonitor & catalogProvenance",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** objects (optional)\n- **Behavior:** `statusMonitor` enables periodic upstream status endpoint polling (`enabled`, `endpoints`, `intervalMs`). `catalogProvenance` stores catalog SHA-256 metadata checked by `--check`.",
+      "sha256": "19bd0cebddb6cd9dd96c8c77b8f99e9333b8c6b198c28cef9b1676983ceea1e7"
+    },
+    {
+      "chunkId": "docs/config-reference.md#taskrules",
+      "path": "docs/config-reference.md",
+      "heading": "taskRules",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** array of rule objects (first-match-wins)\n- **Fields per rule:**\n  - `id` (string slug)\n  - `pattern` (string, required for matching; empty pattern warns)\n  - `lane` (string, target lane ID or alias; unknown lane is a hard error)\n  - `label` (string, becomes `taskHint` in Monitor logs and `decision.inputs.router.taskHint`)\n  - `matchField` (`\"system\"` | `\"messages\"` | `\"tools\"` | `\"any\"`, default `\"messages\"`; use `\"system\"` to scan only `system`/`developer` roles and avoid false matches on quoted history in `user`/`assistant`/`tool` messages)\n  - `regex` (boolean, optional; invalid regex is a hard error)\n  - `enabled` (boolean, default `true`)",
+      "sha256": "ce5294dcc38482d231961eba2bf9a05659becb336dae6fd66995f4237e099c67"
+    },
+    {
+      "chunkId": "docs/config-reference.md#toolledgermaxentries",
+      "path": "docs/config-reference.md",
+      "heading": "toolLedgerMaxEntries",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** number\n- **Default:** `2000`\n- **Bounds:** `10` to `50000`\n- **Behavior:** Maximum retained entries in the durable tool-call ledger.",
+      "sha256": "7db61669b78489c9d455179cc8b8dfb89727a2f31ecc285ada6e0dc7eebdf221"
+    },
+    {
+      "chunkId": "docs/config-reference.md#toolledgerorphanthresholdms",
+      "path": "docs/config-reference.md",
+      "heading": "toolLedgerOrphanThresholdMs",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** number (milliseconds)\n- **Default:** `120000` (2 minutes)\n- **Bounds:** `>= 1000`\n- **Behavior:** Age after which an emitted tool call without an observed result is counted as orphaned (`orphaned_tool_calls`).",
+      "sha256": "b39b063e33b07408ef4c3935ed4e8e05f75f513e74a55e026e99ca65feaf9d2c"
+    },
+    {
+      "chunkId": "docs/config-reference.md#toolledgerttlms",
+      "path": "docs/config-reference.md",
+      "heading": "toolLedgerTtlMs",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** number (milliseconds)\n- **Default:** `3600000` (1 hour)\n- **Bounds:** `>= 1000`\n- **Behavior:** Retention TTL for tool-call ledger records.",
+      "sha256": "9c0d73136e244dd7047de34205ddacf1162de3d165ad298bc5397aab52989879"
+    },
+    {
+      "chunkId": "docs/determinism.md#determinism-replay-guarantee",
+      "path": "docs/determinism.md",
+      "heading": "Determinism & Replay Guarantee",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "SUB/SWITCH is built around a single operational invariant: **every routing decision is falsifiable offline**, with no database, no network call, and no external oracle.",
+      "sha256": "40933971c9b995743ac69db5ca5079ca498f191337e56e39ccfe49ef481e7e93"
+    },
+    {
+      "chunkId": "docs/determinism.md#math-random-audit",
+      "path": "docs/determinism.md",
+      "heading": "Math.random() Audit",
+      "parentHeading": "Determinism & Replay Guarantee",
+      "kind": "heading",
+      "text": "`Math.random()` is forbidden in `orderCandidates`, `resolveRoute`, and `fastest_healthy`. In `src/`, it appears in only four places — none of which influence target selection:\n\n| Location | Purpose | Affects Target Selection? |\n| --- | --- | --- |\n| `src/proxy.mjs:595` (`applyCooldownJitter`) | Cooldown duration jitter | No |\n| `src/proxy.mjs:610` (`parseRetryAfterMs`) | Positive jitter on `Retry-After` backoff | No |\n| `src/proxy.mjs:1280` (`recordEvent`) | Non-security display ID suffix for UI log rows | No |\n| `src/admission.mjs:33` (`computeRetryAfter`) | Small jitter (`+0..2s`) on `529` `Retry-After` header | No |",
+      "sha256": "18620db89396374308dc0136e017c7c3b48ae847ce072a9a7db7e2c6d8143f52"
+    },
+    {
+      "chunkId": "docs/determinism.md#scope-boundary",
+      "path": "docs/determinism.md",
+      "heading": "Scope Boundary",
+      "parentHeading": "Determinism & Replay Guarantee",
+      "kind": "heading",
+      "text": "Replay proves **routing decisions**, not upstream LLM output bytes. Upstream providers are non-deterministic by nature; SUB/SWITCH guarantees that you can always reproduce and audit *why* a given provider, model, and credential was selected, skipped, or failed over.",
+      "sha256": "b05e21e49efdcb7b84abc73afa65de94d4dcde82a023c76dc33217c2cf941fb5"
+    },
+    {
+      "chunkId": "docs/determinism.md#verifying-offline",
+      "path": "docs/determinism.md",
+      "heading": "Verifying Offline",
+      "parentHeading": "Determinism & Replay Guarantee",
+      "kind": "heading",
+      "text": "Exit codes:\n- `0` — all replayed records match (`decisionMatch: true`)\n- `1` — one or more records diverged (`decisionMatch: false`)",
+      "sha256": "b9403cbcfbdf102866227515dc1172540785a78c7a7ad81d1d8ed8f91ba7fd5b"
+    },
+    {
+      "chunkId": "docs/determinism.md#verifying-offline#code-1",
+      "path": "docs/determinism.md",
+      "heading": "Verifying Offline (bash)",
+      "parentHeading": "Verifying Offline",
+      "kind": "code",
+      "text": "```bash\nnode src/server.mjs --replay path/to/events.jsonl --json\n```",
+      "sha256": "277e17619f12f65f6ed619a998bb4ab001c2f29da9cd72b0980e3cb756b237c9"
+    },
+    {
+      "chunkId": "docs/determinism.md#what-is-deterministic",
+      "path": "docs/determinism.md",
+      "heading": "What Is Deterministic",
+      "parentHeading": "Determinism & Replay Guarantee",
+      "kind": "heading",
+      "text": "Given the same configuration and the same recorded `decision.inputs` snapshot, SUB/SWITCH always produces the same routing outcome:\n\n- **Route matching** (`path` → `x-switch-lane` header → `model` alias → `taskRules` → default lane)\n- **Candidate filtering** (cooldowns, capability policy, context floor, session affinity)\n- **Ordering strategies** (`priority`, `round_robin`, `auto`, `fastest_healthy` sorted by `p50 × (1 + errorRate)` with route-wide `N = 10` cold-start floor falling back to `auto`)\n- **Offline replay verification** (`node src/server.mjs --replay <file.jsonl> --json`)\n\nReplay evaluates each record strictly against its recorded `decision.inputs` snapshot — **never** live cooldown timers, live config drift, or live latency ring buffers. Any mismatch between the recorded decision and the fresh evaluation sets `\"decisionMatch\": false` and exits with status code `1`.",
+      "sha256": "460b26490b1907ca9a76dd4f0bb0b535615776fce451de10936bcd0db7c3092c"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#1-run-metadata",
+      "path": "docs/evidence-report.md",
+      "heading": "1. Run Metadata",
+      "parentHeading": "SUB/SWITCH Evidence Report",
+      "kind": "heading",
+      "text": "| Field | Value |\n| --- | --- |\n| Version | `v3.9.0` |\n| Input JSONL | `tests/fixtures/evidence_report_sample.jsonl` |\n| Valid / Invalid Records | 4 / 0 |\n| Observed Window | 2026-12-27T01:00:00Z to 2026-12-27T01:03:00Z |\n| Policy Hash | `none` |\n| Strategies Observed | auto, cascade, cheapest_healthy, quota_headroom |\n| Providers Observed | gemini, groq, openrouter |\n| Credential IDs (scrubbed) | backup-key, k_2aeb197b, primary |\n| Configured Lanes | 1 |",
+      "sha256": "0bce3188e2ccf17b2524408627a865ce1f374a813d8dbca6577f3efac08060ac"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#2-determinism-replay-gate",
+      "path": "docs/evidence-report.md",
+      "heading": "2. Determinism & Replay Gate",
+      "parentHeading": "SUB/SWITCH Evidence Report",
+      "kind": "heading",
+      "text": "| Check | Result |\n| --- | --- |\n| Gate Verdict | **PASS** |\n| Matched / Mismatched | 4 / 0 |\n| `channelMatch` | 4 / 4 |\n| `decisionMatch` | 4 / 4 |\n| `policyMatch` | 4 / 4 |",
+      "sha256": "e32f8396ef36ae130a3e1cd81f248ccf9a09307c6104063d76327e2fc1942e1e"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#3-cost-evidence",
+      "path": "docs/evidence-report.md",
+      "heading": "3. Cost Evidence",
+      "parentHeading": "SUB/SWITCH Evidence Report",
+      "kind": "heading",
+      "text": "| Metric | Value |\n| --- | --- |\n| Chain Total Cost | $0.004020 |\n| Attempt Cost | $0.003270 |\n| Abandoned Attempt Cost (incl. pre-commit SSE) | $0.000350 |\n| Failed Attempt Cost | $0.000400 |\n| Baseline Cost | $0.006600 (4 record(s)) |\n| Policy Cost Delta (est.) | $0.000000 |\n| Cost per Successful Request | $0.001005 (4 ok) |",
+      "sha256": "2f1ba0aaaef28849a7c6a7174778ecdb49c313b589840b51b8f8ca42b081838b"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#4-outcome-evidence",
+      "path": "docs/evidence-report.md",
+      "heading": "4. Outcome Evidence",
+      "parentHeading": "SUB/SWITCH Evidence Report",
+      "kind": "heading",
+      "text": "| Signal | Value |\n| --- | --- |\n| Failover Requests | 2 |\n| Structural CPR | 50.0% (1 preserved, 1 degraded, 2 evaluated) |\n| CLO Median / p95 | 340 ms / 920 ms (2 sample(s), total 1260 ms) |\n| Cascade | 1 total, 1 escalated, 1 accepted, 0 rejected |\n| Hedge | 2 total, 1 primary wins, 1 hedge wins, 0 both-fail, 1 policy-blocked |",
+      "sha256": "6b87d68ca3bc122e68612955868a341fa2c555ed3142c6a9da4b34513b7e01bc"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#5-integrity-capacity",
+      "path": "docs/evidence-report.md",
+      "heading": "5. Integrity & Capacity",
+      "parentHeading": "SUB/SWITCH Evidence Report",
+      "kind": "heading",
+      "text": "| Signal | Value |\n| --- | --- |\n| Diversity Warnings Observed | 1 (min score: 1) |\n| Durability Latch Trips | 1 |\n| Policy Gate Counts | pass=0, warn=0, violation=0 |\n| Top Policy Rules | none |",
+      "sha256": "890b4ca2b8935dfc4a873e1cb33059e4c50e3809b5c3c5291a8cc690aa2ca9dd"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#how-to-reproduce#code-1",
+      "path": "docs/evidence-report.md",
+      "heading": "How to Reproduce (bash)",
+      "parentHeading": "How to Reproduce",
+      "kind": "code",
+      "text": "```bash\nnode src/server.mjs --replay tests/fixtures/evidence_report_sample.jsonl --report\n```",
+      "sha256": "4d8cdfc2a2ac4e521cd2fe6a3739857cbdd54771c86531d3274fa5f9689007e4"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#scope-non-claims",
+      "path": "docs/evidence-report.md",
+      "heading": "Scope & Non-Claims",
+      "parentHeading": "SUB/SWITCH Evidence Report",
+      "kind": "heading",
+      "text": "- **Routing determinism only:** Offline replay verifies routing decisions (`channelMatch`, `decisionMatch`, `policyMatch`) against captured `decision.inputs` snapshots — not upstream LLM output bytes, which are inherently non-deterministic.\n- **Structural CPR is a proxy:** Continuity Preservation Rate (see `docs/continuity-heuristic.md`) measures salient token overlap (`cpr_score` vs. per-lane `cprThreshold`). It catches gross context resets and does **not** claim semantic equivalence or LLM-as-a-judge grading.\n- **Privacy hygiene:** Credential identifiers in this report are scrubbed via `safeCredentialId()`. Never paste raw API keys, prompts, or bearer tokens into shared reports.",
+      "sha256": "641e0e53befc620baf5df07fa3f9c5bf215d3db84e7355049ce4aac8bd3c6740"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#sub-switch-evidence-report",
+      "path": "docs/evidence-report.md",
+      "heading": "SUB/SWITCH Evidence Report",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "> Deterministic offline scorecard generated by **SUB/SWITCH v3.9.0** — zero network calls, zero database, zero external oracle.",
+      "sha256": "475512e4e96abbd7a251bffaea2ed3370b65d42249b3c34a5721cdd2b8f36ad8"
+    },
+    {
+      "chunkId": "docs/glossary.md#glossary#part-1",
+      "path": "docs/glossary.md",
+      "heading": "Glossary",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "SUB/SWITCH uses a few overlapping routing terms across legacy and v3+/v4 docs. This table maps each term to where it actually appears.",
+      "sha256": "402a6cccdc6431fafbf18beb7f33929a5409cfbc5570645a34663ca6e5178fdc"
+    },
+    {
+      "chunkId": "docs/glossary.md#glossary#part-2",
+      "path": "docs/glossary.md",
+      "heading": "Glossary",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "| Term | Meaning | Config (`config.json`) | UI / Monitor | CLI / Headers / API |\n| --- | --- | --- | --- | --- |\n| **lane** | A named routing group with its own model chain, strategy, timeouts, and cost rails. | `lanes[]`, `taskRules[].lane`, `defaultLane` | Lane card, Monitor badge | `/v1/lanes/<id>/...`, `x-switch-lane`, `X-Proxy-Lane` |\n| **channel** | Alias for **lane** used in older docs and `router.mjs` / `replay.mjs` internals. Refers to the exact same object. | `defaultChannel` (legacy validation check) | — | `channel` field in JSONL logs & `/api/debug/route` (`selectedChannel`) |\n| **bus** | Optional human-readable grouping label shared by multiple lanes (e.g., an app name like `Sub/Wave`). | `lanes[].bus` | Shown as `<bus> / <label>` prefix in Monitor | Included in event message prefix only |\n| **route** | A resolved request-to-lane decision (matching path/header/model/rule/default) and Prometheus metric label name. | — | Debug Route panel | `route` label in `/metrics`, `POST /api/debug/route` |\n| **chain** | The ordered sequence of candidate upstream models inside a lane. | `lanes[].models[]` | Model queue in lane card | `x-switch-chain-index`, `maxChainSpend`, `candidateChain` |\n| **target** | One resolved candidate entry in a chain (provider + model + baseUrl + credentials). | — | Target status rows (`ready` / `cooldown` / `bypassed`) | `--canary [target]`, `POST /api/debug/test-target` |\n| **taskHint** | Optional sub-label identifying why a request matched (path/header/model alias or matched `taskRules[].label`). | `taskRules[].label` | Shown as `· <taskHint>` in Monitor | `decision.inputs.router.taskHint` |\n| **credentialId** | Safe non-secret key identifier (`backup-key` or `k_<sha256[:8]>`) scrubbed by `safeCredentialId()`. | `providers[].apiKeys[].id` | Shown in cooldown/rate-limit badges | `x-switch-credential-id`, JSONL `credentialId` |\n| **durability latch** | Safety stop (`503 ledger_persist_failed`) tripped when persistent tool or idempotency",
+      "sha256": "918e9715d0fa21ffd7c8681f158644b63ef96a3f48913e423f9b857777637a2a"
+    },
+    {
+      "chunkId": "docs/glossary.md#glossary#part-3",
+      "path": "docs/glossary.md",
+      "heading": "Glossary",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "ledger writes fail. | — | Durability indicator in System | `/health/ready`, `/api/ledger/status`, `x-switch-degraded-reason` |\n| **CPR / CLO** | **Continuity Preservation Rate** (structural salient-token Jaccard proxy) and **Continuity Latency Overhead** (measured ms of failed attempts before failover success). | `lanes[].cprThreshold` (default `0.5`) | Failover Inspect details | `subswitch_continuity_*` in `/metrics`, `--replay --report` |",
+      "sha256": "35d1fa26e12802fdba87808af00d2d38451c1947d2b1e1121286218a0e7933a5"
+    },
+    {
+      "chunkId": "docs/kb/edge-case-tooling.md#deterministic-replay-fixture-runners",
+      "path": "docs/kb/edge-case-tooling.md",
+      "heading": "Deterministic Replay & Fixture Runners",
+      "parentHeading": "Edge-Case Tooling Patterns & Trade-Offs",
+      "kind": "heading",
+      "text": "Test edge states offline without hitting live upstream providers:\n\n- **`404 assistant_not_configured`:** Returned by `POST /api/assistant/ask` and `POST /api/assistant/suggest-config` whenever no lane with `id: \"assistant\"` exists.\n- **`search_only` degradation:** When an `assistant` lane exists but the upstream returns an error or empty body, `shapeAskResponse()` returns `status: \"search_only\"` with matching doc chunks and disables **Apply**.\n- **Budget caps (`maxChainSpend`):** Verified offline by fixture requests so runaway chains fail closed instead of silently spending past the configured rail.",
+      "sha256": "181524be91446abed217837b8896d7744f354fa5a0c1ca69b087d6502e4e1479"
+    },
+    {
+      "chunkId": "docs/kb/edge-case-tooling.md#doc-drift-checks-inline-ui-script-syntax-guards",
+      "path": "docs/kb/edge-case-tooling.md",
+      "heading": "Doc-Drift Checks & Inline UI Script Syntax Guards",
+      "parentHeading": "Edge-Case Tooling Patterns & Trade-Offs",
+      "kind": "heading",
+      "text": "Because `src/ui_v3.mjs` embeds browser JavaScript inside a JS template literal (`V3_SCRIPT`):\n\n- A single unescaped `'\\n'` inside `V3_SCRIPT` renders as a literal newline in HTML and triggers a fatal browser `SyntaxError`, disabling every button handler (`v3SwitchTab`, etc.).\n- Always escape newlines inside `V3_SCRIPT` as `'\\\\n'` (or use `JSON.stringify(..., null, 2)`), and enforce a `new Function(js)` compile test in `tests/v402_onboarding.test.mjs` after stripping the outer `<script>` / `</script>` tags.",
+      "sha256": "fb251969274b4dfff793e56c26b758254b1820f6bc82240e1830361681230986"
+    },
+    {
+      "chunkId": "docs/kb/edge-case-tooling.md#edge-case-tooling-patterns-trade-offs",
+      "path": "docs/kb/edge-case-tooling.md",
+      "heading": "Edge-Case Tooling Patterns & Trade-Offs",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "Engineering notes covering recurring edge cases in zero-dependency config proxies, offline evaluation, and inline dashboard UIs.",
+      "sha256": "f904c9510db1301499531db13cc121c4d7e28c892f20da0b07721964ed82c8e5"
+    },
+    {
+      "chunkId": "docs/kb/edge-case-tooling.md#local-runtime-context-window-json-schema-caveats",
+      "path": "docs/kb/edge-case-tooling.md",
+      "heading": "Local Runtime Context-Window & JSON-Schema Caveats",
+      "parentHeading": "Edge-Case Tooling Patterns & Trade-Offs",
+      "kind": "heading",
+      "text": "Local inference servers such as **Ollama** and **llama.cpp** differ from hosted frontier APIs in two common ways:\n\n- **Context limits:** Smaller quantized models often default to `2048`–`4096` token windows. Set accurate `modelCapabilities` context limits so SUB/SWITCH routes oversized prompts cleanly.\n- **JSON-schema adherence:** Smaller local instruct models may wrap JSON patches in Markdown fences or emit extra prose. `applyScopedConfigPatch()` strips leading/trailing code fences before `JSON.parse()` and rejects malformed or disallowed keys via `validateConfig()`.",
+      "sha256": "9872cf635e3bf76f7cbc00a26d314d0b3d4a9d1b52775a360d843780aaeaeef1"
+    },
+    {
+      "chunkId": "docs/kb/edge-case-tooling.md#node-crypto-sha-256-manifests-audit-chains",
+      "path": "docs/kb/edge-case-tooling.md",
+      "heading": "node:crypto SHA-256 Manifests & Audit Chains",
+      "parentHeading": "Edge-Case Tooling Patterns & Trade-Offs",
+      "kind": "heading",
+      "text": "- Both `scripts/build-docs-index.mjs` and the audit ledger (`--verify-audit`) rely on Node's built-in `node:crypto` SHA-256 hashing over LF-normalized text.\n- Credential identifiers are scrubbed through `safeCredentialId()` (`k_<8-hex>`) before appearing in events, evidence reports, or logs.",
+      "sha256": "a16a4990084735865e27e24077efe4840496b13320e07422c634abaed34c52a6"
+    },
+    {
+      "chunkId": "docs/kb/edge-case-tooling.md#secret-scanning-caveats-fixture-allowlists",
+      "path": "docs/kb/edge-case-tooling.md",
+      "heading": "Secret Scanning Caveats & Fixture Allowlists",
+      "parentHeading": "Edge-Case Tooling Patterns & Trade-Offs",
+      "kind": "heading",
+      "text": "Prefix + regex secret scanning (`scanForSecrets()` in `scripts/build-docs-index.mjs`) catches common API key shapes while allowing clearly synthetic fixtures matching `ALLOWLIST_PATTERNS` (`example`, `placeholder`, `your_key`, `dummy`, `redacted`, `synthetic`). Treat allowlists narrowly: never place real or rotated credentials in `examples/`, `docs/`, or `tests/fixtures/`.",
+      "sha256": "98291a1a66bb05c790a9028d65502b76dff503c4716477140cab24416a18b700"
+    },
+    {
+      "chunkId": "docs/kb/edge-case-tooling.md#structural-json-merge-patch-vs-line-diffs",
+      "path": "docs/kb/edge-case-tooling.md",
+      "heading": "Structural JSON Merge/Patch vs. Line Diffs",
+      "parentHeading": "Edge-Case Tooling Patterns & Trade-Offs",
+      "kind": "heading",
+      "text": "`src/assistant.mjs` applies scoped top-level JSON patches (`applyScopedConfigPatch()`) onto a deep clone of `config.json` before passing the result to `validateConfig()`:\n\n- **Array ordering matters:** In `lanes[].models`, order defines failover priority. A structural key merge replaces an array atomically rather than interleaving elements, while `renderJsonDiff()` produces a readable line diff for operator confirmation.\n- **Envelope unwrapping:** `GET /api/config` returns `{ config: { ... } }` (not the bare config object). Any client helper performing clone-modify-validate must unwrap `rawCur.config` before cloning so it never nests `{ config: { config: ... } }`.\n- **Canonical grouping field:** Lanes group under `bus` (for example, `\"bus\": \"AI Assistant\"`), not `group`.",
+      "sha256": "b3d0b4a550540e1be99ad229cd2137224b1c4f53b3c618bd56c810fbf7913c23"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#api-gateways-edge-proxies",
+      "path": "docs/kb/integrations.md",
+      "heading": "API Gateways & Edge Proxies",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **LiteLLM Proxy:** Useful either as an upstream target behind a SUB/SWITCH provider entry or for side-by-side comparison. Keep SUB/SWITCH's zero-DB single-process design in mind when deciding which features belong at each layer.\n- **Envoy / Caddy / Traefik:** Terminate TLS and restrict admin endpoints (`/api/*`, `/`) to private LAN or VPN subnets when exposing SUB/SWITCH beyond localhost.",
+      "sha256": "b677fb2857ad9c8d37018cfb2480c4c1dd222c95196320fd7514acbe9ffd2b9b"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#coding-agents-ide-extensions",
+      "path": "docs/kb/integrations.md",
+      "heading": "Coding Agents & IDE Extensions",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **Claude Code:** Route through SUB/SWITCH's Anthropic-compatible ingress when configured, or target a dedicated coding lane with `pinToolCallModel: true` so tool-call chains stay consistent.\n- **Cursor:** Set OpenAI Base URL override to `http://<subswitch-host>:8787/v1` and register your lane ID as a custom model name.\n- **Continue:** Add an `openai` provider entry in `config.yaml`/`config.json` with `apiBase: http://<subswitch-host>:8787/v1` and `model: <lane-id>`.\n- **Cline:** Select Provider = **`OpenAI Compatible`** (not \"OpenAI\"), Base URL = `http://<subswitch-host>:8787/v1` (omit `/chat/completions`), and Model ID = `<lane-id>`.\n- **Zed:** Register an OpenAI-compatible language model provider pointing at `http://<subswitch-host>:8787/v1` with your lane ID.",
+      "sha256": "0c0b4602728eb3a8f930e7ce4f081823f81d362cca9cdbb5e6d7c7e30bdf3ea6"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#complementary-tools-integration-recipes",
+      "path": "docs/kb/integrations.md",
+      "heading": "Complementary Tools & Integration Recipes",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "> **Scope note:** The configurations below are **integration recipes and patterns** for pairing external tools with SUB/SWITCH's OpenAI-compatible `/v1` endpoints. They are not proxy-enforced guarantees; always verify settings against your installed version of each tool.\n\nEvery client points at either:\n\n- Default route: `http://<subswitch-host>:8787/v1`\n- Explicit lane route: `http://<subswitch-host>:8787/v1/lanes/<lane-id>/chat/completions` (or pass header `x-switch-lane: <lane-id>` and optional `x-switch-client: <app-name>` for attribution)",
+      "sha256": "138c088c2461c7487f4480e03f5fac8e9668b00426cb40ce575438fc29e0fc4e"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#declarative-config-gitops-tools",
+      "path": "docs/kb/integrations.md",
+      "heading": "Declarative Config & GitOps Tools",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **chezmoi:** Manage client dotfiles (`.env` templates, Continue/Cline configs) referencing your SUB/SWITCH URL and lane names.\n- **Ansible:** Template `data/config.json` from inventory variables, run `node src/server.mjs --check` as a pre-restart validation task, and restart the systemd unit only on success.\n- **SOPS / age:** Encrypt `.env` and provider secret files in Git, decrypting only at deploy time outside the repository's indexed `docs/` tree.",
+      "sha256": "a4db851c8c6da5adfa3c4daa33ace7e8e0bf7f7fa0ad3e7e157585e523fee2da"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#docs-link-integrity-checkers",
+      "path": "docs/kb/integrations.md",
+      "heading": "Docs & Link Integrity Checkers",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **lychee:** Validate outbound links across `README.md` and `docs/**/*.md` in CI.\n- **markdownlint-cli2:** Enforce consistent Markdown heading structure so `scripts/build-docs-index.mjs` chunks cleanly.\n- **cspell:** Catch typos in canonical config keys, headers, and glossary terms before rebuilding `docs/index.json`.",
+      "sha256": "7dbf66b5919d88a55f301914a8ab4093762ab91d6e037288dc59372426fe22ab"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#home-ops-automation",
+      "path": "docs/kb/integrations.md",
+      "heading": "Home & Ops Automation",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **Home Assistant:** With **Extended OpenAI Conversation**, set **Base URL** to `http://<subswitch-host>:8787/v1`, assign a dedicated lane (for example `home-assistant`) with fast timeouts, and pass `PROXY_API_KEY` if enabled.",
+      "sha256": "9c99373c5a25db84d6f1184ad324d7c4785f895f53790e4a4ac82d83f44e923d"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#local-model-runtimes",
+      "path": "docs/kb/integrations.md",
+      "heading": "Local Model Runtimes",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **Ollama:** Configure as an OpenAI-compatible provider using your Ollama host URL ending in `/v1` with no API key required. Great first choice for the `assistant` lane or local fallback (`ollama pull qwen2.5:3b`).\n- **llama.cpp server:** Start `llama-server` with its OpenAI-compatible `/v1` endpoint and register it as a custom provider in `config.json`. Set `modelCapabilities` context limits to match `-c`.\n- **LM Studio:** Enable Local Server inside LM Studio and point a custom provider's `baseUrl` at the server's `/v1` path.",
+      "sha256": "65d9ab978a1c2c270e7b9647d283d4c3f0f878f9ff38fc7cacb47e26e574bc2d"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#local-observability-log-shippers-opt-in-sidecars",
+      "path": "docs/kb/integrations.md",
+      "heading": "Local Observability & Log Shippers (Opt-In Sidecars)",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **Vector / Fluent Bit:** Tail JSONL logs or scrape `/metrics` as an external sidecar without adding runtime dependencies to SUB/SWITCH.\n- **VictoriaLogs:** Lightweight self-hosted target for shipping sanitized JSONL logs (`LOG_BODIES=false`).",
+      "sha256": "66bfabda0b65d5a0e24a5cfbfcba03670341eb9b2703d90d4c6846dfdb44987f"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#secret-scanners-pre-commit-ci",
+      "path": "docs/kb/integrations.md",
+      "heading": "Secret Scanners (Pre-Commit / CI)",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **Gitleaks:** Run against commits and pull requests to prevent API keys or `.env` files from entering Git history.\n- **TruffleHog:** Periodic repository scan complementary to `scripts/build-docs-index.mjs`'s built-in `scanForSecrets()` gate.\n- **detect-secrets:** Maintain a narrow baseline file for intentional synthetic test fixtures without masking real credentials.",
+      "sha256": "4d41e4cc3164fd69fc03e4f73c4df791a4eef36ab53a98abc0b69384bad95ccc"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#self-hosted-chat-frontends",
+      "path": "docs/kb/integrations.md",
+      "heading": "Self-Hosted Chat & Frontends",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **Open WebUI:** Set `OPENAI_API_BASE_URL` to `http://<subswitch-host>:8787/v1` and `OPENAI_API_KEY` to your `PROXY_API_KEY` (or a placeholder if auth is disabled).\n- **LibreChat:** Define a custom OpenAI endpoint in `librechat.yaml` with `baseURL: http://<subswitch-host>:8787/v1` and list your lane IDs under `models.default`.\n- **TypingMind:** Add a custom OpenAI model pointing at `http://<subswitch-host>:8787/v1/chat/completions` with the lane ID in the model parameter.",
+      "sha256": "22c8d537e6f33e067bf2594ce96a7176799c2371e82007e9e66e7b9d0034db5a"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#snapshot-contract-testing",
+      "path": "docs/kb/integrations.md",
+      "heading": "Snapshot & Contract Testing",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **Schemathesis:** Fuzz OpenAI-compatible request/response shapes against a test instance backed by mock upstreams.\n- **Pact:** Lock consumer/provider contracts for client apps calling `/v1/lanes/<id>/chat/completions` and inspecting `x-switch-*` headers.\n- **Playwright:** Smoke-test the dashboard (`Live`, `Routes`, `Connect`, `System`, and **Assistant** popout) in a headless browser to catch runtime DOM regressions beyond Node's `new Function()` compile check.",
+      "sha256": "96979b6aca0ecb6829115962f93037eeaadfc574c68dc8048aabc5b6dd3487a2"
+    },
+    {
+      "chunkId": "docs/kb/integrations.md#workflow-automation",
+      "path": "docs/kb/integrations.md",
+      "heading": "Workflow & Automation",
+      "parentHeading": "Complementary Tools & Integration Recipes",
+      "kind": "heading",
+      "text": "- **n8n:** In the **OpenAI Chat Model** node, pick Credential = **`OpenAI`**, set **Base URL** to `http://<subswitch-host>:8787/v1` (keep `/v1`), set Model to a lane ID or alias, and toggle **`Use Responses API` OFF**. Set any placeholder key if `PROXY_API_KEY` is unset, or your `PROXY_API_KEY` when enabled.\n- **Node-RED:** Use an HTTP Request node targeting `POST http://<subswitch-host>:8787/v1/lanes/<lane-id>/chat/completions` with `Content-Type: application/json` and optional `x-switch-client: node-red`.\n- **Dify:** Add a custom **OpenAI-API-compatible** model provider pointing at `http://<subswitch-host>:8787/v1` and enter your lane ID as the model name.\n- **Activepieces:** Configure the OpenAI connection with base URL `http://<subswitch-host>:8787/v1` and your lane ID/alias in the model field.",
+      "sha256": "e14e3f0aeecc068ce9d91becd2f5470d7d2e50482f3c07fd31765ae9c79a5b8b"
+    },
+    {
+      "chunkId": "docs/kb/internal-tools.md#allowlisted-doc-viewer-safe-markdown-src-proxy-mjs-src-ui-v3-mjs",
+      "path": "docs/kb/internal-tools.md",
+      "heading": "Allowlisted Doc Viewer & Safe Markdown (src/proxy.mjs, src/ui_v3.mjs)",
+      "parentHeading": "SUB/SWITCH v4.0–v4.1.1 Internal Tools & CI Modules",
+      "kind": "heading",
+      "text": "- **`GET /api/assistant/doc?path=<relpath>`:** Read-only admin-authenticated endpoint allowlisted strictly to `README.md`, `docs/*.md`, and `docs/kb/*.md` (rejects `..` and backslashes).\n- **`renderSafeMarkdown(rawText)`:** Zero-dep XSS-safe renderer exported from `src/ui_v3.mjs` and injected into `V3_SCRIPT`. Escapes HTML first, then renders fenced code blocks, inline code, **bold**, bullet lists, and clickable `.v3-cite-chip` buttons opening `#v3-doc-viewer`.",
+      "sha256": "9179bcde34fa26005b38b51b33d71cac3ef090a275d896c0ede03a1b7cd5cf1e"
+    },
+    {
+      "chunkId": "docs/kb/internal-tools.md#build-time-documentation-indexer-scripts-build-docs-index-mjs",
+      "path": "docs/kb/internal-tools.md",
+      "heading": "Build-Time Documentation Indexer (scripts/build-docs-index.mjs)",
+      "parentHeading": "SUB/SWITCH v4.0–v4.1.1 Internal Tools & CI Modules",
+      "kind": "heading",
+      "text": "`scripts/build-docs-index.mjs` scans `README.md`, `docs/**/*.md` (including `docs/kb/`), and `examples/**/*.json` to produce `docs/index.json`:\n\n- **Deterministic output:** Omits `builtAt` timestamps, sorts sources and chunks lexicographically by `chunkId`, and normalizes line endings to LF before computing `sha256` digests so rebuilds are byte-identical.\n- **Exclusion assertions:** Hard-blocks `data/`, `.env`, and `.git/` paths via `assertNotExcluded()`. Any match throws immediately and fails CI.\n- **Secret scanning:** Runs `scanForSecrets()` across every indexed file and rejects un-allowlisted provider key prefixes (`sk-`, `gsk_`, `sk-ant-`, `sk-or-`, `AIza`, `cf-`, `hf_`, `glpat-`).\n- **Chunking rules:** Splits Markdown by headings (`#`–`####`) and fenced code blocks, enforces `MIN_CHUNK_CHARS` (`80`) and `MAX_CHUNK_CHARS` (`2000`), and assigns stable `path#anchor` IDs.\n\nRun the indexer from the repository root:",
+      "sha256": "1351feecb274f73276c5d3189294d668fdafb906a240a58da3d20c65402f0b64"
+    },
+    {
+      "chunkId": "docs/kb/internal-tools.md#build-time-documentation-indexer-scripts-build-docs-index-mjs#code-1",
+      "path": "docs/kb/internal-tools.md",
+      "heading": "Build-Time Documentation Indexer (scripts/build-docs-index.mjs) (bash)",
+      "parentHeading": "Build-Time Documentation Indexer (scripts/build-docs-index.mjs)",
+      "kind": "code",
+      "text": "```bash\nnode scripts/build-docs-index.mjs\n```",
+      "sha256": "571d5bf128a67b36ad8a232bf812e81322568a1294fb429646aad9536cac00fa"
+    },
+    {
+      "chunkId": "docs/kb/internal-tools.md#ci-contract-test-suites",
+      "path": "docs/kb/internal-tools.md",
+      "heading": "CI & Contract Test Suites",
+      "parentHeading": "SUB/SWITCH v4.0–v4.1.1 Internal Tools & CI Modules",
+      "kind": "heading",
+      "text": "- **`tests/docs_index.test.mjs`:** Verifies deterministic rebuilds (byte-identical `docs/index.json`), `data/` / `.env` / `.git/` exclusions, and secret-prefix rejection.\n- **`tests/citation_check.test.mjs`:** Tests citation membership, quote normalization, and `INSUFFICIENT_CONTEXT` refusal paths.\n- **`tests/assistant_eval.test.mjs`:** Offline evaluation fixture enforcing CI gates for retrieval recall (`>= 80%`), citation validity (`= 100%`), refusal accuracy (`>= 90%`), suggestion validity (`= 100%`), synonym expansion, `#part-N` canonicalization, and `unverifiedReason`.\n- **`tests/v41_assistant_state.test.mjs`:** Covers `1..50` error cap, secret scrubbing, `getErrorSummary`, `formatCompactErrorRow`, live-state redaction, and fast-path slot binding.\n- **`tests/v402_onboarding.test.mjs`:** Contract tests covering the `V3_SCRIPT` `new Function()` compile check, `renderSafeMarkdown` XSS safety, `#v3-doc-viewer`, compact popout layout, amber top-bar pill, first-use banner, dynamic snippet, Ollama Get Started card, Discord links, `POST /api/config/validate`, and `rawCur.config` unwrapping.",
+      "sha256": "56d826f8d28195322fda1a0c9fde7a414771cf11953616820b7994ffa4386f29"
+    },
+    {
+      "chunkId": "docs/kb/internal-tools.md#citation-verification-src-citation-check-mjs",
+      "path": "docs/kb/internal-tools.md",
+      "heading": "Citation Verification (src/citation_check.mjs)",
+      "parentHeading": "SUB/SWITCH v4.0–v4.1.1 Internal Tools & CI Modules",
+      "kind": "heading",
+      "text": "Pure post-generation verification guard over assistant responses:\n\n- Checks every bracketed `[chunkId]` against the **retrieved set** (not the whole corpus) and verifies `sha256` provenance.\n- Canonicalizes IDs (`canonicalizeChunkId()`), tolerates optional backticks inside `[...]`, and resolves omitted `#part-N` suffixes deterministically within the retrieved set.\n- Performs normalized quote matching and exact identifier / `x-switch-*` header verification.\n- Returns `INSUFFICIENT_CONTEXT` handling cleanly and populates `unverifiedReason` (`no_citations_present`, `insufficient_context`, `<reason> (<chunkId>)`, or `header_mismatch (<header>)`).",
+      "sha256": "57741ea7790a6c12e427b1e063e7ba693b84f698b6cdb9ec39ebc678f6887fab"
+    },
+    {
+      "chunkId": "docs/kb/internal-tools.md#dry-run-validation-atomic-config-gate",
+      "path": "docs/kb/internal-tools.md",
+      "heading": "Dry-Run Validation & Atomic Config Gate",
+      "parentHeading": "SUB/SWITCH v4.0–v4.1.1 Internal Tools & CI Modules",
+      "kind": "heading",
+      "text": "All UI and assistant config mutations share two admin-authenticated (`checkAdminAuth`) endpoints in `src/proxy.mjs`:\n\n- **`POST /api/config/validate`:** Read-only dry-run endpoint. Accepts `{ config }` or a raw config object, runs `validateConfig(candidate, { env: secrets })`, and returns `{ ok, validation, diff }` computed via `renderJsonDiff()` with zero disk writes.\n- **`POST /api/config`:** Atomic save gate running `validateConfig()` before persisting `data/config.json`. Rejects invalid candidates without mutating the active runtime config.",
+      "sha256": "be1dabb103886498ba2bf3ebbcf2bcdb3f0aeaf527268ff0c99602b221a9bcee"
+    },
+    {
+      "chunkId": "docs/kb/internal-tools.md#lexical-retriever-src-docs-search-mjs",
+      "path": "docs/kb/internal-tools.md",
+      "heading": "Lexical Retriever (src/docs_search.mjs)",
+      "parentHeading": "SUB/SWITCH v4.0–v4.1.1 Internal Tools & CI Modules",
+      "kind": "heading",
+      "text": "Pure, offline BM25 lexical search over `docs/index.json` with zero embeddings, zero vector stores, and zero external dependencies:\n\n- `tokenize(text)` lowercases and splits identifiers while preserving config keys and hyphenated headers (such as `x-switch-lane`).\n- `expandQueryForSearch(query)` applies zero-dep synonym/intent expansion before scoring (for example, error-meaning, routing, 503/502/504, and 429/quota queries).\n- `searchDocs(index, query, { limit = 6, preferPaths = [], kinds = [] })` applies field weights and deterministic tie-breaking `(score desc, chunkId asc)`.\n- Config-suggestion calls bias retrieval toward `docs/config-reference.md` and `examples/`.",
+      "sha256": "6aecf99ac18a1ccf8961f5ddd6e5b934c6d12360d8bd9dad7e319f68d454cc3d"
+    },
+    {
+      "chunkId": "docs/kb/internal-tools.md#read-only-live-state-registry-src-assistant-state-mjs",
+      "path": "docs/kb/internal-tools.md",
+      "heading": "Read-Only Live-State Registry (src/assistant_state.mjs)",
+      "parentHeading": "SUB/SWITCH v4.0–v4.1.1 Internal Tools & CI Modules",
+      "kind": "heading",
+      "text": "Bounded, redacted, zero-DB readers behind `checkAdminAuth` powering the 0-token fast path (`POST /api/assistant/state` and fast-path routing in `POST /api/assistant/ask`):\n\n- `getRecentErrors({ limit = 10, statusCode?, lane?, provider?, since? })` — hard-capped `1..50`, scrubbed of headers/tokens/bodies.\n- `getErrorSummary({ events, statusCode?, lane?, provider?, since?, windowHours? })` — returns `{ total, windowLabel, byStatus, byLane, byProvider, rows, receipt }`.\n- `formatCompactErrorRow(row)` — formats single-line summaries (`503 · lane · model · cooldown`).\n- `getCooldowns({ lane?, provider? })` — active cooldowns and remaining durations.\n- `getConfigSummary({ config, section? })` — route/provider counts, buses, and model IDs (never raw secrets).\n- `getAdmissionStats({ admissionStats })` — live in-flight, queue depth, and shed counts.\n- `classifyOperatorQuery(query, slots, knownLaneIds)` — deterministic fast-path classifier with follow-up slot binding.",
+      "sha256": "1468c64b4b597abc3801d061ce9eee568c899769a0829d16fd2d05a118e61520"
+    },
+    {
+      "chunkId": "docs/kb/internal-tools.md#sub-switch-v4-0-v4-1-1-internal-tools-ci-modules",
+      "path": "docs/kb/internal-tools.md",
+      "heading": "SUB/SWITCH v4.0–v4.1.1 Internal Tools & CI Modules",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "Reference for the deterministic, zero-dependency modules that power the v4.0–v4.1.1 documentation-grounded assistant, live-state copilot, and CI gates.",
+      "sha256": "e671f50948482bb5e3f0ed7950baa2d06524ff87365d40fc87123d1a56ded510"
+    },
+    {
+      "chunkId": "docs/policy-dsl.md#cli-validation-replay-gate",
+      "path": "docs/policy-dsl.md",
+      "heading": "CLI Validation & Replay Gate",
+      "parentHeading": "Policy DSL Reference",
+      "kind": "heading",
+      "text": "Exit codes: `0` pass, `1` mismatch or `enforce` policy violation, `2` malformed/unreadable JSONL or invalid policy JSON.",
+      "sha256": "3f1da7eb22c2ff2910c706c37e9b4a808d98f06652710024c83ed894a4127e6a"
+    },
+    {
+      "chunkId": "docs/policy-dsl.md#cli-validation-replay-gate#code-2",
+      "path": "docs/policy-dsl.md",
+      "heading": "CLI Validation & Replay Gate (bash)",
+      "parentHeading": "CLI Validation & Replay Gate",
+      "kind": "code",
+      "text": "```bash\nnode src/server.mjs --replay events.jsonl --policy policy.json --json\n```",
+      "sha256": "d99b4e751eed1d223149ebea846c7fe128f0f3ec7f37cfb345c23e0de218ea2a"
+    },
+    {
+      "chunkId": "docs/policy-dsl.md#eight-predicates",
+      "path": "docs/policy-dsl.md",
+      "heading": "Eight Predicates",
+      "parentHeading": "Policy DSL Reference",
+      "kind": "heading",
+      "text": "| Predicate | Type / Bounds | Fails When |\n| --- | --- | --- |\n| `maxCostPerRequestUsd` | number `>= 0` | Request/chain cost exceeds ceiling |\n| `maxFallbackCostMultiple` | number `>= 0` | `requestCostUsd / baselineCostUsd` exceeds multiplier |\n| `requireDiversity` | boolean | Chain diversity audit reports shared host, credential, or vendor failure domain |\n| `allowedProviders` | string array | Selected provider is not in the allowlist |\n| `deniedProviders` | string array | Selected provider is in the denylist |\n| `allowedRegions` | string array | Selected region metadata is present and not in allowlist |\n| `requireDeterministicCascadeOnly` | boolean | Cascade config enables `selfConsistency`, `judgeEnabled`, `judgeModel`, or `oracleUrl` |\n| `maxAbandonedCostRatio` | number `0..1` | `abandonedAttemptCostUsd / attemptCostUsdTotal` exceeds ratio |\n\nWhen a predicate's required input metadata is unavailable (e.g., no baseline cost or no region metadata), the rule is skipped as `pass` with an explicit reason string.",
+      "sha256": "2d2d058e1d2a1aef0758b813331f2a9da470573cd97d14caf883831c68187861"
+    },
+    {
+      "chunkId": "docs/policy-dsl.md#policy-dsl-reference",
+      "path": "docs/policy-dsl.md",
+      "heading": "Policy DSL Reference",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "Declarative, zero-dependency routing policy evaluated by `src/policy.mjs` (`evaluatePolicy`). Runs live in `src/proxy.mjs` across all three dialects (`/v1/chat/completions`, `/v1/messages`, `/v1/responses`) and offline via `node src/server.mjs --replay <events.jsonl> --policy <policy.json>`.",
+      "sha256": "dc28e6f33ff921ed96a8cfc846e08a8d5f3e61cffca3cf9f0fb8edcf4cadf34d"
+    },
+    {
+      "chunkId": "docs/policy-dsl.md#response-headers-pre-flight-behavior",
+      "path": "docs/policy-dsl.md",
+      "heading": "Response Headers & Pre-Flight Behavior",
+      "parentHeading": "Policy DSL Reference",
+      "kind": "heading",
+      "text": "- `x-switch-policy-warning`: comma-separated rule IDs that triggered in `warn` mode (CORS-exposed via `EXPOSE_SWITCH_HEADERS`).\n- `x-switch-policy-violation`: comma-separated rule IDs that blocked the request with HTTP `403` in `enforce` mode (also includes `Access-Control-Expose-Headers`).\n- **Pre-flight filtering:** Both `hedge` candidates and `cascade` escalation targets run `evaluatePolicy()` before making an upstream request, so policy-denied providers are skipped without incurring upstream spend.",
+      "sha256": "e69a234672430ca41b89daea31aeb3a953cc16516b4e4249886e22951a43e8f1"
+    },
+    {
+      "chunkId": "docs/policy-dsl.md#schema",
+      "path": "docs/policy-dsl.md",
+      "heading": "Schema",
+      "parentHeading": "Policy DSL Reference",
+      "kind": "heading",
+      "text": "- `version` (string, default `\"1\"`)\n- `mode` (`\"warn\"` | `\"enforce\"`, default `\"warn\"`). In `warn` mode, failed rules emit warnings without blocking. In `enforce` mode, failed rules return HTTP `403` (`policy_violation`) live and exit code `1` in `--replay --policy`.\n- `computePolicyHash(policy)` returns a deterministic 16-character SHA-256 prefix over the canonical sorted JSON representation, recorded in `decision.inputs.policy.policyHash` and `docs/evidence-report.md`.",
+      "sha256": "1d4bebaa76c8039f57745c9752866b913b5beb524e094865b78860c58971c776"
+    },
+    {
+      "chunkId": "docs/policy-dsl.md#schema#code-1",
+      "path": "docs/policy-dsl.md",
+      "heading": "Schema (json)",
+      "parentHeading": "Schema",
+      "kind": "code",
+      "text": "```json\n{\n  \"version\": \"1\",\n  \"mode\": \"warn\",\n  \"rules\": {\n    \"maxCostPerRequestUsd\": 0.05,\n    \"maxFallbackCostMultiple\": 3,\n    \"requireDiversity\": true,\n    \"allowedProviders\": [\"groq\", \"gemini\", \"openrouter\"],\n    \"deniedProviders\": [\"example-denied\"],\n    \"allowedRegions\": [\"us\", \"eu\"],\n    \"requireDeterministicCascadeOnly\": true,\n    \"maxAbandonedCostRatio\": 0.25\n  }\n}\n```",
+      "sha256": "21f740127641e60dc93551290049685ff136580a6e20e7972f27357200cdef88"
+    },
+    {
+      "chunkId": "docs/responses-deviations.md#intentional-deviations",
+      "path": "docs/responses-deviations.md",
+      "heading": "Intentional Deviations",
+      "parentHeading": "Open Responses API — Scope & Deviations",
+      "kind": "heading",
+      "text": "- **No server-side response storage (`store`):** SUB/SWITCH is stateless and stores no prompt/response bodies. Omitted `store` defaults to `true` on `/v1/responses` (dialect-aware):\n  - Under `continuityPolicy: \"preserve\"`, a cooling originating credential returns `409 continuity_unportable` (including cross-credential failover on the same provider).\n  - Under `continuityPolicy: \"best-effort\"`, `previous_response_id` / `conversation` without `input` returns `409 previous_response_id_unresolvable`; with `input`, the stateful ID is stripped and served with `x-switch-continuity: degraded` (`response_not_stored`).\n- **No external compliance oracle:** `tests/open_responses_compliance.test.mjs` runs strictly offline against mocked upstreams.",
+      "sha256": "99080579aaa3570484479e64d2bbb37f53fe6d70b6f901ed15428967ada94b67"
+    },
+    {
+      "chunkId": "docs/responses-deviations.md#open-responses-api-scope-deviations",
+      "path": "docs/responses-deviations.md",
+      "heading": "Open Responses API — Scope & Deviations",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "`POST /v1/responses` is a zero-dependency translation layer over SUB/SWITCH's internal Chat Completions IR (`src/responses_ir.mjs`).",
+      "sha256": "0f5af6596b0da66e9d94a266800b68d0449192fdd7fb65110e90b9ae9a150388"
+    },
+    {
+      "chunkId": "docs/responses-deviations.md#supported",
+      "path": "docs/responses-deviations.md",
+      "heading": "Supported",
+      "parentHeading": "Open Responses API — Scope & Deviations",
+      "kind": "heading",
+      "text": "- Text, multimodal (`input_text` / `input_image`), `instructions`, `function_call`, and `function_call_output` input translation.\n- Non-streaming response shape (`object: \"response\"`, `status: \"completed\"`, `output[]`, `output_text`, `usage.input_tokens_details.cached_tokens`).\n- Streaming SSE lifecycle (`response.created` → `response.output_item.added` → `response.output_text.delta` / `response.function_call_arguments.delta` / `response.reasoning_summary_text.delta` → `response.completed`).\n- Dialect headers: `x-switch-inbound-dialect: openai-responses`, `x-switch-translated: true`.\n- Empty input validation: returns HTTP `400` (`invalid_request_error`) when both `input` and `previous_response_id` / `conversation` are absent or empty.",
+      "sha256": "15d31eb341f3d35c80d63a1e78aa4b1d639c97762badfd3c8a693b2d732d8c7a"
+    },
+    {
+      "chunkId": "docs/routing-guide.md#example-cheap-primary-with-anthropic-fallback",
+      "path": "docs/routing-guide.md",
+      "heading": "Example: Cheap Primary with Anthropic Fallback",
+      "parentHeading": "Routing Decision Guide",
+      "kind": "heading",
+      "text": "Route simple requests to a cheap model first and fall back to Anthropic only when the primary fails, cools down, or is rejected by cascade checks:",
+      "sha256": "027f72a4deb1ef12f6110fed7144b7e4cff9e7dbcfb187bbf1afa5290e0f7385"
+    },
+    {
+      "chunkId": "docs/routing-guide.md#example-cheap-primary-with-anthropic-fallback#code-1",
+      "path": "docs/routing-guide.md",
+      "heading": "Example: Cheap Primary with Anthropic Fallback (json)",
+      "parentHeading": "Example: Cheap Primary with Anthropic Fallback",
+      "kind": "code",
+      "text": "```json\n{\n  \"lanes\": [\n    {\n      \"id\": \"simple-with-anthropic-fallback\",\n      \"label\": \"Simple + Anthropic Fallback\",\n      \"isDefault\": true,\n      \"aliases\": [\"cheap-fast\"],\n      \"models\": [\"groq:llama-3.3-70b-versatile\", \"anthropic:claude-sonnet-4-20250514\"],\n      \"strategy\": \"priority\",\n      \"onExhausted\": \"return_503\",\n      \"maxChainSpend\": 0.05,\n      \"maxAttempts\": 2,\n      \"timeoutMs\": 30000\n    }\n  ]\n}\n```",
+      "sha256": "388d016022a72495908d441314221ea90e6121106300f69f0baabd2a6fa4b379"
+    },
+    {
+      "chunkId": "docs/routing-guide.md#example-cheap-primary-with-anthropic-fallback#code-2",
+      "path": "docs/routing-guide.md",
+      "heading": "Example: Cheap Primary with Anthropic Fallback (bash)",
+      "parentHeading": "Example: Cheap Primary with Anthropic Fallback",
+      "kind": "code",
+      "text": "```bash\nnode src/server.mjs --check\n```",
+      "sha256": "1849b261e8fda98f69343f8692cc1c24e3994bdf4fda72ae530cf40658eee9eb"
+    },
+    {
+      "chunkId": "docs/routing-guide.md#five-step-lane-precedence",
+      "path": "docs/routing-guide.md",
+      "heading": "Five-Step Lane Precedence",
+      "parentHeading": "Routing Decision Guide",
+      "kind": "heading",
+      "text": "Explicit signals always win over implicit ones. `resolveRoute()` evaluates in strict order:\n\n1. **URL path** — `/v1/lanes/<id>/chat/completions` (also `/messages`, `/responses`). `matchedBy: \"path\"`.\n2. **HTTP header** — `x-switch-lane: <id or alias>`. `matchedBy: \"header\"`.\n3. **Body model** — `body.model` only when it matches a configured lane `id` or `alias`. `matchedBy: \"body_model\"`.\n4. **Task rules** — `taskRules[]` evaluated first-match-wins in array order. `matchedBy: \"task_rule\"`.\n5. **Default lane** — the single lane with `isDefault: true`. `matchedBy: \"default\"`.\n\nFor prompt-based classification rules in `taskRules`, prefer `\"matchField\": \"system\"` so quoted history in `user`, `assistant`, or `tool` messages cannot hijack routing or `taskHint` labels.",
+      "sha256": "0bd46be39372ea67cdfd58ad193a149160847e8352575e64fd93770175a5c1cc"
+    },
+    {
+      "chunkId": "docs/routing-guide.md#hedged-deadlines-policy-pre-flight",
+      "path": "docs/routing-guide.md",
+      "heading": "Hedged Deadlines & Policy Pre-Flight",
+      "parentHeading": "Routing Decision Guide",
+      "kind": "heading",
+      "text": "- Setting `hedgeAfterMs` fires a speculative secondary request on non-streaming, stateless requests without `Idempotency-Key`.\n- Both `cascade` escalations and `hedge` candidates run pre-flight `evaluatePolicy()` checks so policy-denied providers are skipped before incurring upstream spend.",
+      "sha256": "347c0c5f428b68032ef61fa14d87c687c0d89b047ffbe74e31bd36434f3363d7"
+    },
+    {
+      "chunkId": "docs/routing-guide.md#routing-decision-guide",
+      "path": "docs/routing-guide.md",
+      "heading": "Routing Decision Guide",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "How SUB/SWITCH selects a lane and orders upstream targets, grounded in `src/router.mjs` and `src/proxy.mjs`.",
+      "sha256": "94495c73d50f1c8a4db182f7bd73e13afa8426235593e2ca395ed568cd9e8124"
+    },
+    {
+      "chunkId": "docs/routing-guide.md#seven-ordering-strategies",
+      "path": "docs/routing-guide.md",
+      "heading": "Seven Ordering Strategies",
+      "parentHeading": "Routing Decision Guide",
+      "kind": "heading",
+      "text": "| Strategy | Behavior | Best For |\n| --- | --- | --- |\n| `auto` | Priority when healthy; switches to `round_robin` when `>= 2` targets are cooling or any cooldown exceeds 5 minutes; restores Priority when all return Ready. | General-purpose default lanes |\n| `priority` | Strict ordered list (`models[0]` → `models[1]` → …). Honors `pinnedModel` and `taskOverrides[taskHint]`. | Predictable primary/backup stacks and assistant lanes |\n| `round_robin` | Rotates evenly across healthy ready candidates using a per-lane cursor. | Spreading load across equal-tier keys/models |\n| `cheapest_healthy` | Sorts ready candidates by estimated cost from `modelPricing` (`1000` in / `256` out tokens), respecting `maxFallbackCostMultiple`. | High-volume workloads with explicit pricing |\n| `fastest_healthy` | Sorts by `p50 × (1 + errorRate)` once all active targets reach `N = 10` samples; falls back to `auto` during cold start. | Latency-sensitive interactive traffic |\n| `quota_headroom` | Sorts by remaining quota headroom computed by `capacityTracker` from `provider.quotaLimits`. | Free/tiered keys where daily/minute exhaustion matters |\n| `cascade` | Starts on the first tier and escalates forward when deterministic quality/schema/tool checks reject a response (up to `maxEscalations`). Also enabled when `cascade.enabled: true`. | Cheap-first routing with deterministic escalation |",
+      "sha256": "e12124f757d6ea7dd10921e7c14a6d2d578f430f64d9f69186042eace7738c9c"
+    },
+    {
+      "chunkId": "docs/troubleshooting.md#other-common-x-switch-degraded-reason-values",
+      "path": "docs/troubleshooting.md",
+      "heading": "Other Common x-switch-degraded-reason Values",
+      "parentHeading": "Troubleshooting Matrix",
+      "kind": "heading",
+      "text": "| `x-switch-degraded-reason` | Meaning & Fix |\n| --- | --- |\n| `all_cooling_down` | Every target in the lane is cooling or bypassed (`503`). Wait for `Retry-After` or reset cooldowns via `POST /api/reset-cooldowns`. |\n| `fallback_cost_limit_exceeded` | Candidate blocked by `maxChainSpend` or `maxFallbackCostMultiple`. Raise the cap or reorder cheaper targets first. |\n| `continuity_unportable` | Cross-provider failover blocked under `continuityPolicy: \"preserve\"` for a stateful request (`409`). Switch to `best-effort` or keep one provider for stateful calls. |\n| `ledger_persist_failed` | Durability latch tripped after a disk write error on the tool or idempotency ledger (`503`). Free disk / fix permissions and restart. |\n| `idempotency_state_unknown` | Connection dropped after sending an `Idempotency-Key` request (`502`); proxy refuses to blind-retry. Check upstream state before replaying. |\n| `zero_content_stream` | Upstream SSE ended with empty content and no `tool_calls` before commit. Proxy fails over automatically pre-commit. |\n| `stream_error_pre_chunk` | Upstream SSE emitted an error event before first content chunk. Proxy fails over automatically pre-commit. |\n| `missing_thought_signature` | Gemini `400` on non-Gemini tool history; proxy skips remaining Gemini targets for that request. |\n| `length` | Non-streaming response terminated with `finish_reason: \"length\"`. Increase `max_tokens` or enable cascade escalation. |\n| `response_invalid_json` / `response_schema_mismatch` | Output failed local `responseSchema` validation (`502`). Inspect prompt or use `cascade` to escalate. |",
+      "sha256": "775619b1b618c874fc63b2a2b713fb5f7cb5f2313d21a4f55822463b11789cb1"
+    },
+    {
+      "chunkId": "docs/troubleshooting.md#quick-checks",
+      "path": "docs/troubleshooting.md",
+      "heading": "Quick Checks",
+      "parentHeading": "Troubleshooting Matrix",
+      "kind": "heading",
+      "text": "- **Misleading `taskHint` labels in Monitor:** If unrelated requests share one label (e.g., `generateHourlyTime`), switch `taskRules[].matchField` from `\"messages\"` to `\"system\"` so quoted history in `user` messages is ignored.\n- **Validate config offline:** `node src/server.mjs --check`\n- **Verify audit log chain:** `node src/server.mjs --verify-audit`\n- **Replay captured events offline:** `node src/server.mjs --replay events.jsonl --report`",
+      "sha256": "3efecbe382c4b369b9b07c2e3c2cd5ae467f7cd65eeaa5aae81979783094f1bb"
+    },
+    {
+      "chunkId": "docs/troubleshooting.md#troubleshooting-matrix",
+      "path": "docs/troubleshooting.md",
+      "heading": "Troubleshooting Matrix",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "Derived mechanically from the 7-class error taxonomy in `src/errors.mjs` (`ERROR_CLASSES` / `classifyUpstreamError`) and runtime headers emitted by `src/proxy.mjs`.",
+      "sha256": "d3436f1accfbd51bff8b71df25e5bb2cf5d70eb98f370b856102f8b65166f8db"
+    },
+    {
+      "chunkId": "docs/troubleshooting.md#upstream-error-class-matrix#part-1",
+      "path": "docs/troubleshooting.md",
+      "heading": "Upstream Error Class Matrix",
+      "parentHeading": "Troubleshooting Matrix",
+      "kind": "heading",
+      "text": "| Error Class | Typical Trigger | `cooldownKind` | Failover? | Alert? | `x-switch-degraded-reason` | Likely Cause & Fix |\n| --- | --- | --- | --- | --- | --- | --- |\n| `QUOTA_EXHAUSTED` | HTTP `402`, `insufficient_quota`, `free_quota`, `plan_limit_reached`, or daily quota signals on `429`/`403`/`503` | `credential` | Yes | No | `402`, `daily_quota_exhausted`, `quota_exhausted` | Account or daily key quota spent. Add a backup credential in `apiKeys`, enable `alignDailyQuotaToUtcReset: true`, or move the provider lower in the chain. |\n| `RATE_LIMIT` | HTTP `429` or `rate_limit` / `resource_exhausted` on `403`/`503`/body | `rate_limit` | Yes | No | `429`, `rate_limit` | Per-minute/second burst limit. Use `quota_headroom` or `round_robin`, add backup keys, or lower concurrency with `admission`. |\n| `TRANSIENT_UPSTREAM` | HTTP `5xx`, network error (`status: 0`), timeout / `AbortError` | `short` (on `503` if `cooldownOn503`) else `none` | Yes | No | `500`, `502`, `503`, `timeout`, `network_error` | Provider outage or slow TTFB. Raise `timeoutMs`, add a second provider host, or configure `localFallback`. |\n| `CONTEXT_LENGTH` | HTTP `400`/`413`/`422` with `context_length_exceeded` / too many tokens | `none` | Conditional (only if a larger-window target exists) | No | `context_window` | Prompt exceeds target window. Set accurate `modelCapabilities.*.contextWindow` so oversized targets are skipped pre-flight. |\n| `CONTENT_FILTER` | `finish_reason: \"content_filter\"` or safety/moderation block | `none` | No | No | `content_filter` | Upstream safety refusal passed through intentionally. Review prompt/input; failover will not retry refusals. |\n| `AUTH_CONFIG` | HTTP `401`, `403`, or `404` | `long` (1h) | Yes | Yes | `401`, `403`, `404` | Missing/invalid API key or removed model ID. Check `.env` secret, verify model ID with `GET /api/discover-models`, and remove dead targets from the lane chain. |\n| `INVALID_REQUEST` | Remaining `4xx` errors | `none` | No | No | HTTP status or `in",
+      "sha256": "2634dbf1a0fcf0244acafad4d95614a4b3935ed8d32c92770aeba95bf12012c7"
+    },
+    {
+      "chunkId": "docs/troubleshooting.md#upstream-error-class-matrix#part-2",
+      "path": "docs/troubleshooting.md",
+      "heading": "Upstream Error Class Matrix",
+      "parentHeading": "Troubleshooting Matrix",
+      "kind": "heading",
+      "text": "valid_request` | Malformed request payload or unsupported parameter. Inspect request JSON and dialect translation headers (`x-switch-inbound-dialect`, `x-switch-translated`). |",
+      "sha256": "879a93d262d8cd554d48297d907cf87f4c3a80966ad78f80eeb1355ef9b1574f"
+    },
+    {
+      "chunkId": "docs/v381-regression-audit.md#sub-switch-v3-8-1-regression-audit-remediation-status",
+      "path": "docs/v381-regression-audit.md",
+      "heading": "SUB/SWITCH v3.8.1 — Regression Audit & Remediation Status",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "**Date:** 2026-12-27  \n**Baseline:** `v3.8.0` (`760d691` on Forgejo) → **Patch:** `v3.8.1`  \n**Scope:** 10 targeted regression & edge-case checks across daily quota cooldowns, hedged deadlines, deterministic cascade, policy-as-code CORS/dialects/interactions, `handoffNote`, and `decision.inputs`.\n\n---",
+      "sha256": "5e53aa8652c0b36a7c0834cc88bc6a76cfded73c2d32114d7303b799b2dc5998"
+    },
+    {
+      "chunkId": "docs/v381-regression-audit.md#summary-table#part-1",
+      "path": "docs/v381-regression-audit.md",
+      "heading": "Summary Table",
+      "parentHeading": "SUB/SWITCH v3.8.1 — Regression Audit & Remediation Status",
+      "kind": "heading",
+      "text": "| # | Item | Initial Audit | v3.8.1 Action |\n|---|---|---|---|\n| 1 | `alignDailyQuotaToUtcReset` midnight boundary | Partial bug (`00:00:01` ignored `x-ratelimit-reset-*`) | Fixed: added `parseResetHeaderMs()`; uses provider reset hint (`min 120s`, `max maxQuotaCd`) instead of blind ~24h fallback. `23:59:59` already floored at 15m (`dailyFloorMs`). |\n| 2 | Hedged deadline: both fail / primary wins | Bug + test gap | Fixed: both-fail path now records hedge loss cost and `recordPromHedge(lane.id, false)` once. Added tests for primary-wins-after-hedge and both-fail. |\n| 3 | Cascade `length` & `malformed_tool_args` | Test gap | Added end-to-end proxy escalation tests for both `finish_reason: \"length\"` (structured JSON) and `malformed_tool_args` + Outcome v2 Prometheus assertions. |\n| 4 | Cascade streaming empty content | Partial bug + test gap | Fixed: `!sseState.committed` on cascade lanes now records `subswitch_cascade_attempts_total{reason=\"empty_output\"}` and `decision.inputs.cascade`, and skips cooldown on `empty_stream`. Added test. |\n| 5 | Policy headers in `EXPOSE_SWITCH_HEADERS` | Bug | Fixed: appended `x-switch-policy-warning` and `x-switch-policy-violation` to `EXPOSE_SWITCH_HEADERS`. |\n| 6 | Policy across `/v1/messages` & `/v1/responses` | Test gap | Verified all 3 dialects route through `executeLaneRequest()`. Added multi-dialect `403` regression test. |\n| 7 | Policy + cascade interaction | Nuance + test gap | Verified post-escalation winning target is rejected with `403` (`policy_violation`). Added regression test. |\n| 8 | Policy + hedged deadline interaction | Bug + test gap | Fixed: pre-flight `evaluatePolicy()` check on `hedgeCandidate` prevents firing hedges to policy-denied providers. Added test. |\n| 9 | `handoffNote` prompt-injection / structure | Pass | No code change needed: deterministic template string stored in event metadata only; never sent to any upstream model. |\n| 10 | `decision.inputs` size & policy content | Partial gap | Verified `decisi",
+      "sha256": "600980c95f5ea1417123a594bbc8325e29ff128a2a8e59cded8ecc488eacca20"
+    },
+    {
+      "chunkId": "docs/v381-regression-audit.md#summary-table#part-2",
+      "path": "docs/v381-regression-audit.md",
+      "heading": "Summary Table",
+      "parentHeading": "SUB/SWITCH v3.8.1 — Regression Audit & Remediation Status",
+      "kind": "heading",
+      "text": "on.inputs.policy` carries `policyVersion`, `policyHash`, `mode`, and per-rule `{ id, result, reason }`. Bounded `candidates` and `cooldowns` arrays to 50 entries each. |",
+      "sha256": "c277c75b07f84881928cc2ee822424d34118b9a62e059487e9d0f7d8c260ec85"
+    },
+    {
+      "chunkId": "docs/v381-regression-audit.md#verification-status",
+      "path": "docs/v381-regression-audit.md",
+      "heading": "Verification Status",
+      "parentHeading": "SUB/SWITCH v3.8.1 — Regression Audit & Remediation Status",
+      "kind": "heading",
+      "text": "- New regression suite: `tests/v381_regressions.test.mjs` (6 test blocks covering items #1–#8).\n- Version bumped to `3.8.1` in `src/proxy.mjs`, `src/server.mjs`, and `package.json`.\n- Zero external npm dependencies added; single-process / zero-DB / zero-telemetry constraints preserved.\n- Pending: run `node --test` on CT 410, restart `subswitch.service`, and push `v3.8.1` to Forgejo staging.",
+      "sha256": "02c93f1ac608fe291af49ab5c3e72bf9e0ed0ae79c0ce3dd8c53ece578136b03"
+    },
+    {
+      "chunkId": "examples/chat-cloud-plus-ollama.json#chat-cloud-plus-ollama-json",
+      "path": "examples/chat-cloud-plus-ollama.json",
+      "heading": "chat-cloud-plus-ollama.json",
+      "parentHeading": "examples",
+      "kind": "example",
+      "text": "{\n  \"schemaVersion\": 2,\n  \"defaultCooldownMs\": 60000,\n  \"cooldownOn503\": true,\n  \"cooldown503Ms\": 30000,\n  \"maxEvents\": 80,\n  \"providers\": [\n    {\n      \"id\": \"gemini\",\n      \"label\": \"Gemini\",\n      \"type\": \"gemini\",\n      \"baseUrl\": \"https://generativelanguage.googleapis.com/v1beta/openai\",\n      \"apiKeyEnv\": \"GOOGLE_GENERATIVE_AI_API_KEY\"\n    }\n  ],\n  \"localFallback\": {\n    \"enabled\": true,\n    \"baseUrl\": \"http://127.0.0.1:11434/v1\",\n    \"model\": \"qwen2.5:7b\"\n  },\n  \"lanes\": [\n    {\n      \"id\": \"default\",\n      \"label\": \"General Chat\",\n      \"isDefault\": true,\n      \"aliases\": [\"chat\"],\n      \"models\": [\"gemini-2.5-flash\"],\n      \"strategy\": \"priority\",\n      \"onExhausted\": \"fallback_local\",\n      \"capabilityPolicy\": \"best-effort\",\n      \"timeoutMs\": 120000\n    }\n  ],\n  \"taskRules\": []\n}",
+      "sha256": "c4680643475ce42cb973f4d12ddc9ded8b9c49d07d991bce9f6bdc68383bf4fd"
+    },
+    {
+      "chunkId": "examples/coding-agent-dual-cloud.json#coding-agent-dual-cloud-json",
+      "path": "examples/coding-agent-dual-cloud.json",
+      "heading": "coding-agent-dual-cloud.json",
+      "parentHeading": "examples",
+      "kind": "example",
+      "text": "{\n  \"schemaVersion\": 2,\n  \"defaultCooldownMs\": 60000,\n  \"cooldownOn503\": true,\n  \"cooldown503Ms\": 30000,\n  \"maxEvents\": 80,\n  \"providers\": [\n    {\n      \"id\": \"gemini\",\n      \"label\": \"Gemini\",\n      \"type\": \"gemini\",\n      \"baseUrl\": \"https://generativelanguage.googleapis.com/v1beta/openai\",\n      \"apiKeyEnv\": \"GOOGLE_GENERATIVE_AI_API_KEY\"\n    },\n    {\n      \"id\": \"groq\",\n      \"label\": \"Groq\",\n      \"type\": \"openai\",\n      \"baseUrl\": \"https://api.groq.com/openai/v1\",\n      \"apiKeyEnv\": \"GROQ_API_KEY\"\n    }\n  ],\n  \"localFallback\": { \"enabled\": false, \"baseUrl\": \"\", \"model\": \"\" },\n  \"lanes\": [\n    {\n      \"id\": \"coding-agents\",\n      \"label\": \"Coding Agents\",\n      \"isDefault\": true,\n      \"aliases\": [\"coder\", \"agent\"],\n      \"models\": [\"gemini-2.5-flash\", \"groq:llama-3.3-70b-versatile\"],\n      \"strategy\": \"priority\",\n      \"onExhausted\": \"return_503\",\n      \"capabilityPolicy\": \"best-effort\",\n      \"continuityPolicy\": \"best-effort\",\n      \"timeoutMs\": 120000\n    }\n  ],\n  \"taskRules\": []\n}",
+      "sha256": "acdc6614a28da3d4875ae2336e34b367e7ba78de8080f9900e235468b4781792"
+    },
+    {
+      "chunkId": "examples/homelab-local-only.json#homelab-local-only-json",
+      "path": "examples/homelab-local-only.json",
+      "heading": "homelab-local-only.json",
+      "parentHeading": "examples",
+      "kind": "example",
+      "text": "{\n  \"schemaVersion\": 2,\n  \"defaultCooldownMs\": 60000,\n  \"cooldownOn503\": true,\n  \"cooldown503Ms\": 30000,\n  \"maxEvents\": 80,\n  \"providers\": [],\n  \"localFallback\": {\n    \"enabled\": true,\n    \"baseUrl\": \"http://127.0.0.1:11434/v1\",\n    \"model\": \"qwen2.5:7b\"\n  },\n  \"lanes\": [\n    {\n      \"id\": \"local\",\n      \"label\": \"Homelab Local\",\n      \"isDefault\": true,\n      \"aliases\": [\"default\", \"ollama\"],\n      \"models\": [],\n      \"strategy\": \"priority\",\n      \"onExhausted\": \"fallback_local\",\n      \"capabilityPolicy\": \"best-effort\",\n      \"timeoutMs\": 180000\n    }\n  ],\n  \"taskRules\": []\n}",
+      "sha256": "6eaef8004521f6567ef710794fc6b59dea0ca75e08422917b9a695956ab63b61"
+    },
+    {
+      "chunkId": "README.md#30-second-quickstart#code-1",
+      "path": "README.md",
+      "heading": "30-Second Quickstart (bash)",
+      "parentHeading": "30-Second Quickstart",
+      "kind": "code",
+      "text": "```bash\ngit clone https://github.com/Floating4-ai/subswitch\ncd subswitch && cp .env.example .env   # add at least one provider key\nnode src/server.mjs                    # no npm install required\n\n# In another terminal (or via Docker: ghcr.io/floating4-ai/subswitch:latest)\ncurl http://localhost:8787/v1/chat/completions \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}'\n```",
+      "sha256": "45c44238d856567b98048baecb94af7dfad459726868bec8eea16f5f1fc19afc"
+    },
+    {
+      "chunkId": "README.md#30-second-quickstart#code-2",
+      "path": "README.md",
+      "heading": "30-Second Quickstart (text)",
+      "parentHeading": "30-Second Quickstart",
+      "kind": "code",
+      "text": "```text\n  Your Apps (chat, coding agents, n8n, Paperless-AI, ...)\n                         │\n              OpenAI /v1/chat/completions\n              (path, x-switch-lane, or model=<lane>)\n                         ▼\n               ┌───────────────────┐\n               │    SUB/SWITCH     │◄── Web Dashboard & Call Inspector\n               │  (Node >= 20)     │    Shared Cooldowns · Alerts\n               └───────────────────┘\n                │        │        │\n                ▼        ▼        ▼\n             Gemini    Groq   Cloudflare / OpenRouter / OpenAI / Custom\n                         │\n                         ▼ (optional)\n                    Local Ollama\n```",
+      "sha256": "df2d24203954894f233973ebd93114eb212cf3bde1c9ecd1435f8e7f17b5ccc0"
+    },
+    {
+      "chunkId": "README.md#cli-diagnostics-observability#part-1",
+      "path": "README.md",
+      "heading": "CLI, Diagnostics & Observability",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "- **Bootstrap a starter config:** Run `node src/server.mjs --init <preset>` (`coding-agent-dual-cloud`, `chat-cloud-plus-ollama`, or `homelab-local-only` under `examples/`; add `--force` to overwrite).\n- **Validate config & trust boundary:** Run `node src/server.mjs --check` to verify `data/config.json`, provider secrets, tool-ledger limits, guardrail warnings, and the trust-boundary report without starting the server.\n- **Verify hash-chained audit log:** Run `node src/server.mjs --verify-audit [path] [--json]` (exits `0` valid, `1` tampered/broken, `2` unreadable/corrupt).\n- **Replay captured routing logs:** Run `node src/server.mjs --replay <captured.jsonl>` to dry-run historical requests against your current config (see `tests/golden/`).\n- **Continuity heuristic (CPR & CLO):** Failover requests compute a structural lexical-overlap CPR heuristic and measured failover latency overhead (CLO); see [docs/continuity-heuristic.md](docs/continuity-heuristic.md).\n- **Determinism & replay:** Every routing decision is falsifiable offline via `--replay --json`; see [docs/determinism.md](docs/determinism.md) and [docs/comparison.md](docs/comparison.md).\n- **Open Responses API (`POST /v1/responses`):** Supported surface and intentional stateless deviations are documented in [docs/responses-deviations.md](docs/responses-deviations.md).\n- **Safe config reloads:** Dashboard edits write atomically (temp-file rename) and hot-reload without clearing active provider cooldowns.\n- **v3.1 Dashboard (`Live`, `Routes`, `Connect`, `⚙ System`):** Pinned health/cooldown bar, drag-and-drop & keyboard route target reordering with semantic Save diff (persisting directly via flat `POST /api/config`, plus auth-gated `GET /api/config`), inline Advanced route policy controls (`continuityPolicy`, `sessionAffinity`, `maxAttempts`, cost rails), 15-minute inline SVG latency sparklines, 10-second Undo toast for clearing cooldowns in `System → Health`, one-click client snippet tabs (`OpenAI SDK Python/No",
+      "sha256": "230b119e103cb698fde8753d811ec5b07e37903bbadb69587096bbf744e95014"
+    },
+    {
+      "chunkId": "README.md#cli-diagnostics-observability#part-2",
+      "path": "README.md",
+      "heading": "CLI, Diagnostics & Observability",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "de`, `curl`, coding agents, Home Assistant), slide-over **Request Inspector** (`explainRequest` summary + Timeline/Headers/Bodies/Trace wired from Monitor `Inspect` buttons), admission queue stats, tool-call **Ledger** (`Orphans only` filter + manual resolve), and **Verify chain** audit check. Legacy `<div class=\"container\">` dashboard markup coexists with the v3 overlay (differentiated via the **Full Config** modal button for providers, API keys, SMTP alerts, and patch rules).\n- **Quota-aware cooldowns & caller attribution:** Daily/per-day quota 429s (`RPD`/`TPD`, `per day`, `daily limit`) classify as `QUOTA_EXHAUSTED` (`quotaWindow: 'daily'`) with configurable `quotaCooldownMs` fallback (default `1h`) and `maxQuotaCooldownMs` cap (default `24h`) when honoring `Retry-After` / `retryDelay`, while transient/per-minute `RATE_LIMIT` errors preserve the 1s–1h cap with 0–15% positive jitter. Shared-lane `rate_limit` and `failover` events include a lightweight, sanitized caller label (`x-switch-client` header first, falling back to safe `User-Agent` prefix — zero IP/body inspection).\n- **Pre-first-chunk streaming failover & tool safety:** On SSE streams (`stream: true`), failover occurs only before the first chunk commits. Parallel `tool_calls[].index` collisions are canonicalized with bounded windows, and optional `toolPolicy` schemas fail closed with `MALFORMED_TOOL_ARGS`. Streaming tool-call requests without a client `Idempotency-Key` emit an SSE tail `event: idempotency_token` (`data: {\"token\":\"<sha256>\"}`); non-streaming requests return `x-switch-idempotency-token`.\n- **Admission control & lifecycle:** Global, stream/non-stream, and per-channel concurrency caps with bounded FIFO wait queue, `529` shedding (`Retry-After` + `x-switch-shed: true`), `/health/liveness` vs. `/health/ready` split, and `SIGTERM`/`SIGINT` graceful drain. Config precedence: explicit env vars (`MAX_IN_FLIGHT_*`, `MAX_QUEUE_*`) override `data/config.json`'s `admission` block, which overrides def",
+      "sha256": "db74ea940ff09d13a03e4d8c48423e721fe71362192bd681dfb893ab65a8fcef"
+    },
+    {
+      "chunkId": "README.md#cli-diagnostics-observability#part-3",
+      "path": "README.md",
+      "heading": "CLI, Diagnostics & Observability",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "aults.\n- **Response headers:** `/v1/chat/completions` exposes `x-switch-request-id`, `x-switch-matched-by`, `x-switch-provider`, `x-switch-model-used`, `x-switch-fallback`, `x-switch-chain-index`, `x-switch-degraded` (`x-switch-degraded-reason`), `x-switch-continuity` (`x-switch-continuity-reason`), `x-switch-lineage` (`x-switch-lineage-source`), `x-switch-idempotency-token`, `x-switch-deduped-tool-results`, `x-switch-affinity`, `x-switch-trace-id`, `x-switch-ttft-ms`, and `x-switch-shed` (included in `Access-Control-Expose-Headers`).\n- **Debug & observability endpoints:** `GET /api/config` (auth-gated), `POST /api/config` (accepts flat or wrapped `{ config: { ... } }` payloads), `POST /api/debug/route` (includes estimated `costPreview` and `explanationText`), `POST /api/debug/test-target` (primary target probe, 7-class error taxonomy; legacy `POST /api/test-model` is deprecated but remains functional), `GET /api/debug/trace/:traceId`, `GET /api/tool-calls` (+ `POST /api/ledger/resolve`), `GET /api/audit/verify`, and zero-SDK OTLP/HTTP JSON export (`GENAI_SEMCONV_REV = 2026-12`).\n- **Structured JSONL logs:** Set `LOG_FORMAT=jsonl` in `.env` (or the environment) for redacted structured log lines including per-attempt failover history (`attempts[]`).\n- **Tests:** Run `npm test` (uses Node's built-in `node --test` runner; **248 tests**).",
+      "sha256": "7c45459369a11190bd7a72679dbace5c0815e2ff1c964dcbce3a0353186f708c"
+    },
+    {
+      "chunkId": "README.md#client-setup-guides-version-scoped",
+      "path": "README.md",
+      "heading": "Client Setup Guides (Version-Scoped)",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "- **Cline (v3.x):** Provider = **`OpenAI Compatible`** (not \"OpenAI\"); Base URL = `http://<host>:8787/v1` (no `/chat/completions`).\n- **n8n (v2.x / OpenAI Chat Model node v1.3):** Credential = **`OpenAI`**; keep **`/v1`** in Base URL; toggle **`Use Responses API` OFF**.\n- **Paperless-AI (v4.x):** Provider = **`custom`** (`AI_PROVIDER=custom`); Base URL = `http://<host>:8787/v1`; keep embeddings local/Ollama.\n- **Generic OpenAI-compatible:** Base URL = `http://<host>:8787/v1`, API key = your `PROXY_API_KEY` (or any non-empty placeholder if auth is off), Model = your lane ID or alias.",
+      "sha256": "0027fdcc7865cd0eb3e37c7fc85dd347cc1232c550b5950ce6040e43eed8f827"
+    },
+    {
+      "chunkId": "README.md#community-policies",
+      "path": "README.md",
+      "heading": "Community & Policies",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "- **Discord:** [Help and discussion](https://discord.gg/WhPy2grm7)\n- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)\n- **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)\n- **Security Policy:** [SECURITY.md](SECURITY.md)\n- **Accessibility:** [ACCESSIBILITY.md](ACCESSIBILITY.md)",
+      "sha256": "1da74f77c00c74fef67fe3645fa38e52659bdda129dfcfbfb30d687248d7e453"
+    },
+    {
+      "chunkId": "README.md#configuration-auth",
+      "path": "README.md",
+      "heading": "Configuration & Auth",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "- Secrets live in `.env` (see `.env.example`).\n- Lanes, providers, cooldowns, and alert settings live in `data/config.json` and can be edited live in the dashboard (**Configure**).\n- `PROXY_API_KEY` (optional Bearer token for `/v1/*`) and `ADMIN_PASSWORD` (optional Basic auth for the dashboard and `/api/*`) are off by default for trusted LANs or reverse proxies.",
+      "sha256": "271466e8efa17ff872ba7e4d411616eb6836e1e196be64fcb7d7f68df5f719b0"
+    },
+    {
+      "chunkId": "README.md#documentation-grounded-configuration-assistant-v4-1-1#part-1",
+      "path": "README.md",
+      "heading": "Documentation-Grounded Configuration Assistant (v4.1.1)",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "SUB/SWITCH includes an **opt-in**, zero-dependency documentation assistant powered by a deterministic build-time index (`docs/index.json`), lexical BM25 retrieval (`src/docs_search.mjs`), and bounded read-only live-state tools (`src/assistant_state.mjs`)—no database, no vector store, no embeddings, and no new credentials.\n\n![SUB/SWITCH Documentation-Grounded Assistant](docs/assistant_2320ae23.gif)",
+      "sha256": "d8ef4b3a7c4eed02b2af00cebfcf0a13b3a6efae62b89f44554c6f79b3bbfdfd"
+    },
+    {
+      "chunkId": "README.md#documentation-grounded-configuration-assistant-v4-1-1#part-2",
+      "path": "README.md",
+      "heading": "Documentation-Grounded Configuration Assistant (v4.1.1)",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "- **Offline search (always available when indexed):** `GET /api/assistant/search?q=<query>` (admin-authenticated) searches `README.md`, `docs/**/*.md` (including `docs/kb/`), and `examples/**/*.json` with zero LLM calls and synonym expansion (`expandQueryForSearch()`). Results render as cards with clickable doc links and one-click **Ask about this** triggers.\n- **0-token live-state fast path (`POST /api/assistant/state`, `POST /api/assistant/ask`):** Read-only redacted tools (`get_recent_errors`, `get_error_summary`, `get_cooldowns`, `get_config_summary`, `get_admission_stats`, `search_docs`) answer queries like `\"last 5 errors\"`, `\"total number of errors in last 24 hours\"`, `\"how many 503s\"`, `\"active cooldowns\"`, and `\"how many routes do I have configured?\"` with **0 LLM tokens**—even if the `assistant` lane is cooling, over `maxChainSpend`, or unconfigured. Raw error rows stay collapsed behind expandable `<details>`.\n- **Opt-in Q&A & config suggestions:** Add a lane with `id: \"assistant\"` (grouped under `bus: \"AI Assistant\"` when created via the dashboard's **Auto-configure** button) to unlock grounded doc synthesis (`POST /api/assistant/ask`) and patch suggestions (`POST /api/assistant/suggest-config`). Without that lane, generation endpoints return `404 assistant_not_configured`.\n- **Safe Markdown, clickable citations & doc viewer:** Responses render via a zero-dep XSS-safe Markdown renderer (`renderSafeMarkdown()` — HTML-escaped first, then fenced code blocks, inline code, **bold**, bullet lists, and clickable `[file.md#section]` chips). Clicking any chip opens the in-app doc viewer (`GET /api/assistant/doc?path=...`, allowlisted to `README.md`, `docs/*.md`, and `docs/kb/*.md`).\n- **Turn-based thread, hybrid provenance & follow-ups:** The **Assistant** popout keeps a scrollable 16-turn per-tab thread (`sessionStorage`) with per-turn provenance tags (`Live state · 0 tokens`, `Grounded docs`, `Hybrid (live + docs)`), live-state strips on troubleshooting doc quer",
+      "sha256": "c1baa9ec848022f01becafac70421bff090c5bca089be0d0b40b4ae61f489aaa"
+    },
+    {
+      "chunkId": "README.md#documentation-grounded-configuration-assistant-v4-1-1#part-3",
+      "path": "README.md",
+      "heading": "Documentation-Grounded Configuration Assistant (v4.1.1)",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "ies, and contextual follow-up chips (`Open troubleshooting.md`, `Count by lane`, `Filter to 503 only`, `Show raw rows`).\n- **Citation verification & graceful degradation:** Every bracketed `[chunkId]` is checked against the retrieved chunk set via `src/citation_check.mjs` (with canonical ID matching and `#part-N` prefix resolution). Unverified answers expose a specific `unverifiedReason` tooltip/note; upstream failures degrade cleanly to `search_only` and disable **Apply**.\n- **Safe config mutations:** Auto-configure, **Suggest Config**, **Undo**, and **Remove Assistant lane** all dry-run through `POST /api/config/validate` (with an LCS diff) and save strictly via `POST /api/config` (`validateConfig()`-gated).\n- **Header popout & pre-populated KB:** Open the **Assistant** drawer from the top header (next to **Full Config** and **Test Models**) or from degraded status banners. Pre-populated guides live under `docs/kb/` (`internal-tools.md`, `edge-case-tooling.md`, and `integrations.md` covering Ollama, n8n, Node-RED, Dify, Cline, Open WebUI, Home Assistant, and more).\n- **Rebuild the index:** Run `node scripts/build-docs-index.mjs` after editing docs; outputs omit timestamps and normalize LF line endings for byte-identical SHA-256 verification.",
+      "sha256": "544b9d833c88b63452c338cb7d8555852d6293d59e99a67a9b6e8f7371ab2231"
+    },
+    {
+      "chunkId": "README.md#how-it-compares",
+      "path": "README.md",
+      "heading": "How It Compares",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "| Proxy | Dependencies | Database required | Runtime / RAM | Telemetry | Streaming failover | Local Ollama fallback |\n| --- | --- | --- | --- | --- | --- | --- |\n| **SUB/SWITCH** | None (`node_modules/`-free) | No (JSON files) | Node.js >= 20 | None (update check off by default) | Pre-first-chunk only | Optional, capability-aware |\n| **LiteLLM** | Python package tree | Postgres (for UI/virtual keys/spend logs) | Python + Postgres stack (higher footprint) | Opt-in callbacks/integrations | Yes | Supported via model list |\n| **Portkey Gateway** | npm/Bun packages | No (stateless gateway) | Node.js / Workers / Docker | Optional (managed/logging) | Yes (fallback/retry config) | Supported |\n| **OmniRoute** | npm packages | Built-in persistence / encrypted store | Node.js / Docker / Electron | Local dashboard & analytics | Yes (circuit breakers + fallback) | Supported |\n| **FreeLLMAPI** | Desktop/app runtime | Local encrypted key store | Desktop/local app | Local usage analytics | Automatic fallback | Supported |\n\n*Table compares default self-hosted architectures; verify each project's docs for the latest feature flags and RAM numbers.*",
+      "sha256": "0fb1dffee20099f82cf6f090dca4ba10f8762ca0fc55dba5a7142d6ff36007b8"
+    },
+    {
+      "chunkId": "README.md#key-features",
+      "path": "README.md",
+      "heading": "Key Features",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "- **Zero external npm dependencies** — runs on built-in Node.js APIs only. No `npm install`.\n- **Strictly OpenAI-compatible** — exposes `/v1/chat/completions` and `/v1/models`.\n- **Named routing lanes** — route requests via:\n  1. URL path: `/v1/lanes/<id>/chat/completions`\n  2. Header: `x-switch-lane: <id>`\n  3. Request body fallback: `\"model\": \"<lane-id-or-alias>\"`\n  4. Optional fallback **`taskRules`** in your local `data/config.json` (empty by default — case-insensitive substring rules for apps that cannot send custom headers)\n  5. Default lane on plain `/v1/chat/completions`\n- **Global cooldowns** — tracks `429` / quota cooldowns across lanes by `baseUrl|model` and persists them across restarts.\n- **Per-lane policies** — Priority, Round-Robin, or Auto stress rotation; `capabilityPolicy` (`strict` or `best-effort`); `503 + Retry-After` or optional local Ollama fallback; custom timeouts and output cleanup.\n- **Live dashboard** — provider color coding, grouped lane headers, **Connect an App** copy-card, Call Inspector (**Save as Test Preset**, **Copy as `curl`**, **Export JSONL**), built-in protocol diagnostics, model discovery (including Ollama `/api/show`), and optional SMTP alerts.\n- **Zero telemetry** — no phone-home tracking. An optional update checker is **off by default**.\n- **Optional Ollama** — local Ollama is never required. Keep embeddings pointed directly at Ollama or your client app's local embedder (split-brain).\n\n![SUB/SWITCH v3.1.0 Dashboard Screenshot](docs/dashboard.png)",
+      "sha256": "cf499a35e577f3bad36aca821fbd72193978beee9e7f95d6006dfaaf851b65a7"
+    },
+    {
+      "chunkId": "README.md#non-goals-trust-boundary",
+      "path": "README.md",
+      "heading": "Non-Goals & Trust Boundary",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "- **No external dependencies or persistence stacks** — no `node_modules/`, databases, Redis, SQLite, vector stores, embeddings, or billing/multi-tenancy.\n- **No tool-call execution ledger or exactly-once side-effect guarantee** — `SUB/SWITCH` maintains an observation and deduplication ledger (scoped by conversation lineage and `tool_call_id`, with optional JSONL persistence and manual reconciliation) to reduce duplicate re-emission and history noise; execution, cancellation, and side-effect idempotency remain in the client or agent runtime.\n- **No hot-path LLM calls** — routing, capability checks, and error classification are deterministic, pure Node.js logic.",
+      "sha256": "86ac5c2a052a9bf87034da2770e2831586037520e8ba874919c9e254d026b18d"
+    },
+    {
+      "chunkId": "README.md#option-1-docker-compose-recommended",
+      "path": "README.md",
+      "heading": "Option 1: Docker Compose (Recommended)",
+      "parentHeading": "Quick Start",
+      "kind": "heading",
+      "text": "Copy `docker-compose.example.yml` to `docker-compose.yml` and `.env.example` to `.env`, add your provider API keys, and start:",
+      "sha256": "39ca46c4ef2bdb0eda1298ed2367fd25adbdb194e678ce640de20144b817c638"
+    },
+    {
+      "chunkId": "README.md#option-1-docker-compose-recommended-2",
+      "path": "README.md",
+      "heading": "Option 1: Docker Compose (Recommended)",
+      "parentHeading": "Quick Start",
+      "kind": "heading",
+      "text": "The container image is published to `ghcr.io/floating4-ai/subswitch:latest` (uncomment `build: .` in `docker-compose.yml` to build locally).\n\nOr run directly with `docker run`:",
+      "sha256": "e268fde37410d9e6eddeb3e8c109b253abb6daec8b03c24896109f278d765d2d"
+    },
+    {
+      "chunkId": "README.md#option-1-docker-compose-recommended#code-3",
+      "path": "README.md",
+      "heading": "Option 1: Docker Compose (Recommended) (bash)",
+      "parentHeading": "Option 1: Docker Compose (Recommended)",
+      "kind": "code",
+      "text": "```bash\ncp .env.example .env\ncp docker-compose.example.yml docker-compose.yml\ndocker compose up -d\n```",
+      "sha256": "20d9d809cdbd206a49ac7f28f46e9542c5809e9d3a250460ea69f9940f978d77"
+    },
+    {
+      "chunkId": "README.md#option-1-docker-compose-recommended#code-4",
+      "path": "README.md",
+      "heading": "Option 1: Docker Compose (Recommended) (bash)",
+      "parentHeading": "Option 1: Docker Compose (Recommended)",
+      "kind": "code",
+      "text": "```bash\ndocker run -d -p 8787:8787 --env-file .env -v ./data:/app/data ghcr.io/floating4-ai/subswitch:latest\n```",
+      "sha256": "debd22c2edc6f5616471dc1cdbb3112a39cd1e3f226f47baba168b2be00cd49c"
+    },
+    {
+      "chunkId": "README.md#option-2-no-docker-node-20-no-npm-install-needed#code-5",
+      "path": "README.md",
+      "heading": "Option 2: No-Docker (Node >= 20, no npm install needed) (bash)",
+      "parentHeading": "Option 2: No-Docker (Node >= 20, no npm install needed)",
+      "kind": "code",
+      "text": "```bash\ngit clone https://github.com/Floating4-ai/subswitch\ncp .env.example .env\nnode src/server.mjs\n```",
+      "sha256": "3a14c9ca413c50a264e25c20dff516900d79d73c85752ea6e3e9c0b6a583cc80"
+    },
+    {
+      "chunkId": "README.md#option-3-proxmox-lxc-systemd-zero-docker",
+      "path": "README.md",
+      "heading": "Option 3: Proxmox LXC + systemd (zero Docker)",
+      "parentHeading": "Quick Start",
+      "kind": "heading",
+      "text": "On a Debian/Ubuntu LXC with Node.js >= 20 installed, review and run `install-subswitch-lxc.sh` as root:",
+      "sha256": "6942bef41efc70ff469c8b2d3e68309a678eb99ee1c003621e4a7c6a33afe5f8"
+    },
+    {
+      "chunkId": "README.md#option-3-proxmox-lxc-systemd-zero-docker-2",
+      "path": "README.md",
+      "heading": "Option 3: Proxmox LXC + systemd (zero Docker)",
+      "parentHeading": "Quick Start",
+      "kind": "heading",
+      "text": "It creates an unprivileged `subswitch` system user, installs the repo under `/opt/subswitch`, and configures a hardened `/etc/systemd/system/subswitch.service` (`ProtectSystem=strict`, `ReadWritePaths=/opt/subswitch/data`, `NoNewPrivileges=true`).",
+      "sha256": "c92965b4943da2a141af6c223af101277b451e291031c09a3d05eda5631f3253"
+    },
+    {
+      "chunkId": "README.md#option-3-proxmox-lxc-systemd-zero-docker#code-6",
+      "path": "README.md",
+      "heading": "Option 3: Proxmox LXC + systemd (zero Docker) (bash)",
+      "parentHeading": "Option 3: Proxmox LXC + systemd (zero Docker)",
+      "kind": "code",
+      "text": "```bash\nbash install-subswitch-lxc.sh\n```",
+      "sha256": "43d3fba68c408d8ac4b6f3c5faeea287556f0d5dfa734dd19b7d36a0d6433d58"
+    },
+    {
+      "chunkId": "README.md#optional-update-checker",
+      "path": "README.md",
+      "heading": "Optional Update Checker",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "Update checking is **off by default** and sends zero telemetry or instance IDs. When enabled, it polls once every 24 hours with a 5s timeout and fails silently when offline:",
+      "sha256": "2e6240e6adda6b7f8b5204f711feaf08ef851b351b4a120ff6f72d1ecacee287"
+    },
+    {
+      "chunkId": "README.md#optional-update-checker-2",
+      "path": "README.md",
+      "heading": "Optional Update Checker",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "When a newer version is available, a subtle **`Update available: vX.Y.Z`** pill appears in the dashboard header.",
+      "sha256": "88bbbd132569e864f8543bffd3299266a8b63f09fe2fd30669805269d16d51c8"
+    },
+    {
+      "chunkId": "README.md#optional-update-checker#code-7",
+      "path": "README.md",
+      "heading": "Optional Update Checker (env)",
+      "parentHeading": "Optional Update Checker",
+      "kind": "code",
+      "text": "```env\nSUBSWITCH_UPDATE_CHECK=true\nSUBSWITCH_UPDATE_URL=<your-github-releases-latest-or-version-json-url>\n```",
+      "sha256": "663260b81511f1667cf14c9215add583c429c34db01844ff829222b8bfd3f658"
+    },
+    {
+      "chunkId": "README.md#sub-switch",
+      "path": "README.md",
+      "heading": "SUB/SWITCH",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "**The only deterministic, replayable failover proxy.** Every other gateway asserts; SUB/SWITCH proves.\n\nPool your free-tier Gemini, Groq, OpenRouter, and Ollama keys behind one OpenAI-compatible endpoint. Survive `429`s without touching your client code.\n\nZero-dependency (**Node >= 20**, **Node >= 22 recommended** — Node 20 is EOL; **no `node_modules/`**), MIT-licensed LLM failover proxy and routing switchboard with zero database and zero telemetry.\n\n> **Note:** Not affiliated with the `subswitch` npm package by `dean0x` (subscription-routing proxy for Claude Code/Codex).\n\n![SUB/SWITCH failover demo](docs/demo.gif)",
+      "sha256": "b5515bc94b7bc7216040dd973b5827d1c70fe0f2c8e3123f4366ff37e54954c1"
+    },
+    {
+      "chunkId": "README.md#works-great-with",
+      "path": "README.md",
+      "heading": "Works Great With",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "- **Chat & Research:** Open WebUI, LibreChat, Open Notebook, `aichat`, AnythingLLM, LobeChat, Cherry Studio, Jan, Chatbox, Big-AGI, Msty, ChatALL.\n- **Coding Agents:** Cline, Roo Code, Continue.dev, Aider, Tabby, Twinny, Zed, JetBrains AI Assistant, Sourcegraph Cody (self-hosted). *(Cursor and Windsurf also work with custom OpenAI-compatible endpoints, though cloud-routed setups require a public HTTPS URL.)*\n- **Automation, Smart Home & Search:** n8n, Dify, Langflow, Activepieces, Windmill, Node-RED, Home Assistant (Extended OpenAI Conversation), Perplexica.\n- **Personal Assistants & Knowledge:** OpenClaw, nanobot, Obsidian (Copilot / Smart Connections), Logseq, Joplin, Trilium Notes.\n- **Background Triage & Tagging:** Paperless-AI, Paperless-GPT, Karakeep (Hoarder), Linkwarden, Wallabag, FreshRSS / Miniflux AI summarizers, Immich / PhotoPrism captioners, Docling / Unstructured / Marker pipelines.",
+      "sha256": "d86a75ae6ec096a013f549ee960ef32db3aadf6534e0126aa8b641c0247c37c6"
+    }
+  ]
+}

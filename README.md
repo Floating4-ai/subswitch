@@ -110,6 +110,22 @@ It creates an unprivileged `subswitch` system user, installs the repo under `/op
 - **No tool-call execution ledger or exactly-once side-effect guarantee** — `SUB/SWITCH` maintains an observation and deduplication ledger (scoped by conversation lineage and `tool_call_id`, with optional JSONL persistence and manual reconciliation) to reduce duplicate re-emission and history noise; execution, cancellation, and side-effect idempotency remain in the client or agent runtime.
 - **No hot-path LLM calls** — routing, capability checks, and error classification are deterministic, pure Node.js logic.
 
+## Documentation-Grounded Configuration Assistant (v4.1.1)
+
+SUB/SWITCH includes an **opt-in**, zero-dependency documentation assistant powered by a deterministic build-time index (`docs/index.json`), lexical BM25 retrieval (`src/docs_search.mjs`), and bounded read-only live-state tools (`src/assistant_state.mjs`)—no database, no vector store, no embeddings, and no new credentials.
+
+![SUB/SWITCH Documentation-Grounded Assistant](docs/assistant_2320ae23.gif)
+
+- **Offline search (always available when indexed):** `GET /api/assistant/search?q=<query>` (admin-authenticated) searches `README.md`, `docs/**/*.md` (including `docs/kb/`), and `examples/**/*.json` with zero LLM calls and synonym expansion (`expandQueryForSearch()`). Results render as cards with clickable doc links and one-click **Ask about this** triggers.
+- **0-token live-state fast path (`POST /api/assistant/state`, `POST /api/assistant/ask`):** Read-only redacted tools (`get_recent_errors`, `get_error_summary`, `get_cooldowns`, `get_config_summary`, `get_admission_stats`, `search_docs`) answer queries like `"last 5 errors"`, `"total number of errors in last 24 hours"`, `"how many 503s"`, `"active cooldowns"`, and `"how many routes do I have configured?"` with **0 LLM tokens**—even if the `assistant` lane is cooling, over `maxChainSpend`, or unconfigured. Raw error rows stay collapsed behind expandable `<details>`.
+- **Opt-in Q&A & config suggestions:** Add a lane with `id: "assistant"` (grouped under `bus: "AI Assistant"` when created via the dashboard's **Auto-configure** button) to unlock grounded doc synthesis (`POST /api/assistant/ask`) and patch suggestions (`POST /api/assistant/suggest-config`). Without that lane, generation endpoints return `404 assistant_not_configured`.
+- **Safe Markdown, clickable citations & doc viewer:** Responses render via a zero-dep XSS-safe Markdown renderer (`renderSafeMarkdown()` — HTML-escaped first, then fenced code blocks, inline code, **bold**, bullet lists, and clickable `[file.md#section]` chips). Clicking any chip opens the in-app doc viewer (`GET /api/assistant/doc?path=...`, allowlisted to `README.md`, `docs/*.md`, and `docs/kb/*.md`).
+- **Turn-based thread, hybrid provenance & follow-ups:** The **Assistant** popout keeps a scrollable 16-turn per-tab thread (`sessionStorage`) with per-turn provenance tags (`Live state · 0 tokens`, `Grounded docs`, `Hybrid (live + docs)`), live-state strips on troubleshooting doc queries, and contextual follow-up chips (`Open troubleshooting.md`, `Count by lane`, `Filter to 503 only`, `Show raw rows`).
+- **Citation verification & graceful degradation:** Every bracketed `[chunkId]` is checked against the retrieved chunk set via `src/citation_check.mjs` (with canonical ID matching and `#part-N` prefix resolution). Unverified answers expose a specific `unverifiedReason` tooltip/note; upstream failures degrade cleanly to `search_only` and disable **Apply**.
+- **Safe config mutations:** Auto-configure, **Suggest Config**, **Undo**, and **Remove Assistant lane** all dry-run through `POST /api/config/validate` (with an LCS diff) and save strictly via `POST /api/config` (`validateConfig()`-gated).
+- **Header popout & pre-populated KB:** Open the **Assistant** drawer from the top header (next to **Full Config** and **Test Models**) or from degraded status banners. Pre-populated guides live under `docs/kb/` (`internal-tools.md`, `edge-case-tooling.md`, and `integrations.md` covering Ollama, n8n, Node-RED, Dify, Cline, Open WebUI, Home Assistant, and more).
+- **Rebuild the index:** Run `node scripts/build-docs-index.mjs` after editing docs; outputs omit timestamps and normalize LF line endings for byte-identical SHA-256 verification.
+
 ## CLI, Diagnostics & Observability
 - **Bootstrap a starter config:** Run `node src/server.mjs --init <preset>` (`coding-agent-dual-cloud`, `chat-cloud-plus-ollama`, or `homelab-local-only` under `examples/`; add `--force` to overwrite).
 - **Validate config & trust boundary:** Run `node src/server.mjs --check` to verify `data/config.json`, provider secrets, tool-ledger limits, guardrail warnings, and the trust-boundary report without starting the server.
@@ -126,7 +142,7 @@ It creates an unprivileged `subswitch` system user, installs the repo under `/op
 - **Response headers:** `/v1/chat/completions` exposes `x-switch-request-id`, `x-switch-matched-by`, `x-switch-provider`, `x-switch-model-used`, `x-switch-fallback`, `x-switch-chain-index`, `x-switch-degraded` (`x-switch-degraded-reason`), `x-switch-continuity` (`x-switch-continuity-reason`), `x-switch-lineage` (`x-switch-lineage-source`), `x-switch-idempotency-token`, `x-switch-deduped-tool-results`, `x-switch-affinity`, `x-switch-trace-id`, `x-switch-ttft-ms`, and `x-switch-shed` (included in `Access-Control-Expose-Headers`).
 - **Debug & observability endpoints:** `GET /api/config` (auth-gated), `POST /api/config` (accepts flat or wrapped `{ config: { ... } }` payloads), `POST /api/debug/route` (includes estimated `costPreview` and `explanationText`), `POST /api/debug/test-target` (primary target probe, 7-class error taxonomy; legacy `POST /api/test-model` is deprecated but remains functional), `GET /api/debug/trace/:traceId`, `GET /api/tool-calls` (+ `POST /api/ledger/resolve`), `GET /api/audit/verify`, and zero-SDK OTLP/HTTP JSON export (`GENAI_SEMCONV_REV = 2026-12`).
 - **Structured JSONL logs:** Set `LOG_FORMAT=jsonl` in `.env` (or the environment) for redacted structured log lines including per-attempt failover history (`attempts[]`).
-- **Tests:** Run `npm test` (uses Node's built-in `node --test` runner; **105/105 passing**).
+- **Tests:** Run `npm test` (uses Node's built-in `node --test` runner; **248 tests**).
 
 ## Works Great With
 
@@ -159,7 +175,7 @@ SUBSWITCH_UPDATE_URL=<your-github-releases-latest-or-version-json-url>
 When a newer version is available, a subtle **`Update available: vX.Y.Z`** pill appears in the dashboard header.
 
 ## Community & Policies
-- **Discord:** [Help and discussion](https://discord.gg/ESSvUSUjd)
+- **Discord:** [Help and discussion](https://discord.gg/WhPy2grm7)
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - **Security Policy:** [SECURITY.md](SECURITY.md)

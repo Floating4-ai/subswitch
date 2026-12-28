@@ -1,5 +1,8 @@
 import http from 'node:http';
 import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import {
   sendSmtpEmail,
@@ -39,6 +42,24 @@ import { createStatusMonitor } from './status_monitor.mjs';
 import { evaluateCascadeResponse } from './cascade.mjs';
 import { evaluatePolicy } from './policy.mjs';
 import { computeHistogram, computeCacheEconomics as computeRollingCacheEconomics, buildExploreTable, DEFAULT_LATENCY_BUCKETS_MS } from './explore.mjs';
+import { searchDocs } from './docs_search.mjs';
+import {
+  buildAskMessages,
+  buildSuggestConfigMessages,
+  shapeAskResponse,
+  applyScopedConfigPatch,
+  renderJsonDiff,
+} from './assistant.mjs';
+import {
+  getRecentErrors,
+  getErrorSummary,
+  formatCompactErrorRow,
+  getCooldowns,
+  getConfigSummary,
+  getAdmissionStats,
+  searchDocsTool,
+  classifyOperatorQuery,
+} from './assistant_state.mjs';
 import {
   anthropicRequestToOpenAI,
   openAIResponseToAnthropic,
@@ -56,7 +77,7 @@ import {
   createChatToResponsesStreamTranslator,
 } from './responses_ir.mjs';
 
-const APP_VERSION = '3.9.0';
+const APP_VERSION = '4.1.1';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -825,6 +846,21 @@ export function createSwitchProxy({
 }) {
   let config = normalizeConfig(initialConfig);
   const secrets = { ...initialSecrets };
+  const docsIndexPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'index.json');
+  let docsIndexCache = { mtimeMs: -1, index: null };
+  function loadDocsIndex() {
+    try {
+      const st = fs.statSync(docsIndexPath);
+      if (docsIndexCache.index && docsIndexCache.mtimeMs === st.mtimeMs) {
+        return docsIndexCache.index;
+      }
+      const parsed = JSON.parse(fs.readFileSync(docsIndexPath, 'utf8'));
+      docsIndexCache = { mtimeMs: st.mtimeMs, index: parsed };
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
   let activeProxyKey = String(proxyApiKey || secrets.PROXY_API_KEY || '').trim();
   let activeAdminPass = String(adminPassword || secrets.ADMIN_PASSWORD || '').trim();
 
@@ -2248,6 +2284,31 @@ export function createSwitchProxy({
       providerStatus: statusMonitor.getSnapshot(),
       catalogProvenance: config.catalogProvenance || null,
       canaryStatus: canaryState.targets || {},
+      assistant: (() => {
+        const lanesArr = Array.isArray(config.lanes) ? config.lanes : [];
+        const providersArr = Array.isArray(config.providers) ? config.providers : [];
+        const firstActiveModel = (() => {
+          for (const lane of lanesArr) {
+            if (Array.isArray(lane?.models)) {
+              const found = lane.models.find((m) => typeof m === 'string' && m.trim().length > 0);
+              if (found) return found.trim();
+            }
+          }
+          return '';
+        })();
+        const configuredModels = lanesArr.reduce((acc, l) => acc + (Array.isArray(l?.models) ? l.models.filter((m) => typeof m === 'string' && m.trim().length > 0).length : 0), 0);
+        const validationOk = (() => {
+          try { return validateConfig(config, { env: secrets }).ok; } catch { return false; }
+        })();
+        return {
+          configured: lanesArr.some((l) => String(l?.id || '').toLowerCase() === 'assistant'),
+          docsIndexAvailable: Boolean(loadDocsIndex()),
+          validationOk,
+          configuredProviders: providersArr.length,
+          configuredModels,
+          firstActiveModel,
+        };
+      })(),
       recentEvents,
     };
   }
@@ -5222,6 +5283,26 @@ export function createSwitchProxy({
       await handleSaveConfig(req, res);
       return;
     }
+    if (req.method === 'POST' && urlPath === '/api/config/validate') {
+      const raw = await readRequestBody(req);
+      let input = {};
+      try { input = JSON.parse(raw || '{}'); } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+        return;
+      }
+      const candidate = (input && typeof input === 'object' && input.config && typeof input.config === 'object')
+        ? input.config
+        : input;
+      const validation = validateConfig(candidate, { env: secrets });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: validation.ok,
+        validation,
+        diff: renderJsonDiff(config, candidate),
+      }));
+      return;
+    }
     if (req.method === 'POST' && urlPath === '/api/save-preset') {
       await handleSavePreset(req, res);
       return;
@@ -5560,6 +5641,405 @@ export function createSwitchProxy({
       return;
     }
 
+    if (req.method === 'GET' && urlPath === '/api/assistant/search') {
+      const idx = loadDocsIndex();
+      if (!idx) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'docs_index_missing', message: 'docs/index.json not found. Run scripts/build-docs-index.mjs.' }));
+        return;
+      }
+      const searchUrl = new URL(req.url || '/api/assistant/search', 'http://localhost');
+      const q = String(searchUrl.searchParams.get('q') || '').trim();
+      const limit = Math.max(1, Math.min(20, Number(searchUrl.searchParams.get('limit') || 6) || 6));
+      const hits = searchDocs(idx, q, { limit });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        query: q,
+        chunks: hits.map((c) => {
+          const cleanText = String(c.text || '').replace(/\s+/g, ' ').trim();
+          return {
+            chunkId: c.chunkId,
+            doc: c.path,
+            score: c.score,
+            heading: c.heading,
+            path: c.path,
+            snippet: cleanText.length > 220 ? `${cleanText.slice(0, 220)}…` : cleanText,
+          };
+        }),
+      }));
+      return;
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/assistant/doc') {
+      const docUrl = new URL(req.url || '/api/assistant/doc', 'http://localhost');
+      const rawRel = String(docUrl.searchParams.get('path') || '').trim().replace(/\\/g, '/');
+      const isAllowed = /^(README\.md|docs\/[A-Za-z0-9_.-]+\.md|docs\/kb\/[A-Za-z0-9_.-]+\.md)$/.test(rawRel)
+        && !rawRel.includes('..');
+      if (!isAllowed) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'disallowed_doc_path', message: 'Only README.md, docs/*.md, and docs/kb/*.md are readable.' }));
+        return;
+      }
+      const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+      const targetPath = path.resolve(repoRoot, rawRel);
+      if (!targetPath.startsWith(repoRoot + path.sep) && targetPath !== path.join(repoRoot, 'README.md')) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'disallowed_doc_path' }));
+        return;
+      }
+      try {
+        const content = fs.readFileSync(targetPath, 'utf8');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, path: rawRel, content }));
+      } catch {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'doc_not_found', path: rawRel }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/assistant/state') {
+      const raw = await readRequestBody(req);
+      let input = {};
+      try { input = JSON.parse(raw || '{}'); } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_json' }));
+        return;
+      }
+      const tool = String(input.tool || '').trim();
+      const args = (input.args && typeof input.args === 'object') ? input.args : {};
+      const healthSnap = buildHealthPayload();
+      let result = null;
+      if (tool === 'get_recent_errors') {
+        result = getRecentErrors({ events: recentEvents, ...args });
+      } else if (tool === 'get_error_summary') {
+        result = getErrorSummary({ events: recentEvents, ...args });
+      } else if (tool === 'get_cooldowns') {
+        result = getCooldowns({ lanes: healthSnap.lanes || [], ...args });
+      } else if (tool === 'get_config_summary') {
+        result = getConfigSummary({ config, ...args });
+      } else if (tool === 'get_admission_stats') {
+        result = getAdmissionStats({ admissionStats: healthSnap.admissionStats || {} });
+      } else if (tool === 'search_docs') {
+        const idx = loadDocsIndex();
+        const hits = searchDocsTool({ index: idx, query: args.query || '', k: args.k || 4 });
+        result = {
+          chunks: hits.map((c) => {
+            const cleanText = String(c.text || '').replace(/\s+/g, ' ').trim();
+            return {
+              chunkId: c.chunkId,
+              doc: c.path,
+              score: c.score,
+              heading: c.heading,
+              path: c.path,
+              snippet: cleanText.length > 220 ? `${cleanText.slice(0, 220)}…` : cleanText,
+              text: c.text,
+            };
+          }),
+          receipt: { kind: 'docs_search', tool: 'search_docs', timestamp: new Date().toISOString(), count: hits.length, redacted: true },
+        };
+      } else {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unknown_tool', allowed: ['get_recent_errors', 'get_error_summary', 'get_cooldowns', 'get_config_summary', 'get_admission_stats', 'search_docs'] }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/assistant/ask') {
+      const raw = await readRequestBody(req);
+      let input = {};
+      try { input = JSON.parse(raw || '{}'); } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_json' }));
+        return;
+      }
+      const q = String(input.query || input.question || '').trim();
+      const slots = (input.slots && typeof input.slots === 'object') ? input.slots : {};
+      const knownLaneIds = (config.lanes || []).map((l) => l.id).filter(Boolean);
+      const fastPlan = classifyOperatorQuery(q, slots, knownLaneIds);
+
+      if (fastPlan) {
+        const healthSnap = buildHealthPayload();
+        let answerText = '';
+        let receipts = [];
+        let rows = [];
+        let summary = null;
+        const nextSlots = { ...slots };
+        let followUpChips = [];
+        if (fastPlan.tool === 'get_error_summary') {
+          const out = getErrorSummary({ events: recentEvents, ...fastPlan.args });
+          rows = out.rows.map((r) => ({ ...r, compact: formatCompactErrorRow(r) }));
+          receipts = [out.receipt];
+          summary = {
+            total: out.total,
+            windowLabel: out.windowLabel,
+            byStatus: out.byStatus,
+            byLane: out.byLane,
+            byProvider: out.byProvider,
+          };
+          if (fastPlan.args.lane) nextSlots.lastLane = fastPlan.args.lane;
+          if (fastPlan.args.statusCode) nextSlots.lastStatusCode = fastPlan.args.statusCode;
+          if (rows[0]?.provider) nextSlots.lastProvider = rows[0].provider;
+          const statusLine = Object.entries(out.byStatus).map(([k, v]) => `${k}: ${v}`).join(' · ') || 'none';
+          const laneLine = Object.entries(out.byLane).map(([k, v]) => `${k}: ${v}`).join(' · ') || 'none';
+          const provLine = Object.entries(out.byProvider).map(([k, v]) => `${k}: ${v}`).join(' · ') || 'none';
+          answerText = `**Total errors (${out.windowLabel}):** ${out.total}\n- **By status:** ${statusLine}\n- **By lane:** ${laneLine}\n- **By provider:** ${provLine}`;
+          followUpChips = ['Count by lane', 'Filter to 503 only', 'Show raw rows'];
+        } else if (fastPlan.tool === 'get_recent_errors') {
+          const out = getRecentErrors({ events: recentEvents, ...fastPlan.args });
+          rows = out.rows.map((r) => ({ ...r, compact: formatCompactErrorRow(r) }));
+          receipts = [out.receipt];
+          const byStatus = {};
+          const byLane = {};
+          const byProvider = {};
+          for (const r of rows) {
+            const sk = String(r.status ?? r.errorClass ?? 'other');
+            byStatus[sk] = (byStatus[sk] || 0) + 1;
+            const lk = String(r.lane || 'unknown');
+            byLane[lk] = (byLane[lk] || 0) + 1;
+            const pk = String(r.provider || 'unknown');
+            byProvider[pk] = (byProvider[pk] || 0) + 1;
+          }
+          summary = { total: rows.length, windowLabel: 'recent', byStatus, byLane, byProvider };
+          if (fastPlan.args.lane) nextSlots.lastLane = fastPlan.args.lane;
+          if (fastPlan.args.statusCode) nextSlots.lastStatusCode = fastPlan.args.statusCode;
+          if (rows[0]?.provider) nextSlots.lastProvider = rows[0].provider;
+          answerText = rows.length === 0
+            ? 'No matching recent errors found.'
+            : rows.map((r) => `- ${r.compact}`).join('\n');
+          followUpChips = ['Count by lane', 'Filter to 503 only', 'Show raw rows'];
+        } else if (fastPlan.tool === 'get_cooldowns') {
+          const out = getCooldowns({ lanes: healthSnap.lanes || [], ...fastPlan.args });
+          rows = out.rows;
+          receipts = [out.receipt];
+          if (fastPlan.args.lane) nextSlots.lastLane = fastPlan.args.lane;
+          answerText = rows.length === 0
+            ? 'No targets are currently in cooldown.'
+            : rows.map((r) => `- **${r.lane}** · \`${r.model}\` — ${r.remainingSeconds}s remaining (${r.reason})`).join('\n');
+          followUpChips = ['Last 10 errors', 'Total errors in last 24 hours', 'Config summary'];
+        } else if (fastPlan.tool === 'get_config_summary') {
+          const out = getConfigSummary({ config, ...fastPlan.args });
+          receipts = [out.receipt];
+          const s = out.summary;
+          const laneLines = (s.lanes || []).map((l) => `- **${l.id}** (${l.bus}): ${l.modelCount} model(s) [${l.models.slice(0, 4).join(', ')}${l.modelCount > 4 ? ', …' : ''}]`);
+          answerText = `**Configured:** ${s.routeCount} route(s), ${s.providerCount} provider(s), buses: ${s.buses.join(', ') || 'none'}.\n${laneLines.join('\n')}`;
+          followUpChips = ['Active cooldowns', 'Last 10 errors', 'Admission stats'];
+        } else if (fastPlan.tool === 'get_admission_stats') {
+          const out = getAdmissionStats({ admissionStats: healthSnap.admissionStats || {} });
+          receipts = [out.receipt];
+          const st = out.stats;
+          answerText = `**In-flight:** ${st.inFlightGlobal} (stream=${st.inFlightStream}, non-stream=${st.inFlightNonStream}) · **Queue depth:** ${st.queueDepth} · **Shed count:** ${st.shedCount}`;
+          followUpChips = ['Active cooldowns', 'Last 10 errors'];
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          status: 'live_state',
+          provenance: 'live_state',
+          answer: answerText,
+          summary,
+          rows,
+          citations: [],
+          citationVerified: false,
+          unverifiedReason: null,
+          liveStateReceipts: receipts,
+          slots: nextSlots,
+          followUpChips,
+          llmTokensUsed: 0,
+        }));
+        return;
+      }
+
+      const assistantLane = (config.lanes || []).find((l) => String(l?.id || '').toLowerCase() === 'assistant');
+      if (!assistantLane) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'assistant_not_configured' }));
+        return;
+      }
+      const idx = loadDocsIndex();
+      if (!idx) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'docs_index_missing' }));
+        return;
+      }
+      const isTroubleshootQuery = /\b(503|502|504|429|404|401|cooldown|cooling|timeout|rate limit|error|errors|failing)\b/i.test(q);
+      let liveStateStrip = null;
+      const liveStateReceipts = [];
+      if (isTroubleshootQuery) {
+        const healthSnap = buildHealthPayload();
+        const cdOut = getCooldowns({ lanes: healthSnap.lanes || [] });
+        const errOut = getRecentErrors({ events: recentEvents, limit: 5 });
+        liveStateReceipts.push(cdOut.receipt, errOut.receipt);
+        liveStateStrip = {
+          coolingCount: cdOut.rows.length,
+          cooling: cdOut.rows.slice(0, 5),
+          recentErrorCount: errOut.rows.length,
+          recentErrors: errOut.rows.slice(0, 5).map((r) => ({ ...r, compact: formatCompactErrorRow(r) })),
+        };
+      }
+      const docFollowUps = isTroubleshootQuery
+        ? ['Open troubleshooting.md', 'Check live cooldowns', 'Suggest config patch']
+        : ['Check live cooldowns', 'Last 10 errors', 'Suggest config patch'];
+
+      const limit = Math.max(1, Math.min(12, Number(input.limit || 4) || 4));
+      const chunks = searchDocs(idx, q, { limit });
+      const laneRes = await executeLaneRequest(
+        assistantLane,
+        'assistantAsk',
+        { messages: buildAskMessages(q, chunks), temperature: 0.1, stream: false },
+        '',
+        { matchedBy: MATCHED_BY.LANE_PATH || 'lane_path', client: 'assistant' },
+      );
+      if (!laneRes || (laneRes.status && laneRes.status >= 400)) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ...shapeAskResponse({
+            answerText: '',
+            chunks,
+            index: idx,
+            degraded: 'search_only',
+            decision: { lane: assistantLane.id, status: laneRes?.status || 0, reason: laneRes ? `upstream_http_${laneRes.status}` : 'no_lane_response' },
+          }),
+          provenance: liveStateStrip ? 'hybrid' : 'docs',
+          liveStateStrip,
+          liveStateReceipts,
+          followUpChips: docFollowUps,
+        }));
+        return;
+      }
+      let answerText = '';
+      let parseReason = '';
+      try {
+        const rawBody = laneRes.upstreamRes && typeof laneRes.upstreamRes.text === 'function'
+          ? await laneRes.upstreamRes.text()
+          : (typeof laneRes.body === 'string' ? laneRes.body : String(laneRes.body || '{}'));
+        const parsed = JSON.parse(rawBody || '{}');
+        answerText = String(parsed?.choices?.[0]?.message?.content || '');
+        if (!answerText) {
+          parseReason = parsed?.error?.message
+            ? `upstream_error:${String(parsed.error.message).slice(0, 120)}`
+            : `empty_content(status=${laneRes.status},keys=${Object.keys(parsed || {}).join(',')})`;
+        }
+      } catch (err) {
+        answerText = '';
+        parseReason = `parse_error:${err?.message || 'unknown'}`;
+      }
+      if (!answerText) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ...shapeAskResponse({
+            answerText: '',
+            chunks,
+            index: idx,
+            degraded: 'search_only',
+            decision: { lane: assistantLane.id, status: laneRes?.status || 0, reason: parseReason },
+          }),
+          provenance: liveStateStrip ? 'hybrid' : 'docs',
+          liveStateStrip,
+          liveStateReceipts,
+          followUpChips: docFollowUps,
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ...shapeAskResponse({
+          answerText,
+          chunks,
+          index: idx,
+          degraded: 'none',
+          decision: { lane: assistantLane.id, status: laneRes?.status || 200 },
+        }),
+        provenance: liveStateStrip ? 'hybrid' : 'docs',
+        liveStateStrip,
+        liveStateReceipts,
+        followUpChips: docFollowUps,
+      }));
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/assistant/suggest-config') {
+      const assistantLane = (config.lanes || []).find((l) => String(l?.id || '').toLowerCase() === 'assistant');
+      if (!assistantLane) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'assistant_not_configured' }));
+        return;
+      }
+      const idx = loadDocsIndex();
+      if (!idx) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'docs_index_missing' }));
+        return;
+      }
+      const raw = await readRequestBody(req);
+      let input = {};
+      try { input = JSON.parse(raw || '{}'); } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_json' }));
+        return;
+      }
+      const description = String(input.description || input.query || '').trim();
+      const limit = Math.max(1, Math.min(12, Number(input.limit || 6) || 6));
+      const chunks = searchDocs(idx, description, {
+        limit,
+        preferPaths: ['docs/config-reference.md', 'examples/'],
+      });
+      const laneRes = await executeLaneRequest(
+        assistantLane,
+        'assistantSuggestConfig',
+        { messages: buildSuggestConfigMessages(description, chunks), temperature: 0.1, stream: false },
+        '',
+        { matchedBy: MATCHED_BY.LANE_PATH || 'lane_path', client: 'assistant' },
+      );
+      if (!laneRes || (laneRes.status && laneRes.status >= 400)) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: false,
+          degraded: 'search_only',
+          suggestion: null,
+          diff: null,
+          validation: { ok: false, errors: ['Assistant upstream unavailable; fell back to search-only.'], warnings: [] },
+          chunks: chunks.map((c) => ({ chunkId: c.chunkId, score: c.score, heading: c.heading, path: c.path })),
+        }));
+        return;
+      }
+      let content = '';
+      try {
+        const rawBody = laneRes.upstreamRes && typeof laneRes.upstreamRes.text === 'function'
+          ? await laneRes.upstreamRes.text()
+          : (typeof laneRes.body === 'string' ? laneRes.body : String(laneRes.body || '{}'));
+        const parsed = JSON.parse(rawBody || '{}');
+        content = String(parsed?.choices?.[0]?.message?.content || '');
+      } catch {
+        content = '';
+      }
+      const applied = applyScopedConfigPatch(config, content, { env: secrets });
+      const pubChunks = chunks.map((c) => ({ chunkId: c.chunkId, score: c.score, heading: c.heading, path: c.path }));
+      if (!applied.ok) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: false,
+          suggestion: null,
+          diff: null,
+          validation: applied.validation,
+          chunks: pubChunks,
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: true,
+        suggestion: applied.patch,
+        diff: renderJsonDiff(config, applied.candidate),
+        validation: applied.validation,
+        applyUrl: '/api/config',
+        chunks: pubChunks,
+      }));
+      return;
+    }
+
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: `Not found: ${req.method} ${urlPath}` } }));
   });
@@ -5730,6 +6210,7 @@ ${V3_TOP_BAR}
         </div>
         <div class="header-actions">
           <button type="button" class="action-btn primary-action" onclick="openConfigModal()" title="Full settings modal: providers, API keys, SMTP alerts, rules &amp; defaults">&#9881; Full Config</button>
+          <button type="button" class="action-btn" onclick="v3OpenAssistantPopout()" title="Open the documentation-grounded Assistant popout">Assistant</button>
           <button type="button" class="action-btn test-action" onclick="openTestModal()">Test Models</button>
           <button type="button" class="action-btn warn-action" onclick="resetCooldowns()">Clear Cooldowns</button>
         </div>
@@ -5748,6 +6229,7 @@ ${V3_MARKUP}
         <li><strong>Shared quota intelligence:</strong> Cooldowns are tracked globally by <code>baseUrl|model</code> and persisted across restarts; failovers handle <code>429</code>, <code>404</code>, <code>401/403</code>, <code>5xx</code>, timeouts, and Gemini <code>thought_signature</code> errors.</li>
         <li><strong>Per-lane policies:</strong> Configure Priority, Round-Robin, or Auto stress rotation, <code>503 + Retry-After</code> vs. local fallback, timeouts, output cleanup, and custom test presets.</li>
         <li><strong>Observability &amp; alerts:</strong> Dynamic lane stats, click-to-inspect Call Inspector (with Save as Test Preset), protocol + preset diagnostic tester, optional auth keys, and SMTP alerts.</li>
+        <li><strong>Help &amp; Community:</strong> Need setup help or want to share configs? Join <a href="https://discord.gg/WhPy2grm7" target="_blank" rel="noopener noreferrer" style="color:#fbbf24;">SUB/SWITCH on Discord</a>.</li>
       </ul>
     </div>
 
@@ -6189,6 +6671,12 @@ ${V3_MARKUP}
           }
         }
       }
+
+      busGroups.sort((a, b) => {
+        const aAsst = String(a.name || '').trim().toLowerCase() === 'ai assistant' || a.channels.every((c) => String(c?.id || '').toLowerCase() === 'assistant');
+        const bAsst = String(b.name || '').trim().toLowerCase() === 'ai assistant' || b.channels.every((c) => String(c?.id || '').toLowerCase() === 'assistant');
+        return Number(aAsst) - Number(bAsst);
+      });
 
       const pillsBar = document.getElementById('lane-pills-bar');
       pillsBar.innerHTML = busGroups.map(g =>

@@ -2,6 +2,53 @@
 
 All notable changes to **SUB/SWITCH** are documented here.
 
+## [4.1.1] — 2026-12-28
+
+### Added
+- **Zero-dep XSS-safe Markdown & doc citation viewer (`src/ui_v3.mjs`, `src/proxy.mjs`):** Added `renderSafeMarkdown()` (escapes HTML first, then renders fenced code blocks, inline code, **bold**, bullet lists, and clickable citation chips) plus an allowlisted read-only `GET /api/assistant/doc?path=...` drawer (`#v3-doc-viewer`) restricted to `README.md`, `docs/*.md`, and `docs/kb/*.md`.
+- **Aggregate error summary & compact rows (`src/assistant_state.mjs`, `src/proxy.mjs`, `src/ui_v3.mjs`):** Added `getErrorSummary()` and `formatCompactErrorRow()` so count/aggregate queries (e.g., `"total number of errors in last 24 hours"`, `"how many 503s"`, `"errors by lane"`) return structured totals and breakdowns on the 0-token fast path with raw rows collapsed behind expandable `<details>`.
+- **Turn-based thread view, hybrid provenance & follow-ups (`src/ui_v3.mjs`, `src/proxy.mjs`):** Rendered distinct prompt/reply turns in `#v3-assistant-popout` with per-turn provenance tags (`Live state · 0 tokens`, `Grounded docs`, `Hybrid (live + docs)`), live-state strips on troubleshooting doc queries, expandable `unverifiedReason` notes, `Search docs` cards with one-click `Ask about this`, and contextual follow-up chips.
+- **Query expansion & canonical citation matching (`src/docs_search.mjs`, `src/citation_check.mjs`, `src/assistant.mjs`):** Added `expandQueryForSearch()`, `canonicalizeChunkId()`, unambiguous `#part-N` fallback resolution within the retrieved set, and explicit `unverifiedReason` reporting.
+
+### Fixed
+- **Assistant popout empty gap (`src/ui_v3.mjs`):** Replaced `flex:1;` on `#v3-popout-output` with `flex:0 1 auto;max-height:62vh;` so provenance badges, follow-up chips, and the Discord link sit snugly below content.
+
+## [4.1.0] — 2026-12-28
+
+### Added
+- **Read-only live-state tool registry (`src/assistant_state.mjs`):** Added 5 bounded, redacted, zero-DB readers behind `checkAdminAuth`: `get_recent_errors` (hard-capped `1..50`), `get_cooldowns`, `get_config_summary` (never emits raw secrets), `get_admission_stats`, and `search_docs`.
+- **Deterministic zero-token fast path (`POST /api/assistant/ask`, `POST /api/assistant/state`):** Queries like `"last 10 errors"`, `"last 503 on live-dj"`, `"which targets are cooling there?"`, `"how many routes do I have configured?"`, and `"admission stats"` return structured redacted rows + `live_state` receipts with **0 LLM tokens**—even if the `assistant` lane is cooling, over `maxChainSpend`, or unconfigured.
+- **Bounded thread context, entity slots & hybrid provenance (`src/ui_v3.mjs`):** Added a 16-turn per-tab ring buffer (`sessionStorage`) with **Clear chat**, entity slot tracking (`lastLane`, `lastStatusCode`, `lastProvider`, `lastChunkIds`), distinct doc-citation vs. `live_state` receipt chips, step progress states, and contextual follow-up chips inside the Assistant popout.
+- **Tests (`tests/v41_assistant_state.test.mjs`):** Covers `1..50` cap, secret scrubbing, live-state redaction, fast-path routing, and follow-up slot binding.
+
+## [4.0.2] — 2026-12-28
+
+### Added
+- **Top utility bar Assistant pill & dismissal (`src/ui_v3.mjs`):** Amber/muted `Assistant: not configured` pill between the health summary and `Press ? for shortcuts`, clicking jumps straight to **System → Assistant** and `×` dismisses locally via `localStorage` (`subswitch_dismiss_assistant_pill`).
+- **First-use / new-install banner (`src/ui_v3.mjs`):** Non-blocking welcome notice when zero providers and zero models are configured (dismissible via `localStorage` `subswitch_dismiss_first_use`).
+- **Novice terminology, dynamic snippet & Ollama-first Get Started card (`src/ui_v3.mjs`):** Plain-language captions for Provider / Lane / Bus / Channel / Chain; dynamic first-active-model snippet (fallback `"<provider>:<model>"`); 2-step local Ollama setup guide; and local-only **Verify Setup** checklist (`docs/index.json`, `validateConfig()`, `>=1` model).
+- **Safe Auto-Configure & Starter Presets (`src/ui_v3.mjs`):** Preview-then-confirm **Auto-configure Assistant** and presets (`Local-only (Ollama)`, `Single cheap cloud lane`, `Docs search only`) saving strictly through `POST /api/config` (`validateConfig()`-gated), never silently overwriting an existing `assistant` lane.
+- **Central Discord Help Links:** Added `https://discord.gg/WhPy2grm7` in `? About` (`src/proxy.mjs`), the zero-provider Get Started card, and the Assistant panel help/error row.
+- **Health metadata & contract tests (`src/proxy.mjs`, `tests/v402_onboarding.test.mjs`):** Added `validationOk`, `configuredProviders`, `configuredModels`, and `firstActiveModel` to `/api/health` `assistant`; added `tests/v402_onboarding.test.mjs` including a `new Function()` compile check on `V3_SCRIPT`.
+
+## [4.0.1] — 2026-12-28
+
+### Added
+- **Passive opt-in Assistant notice (`src/ui_v3.mjs`, `src/proxy.mjs`):** Added a collapsible `#v3-sys-assistant-setup` card at the bottom of the **System** tab showing `Assistant: disabled (opt-in)`, a one-line explanation, a copyable `assistant` lane JSON snippet (with `maxChainSpend` and `admission`), and an offline search note shown only when `docs/index.json` exists (`GET /api/assistant/search`). Auto-hides/collapses once an `assistant` lane is configured.
+- **Health payload assistant status (`src/proxy.mjs`):** Added `assistant: { configured, docsIndexAvailable }` to `/api/health` (local cached `statSync`, zero outbound calls, zero polling).
+
+## [4.0.0] — 2026-12-28
+
+### Added
+- **Documentation-grounded configuration assistant (`src/docs_search.mjs`, `src/citation_check.mjs`, `src/assistant.mjs`):** Zero-dependency, offline-replayable lexical documentation search, citation verification, and scoped config patch suggestion reusing `executeLaneRequest()` and `validateConfig()` with no database, vector store, or new credentials.
+- **Build-time deterministic docs index (`scripts/build-docs-index.mjs`):** Generates `docs/index.json` with LF-normalized `sha256` digests, omits `builtAt`, excludes `data/`, `.env`, and `.git/`, and rejects real secret prefixes.
+- **Canonical documentation suite:** Added `docs/config-reference.md`, `docs/routing-guide.md`, `docs/troubleshooting.md`, `docs/policy-dsl.md`, and `docs/glossary.md`.
+- **Admin-authenticated API routes & opt-in UI (`src/proxy.mjs`, `src/ui_v3.mjs`):** Added `GET /api/assistant/search?q=…`, `POST /api/assistant/ask`, and `POST /api/assistant/suggest-config` behind `checkAdminAuth`. Ask and Suggest Config require an opt-in `assistant` lane (returning `404 assistant_not_configured` when absent) and degrade to `search_only` when upstream fails. Added the hidden-by-default **System → Assistant** panel (`#v3-sys-assistant-panel`) with Ask, Suggest Config, citation badges, diff preview, and guarded **Apply**.
+- **Tests & evaluation gates:** Added `tests/docs_index.test.mjs`, `tests/citation_check.test.mjs`, and `tests/assistant_eval.test.mjs`; updated `tests/v38_pr3_proxy_integration.test.mjs` version check to `/^(3\.(8|9)|4\.0)\.\d+$/`. Verified **`238/238`** passing on CT 410 (`31259.3823ms`).
+
+### Fixed
+- **Task-rule `matchField: "system"` (`src/config.mjs`, `src/router.mjs`, `src/proxy.mjs`):** Added generic `matchField: "system"` support so task rules match only system prompts rather than prior conversation history in `user` messages (preventing false positives such as `generateHourlyTime` matching historical transcript notes).
+
 ## [3.9.0] — 2026-12-27
 
 ### Added

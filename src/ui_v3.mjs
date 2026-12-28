@@ -120,6 +120,66 @@ export function toCsv(rows = [], columns = null) {
   return `${[header, ...body].join('\n')}\n`;
 }
 
+/**
+ * Pure zero-dep, XSS-safe Markdown renderer for Assistant responses.
+ * Always escapes HTML first, then renders fenced code blocks, inline code,
+ * **bold**, bullet lists, and clickable allowlisted doc citation chips.
+ */
+export function renderSafeMarkdown(rawText) {
+  const esc = (s) => String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const formatInline = (line) => {
+    let out = esc(line);
+    const codeTokens = [];
+    out = out.replace(/`([^`\n]+)`/g, (_, code) => {
+      const idx = codeTokens.length;
+      codeTokens.push('<code class="v3-md-code">' + code + '</code>');
+      return '\u0000C' + idx + '\u0000';
+    });
+    out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/\[([A-Za-z0-9_./-]+\.md(?:#[A-Za-z0-9_./#-]+)?)\]/g, (_, fullId) => {
+      const parts = fullId.split('#');
+      const docPath = parts[0];
+      const sec = parts[1] || '';
+      const shortDoc = docPath.split('/').pop();
+      const label = sec ? (shortDoc + ' · ' + sec.replace(/-/g, ' ')) : shortDoc;
+      return '<button type="button" class="v3-cite-chip" data-doc-path="' + docPath + '" data-doc-anchor="' + sec + '" onclick="v3OpenDocViewer(this.dataset.docPath, this.dataset.docAnchor)">' + label + '</button>';
+    });
+    out = out.replace(/\u0000C(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || '');
+    return out;
+  };
+  const src = String(rawText ?? '').replace(/\r\n/g, '\n');
+  if (!src.trim()) return '';
+  const blocks = src.split(/(```[a-zA-Z0-9_-]*\n[\s\S]*?```)/g);
+  const html = [];
+  for (const blk of blocks) {
+    if (!blk) continue;
+    const fenceMatch = blk.match(/^```[a-zA-Z0-9_-]*\n([\s\S]*?)```$/);
+    if (fenceMatch) {
+      html.push('<pre class="v3-md-pre"><code>' + esc(fenceMatch[1].replace(/\n$/, '')) + '</code></pre>');
+      continue;
+    }
+    const lines = blk.split('\n');
+    let inList = false;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      const bulletMatch = trimmed.match(/^[-*]\s+(.+)$/);
+      if (bulletMatch) {
+        if (!inList) { html.push('<ul class="v3-md-ul">'); inList = true; }
+        html.push('<li>' + formatInline(bulletMatch[1]) + '</li>');
+      } else {
+        if (inList) { html.push('</ul>'); inList = false; }
+        if (trimmed) html.push('<p class="v3-md-p">' + formatInline(trimmed) + '</p>');
+      }
+    }
+    if (inList) html.push('</ul>');
+  }
+  return html.join('');
+}
+
 export const V3_STYLES = `
 .v3-metrics-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
 @media (max-width: 820px) { .v3-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -238,12 +298,37 @@ export const V3_STYLES = `
 .v3-ledger-meta dd { margin: 0; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
 .v3-badge-intact { background: rgba(52, 211, 153, 0.12); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.4); border-radius: 999px; padding: 1px 8px; font-size: 0.72rem; }
 .v3-badge-latched { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.6); border-radius: 999px; padding: 1px 8px; font-size: 0.72rem; }
+#v3-assistant-top-pill { display: inline-flex; align-items: center; gap: 6px; line-height: 1.25; }
+#v3-assistant-top-pill[hidden] { display: none !important; }
+.v3-md-p { margin: 0 0 6px 0; }
+.v3-md-p:last-child { margin-bottom: 0; }
+.v3-md-ul { margin: 4px 0 6px 18px; padding: 0; }
+.v3-md-ul li { margin: 2px 0; }
+.v3-md-code { background: rgba(255,255,255,0.08); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.79em; }
+.v3-md-pre { margin: 6px 0; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--border); background: #0d1016; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.77rem; white-space: pre-wrap; }
+.v3-cite-chip { display: inline-flex; align-items: center; border-radius: 999px; border: 1px solid rgba(52,211,153,0.4); background: rgba(52,211,153,0.1); color: var(--green); font-size: 0.72rem; padding: 1px 7px; margin: 0 2px; cursor: pointer; font-family: inherit; }
+.v3-cite-chip:hover { background: rgba(52,211,153,0.2); }
+.v3-thread-turn { border: 1px solid var(--border); border-radius: 9px; padding: 9px 11px; margin-bottom: 8px; background: rgba(0,0,0,0.18); }
+.v3-thread-q { font-size: 0.8rem; font-weight: 600; color: var(--text); margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+.v3-prov-tag { font-size: 0.68rem; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+.v3-prov-live { border-color: rgba(251,191,36,0.45); color: var(--amber); background: rgba(251,191,36,0.1); }
+.v3-prov-docs { border-color: rgba(52,211,153,0.4); color: var(--green); background: rgba(52,211,153,0.1); }
+.v3-prov-hybrid { border-color: rgba(96,165,250,0.45); color: #93c5fd; background: rgba(96,165,250,0.12); }
+.v3-err-row { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; margin-top: 4px; background: rgba(0,0,0,0.2); font-size: 0.78rem; }
+.v3-err-row summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.76rem; }
+.v3-err-detail { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.74rem; white-space: pre-wrap; word-break: break-word; }
+.v3-doc-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; background: rgba(0,0,0,0.2); }
+.v3-live-strip { border: 1px solid rgba(251,191,36,0.35); background: rgba(251,191,36,0.06); border-radius: 7px; padding: 6px 9px; margin-bottom: 6px; font-size: 0.77rem; color: var(--amber); }
 `;
 
 export const V3_TOP_BAR = `
 <div id="v3-status-bar" class="v3-status-bar" role="status" aria-live="polite" data-state="healthy" onclick="v3ToggleStatusDetail()">
   <div class="v3-status-inner">
     <span id="v3-status-text">● Loading route health…</span>
+    <span id="v3-assistant-top-pill" class="v3-badge-ambig" hidden onclick="event.stopPropagation();">
+      <button type="button" style="background:none;border:0;color:inherit;font:inherit;padding:0;cursor:pointer;" onclick="event.stopPropagation();v3GoToAssistant();">Assistant: not configured</button>
+      <button type="button" aria-label="Dismiss Assistant notice" title="Dismiss" style="background:none;border:0;color:inherit;font:inherit;padding:0 2px;cursor:pointer;opacity:0.8;" onclick="event.stopPropagation();v3DismissAssistantPill();">&times;</button>
+    </span>
     <span class="v3-muted" style="margin:0;">Press <span class="v3-kbd">?</span> for shortcuts</span>
   </div>
 </div>
@@ -253,6 +338,16 @@ export const V3_TOP_BAR = `
 
 export const V3_MARKUP = `
 <div class="v3-wrap">
+  <div id="v3-first-use-banner" class="v3-panel" hidden style="border-color:rgba(251,191,36,0.45);background:rgba(251,191,36,0.08);margin-bottom:12px;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+      <p style="margin:0;font-size:0.88rem;line-height:1.45;">Welcome to <strong>SUB/SWITCH</strong> — start with the Assistant to explore docs and auto-configure a lane, or jump to System to add your first provider (Ollama works locally with no API key).</p>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button type="button" class="v3-nav-btn" onclick="v3GoToAssistant()">Open System → Assistant</button>
+        <button type="button" class="v3-nav-btn" onclick="openConfigModal()">Add provider</button>
+        <button type="button" class="v3-nav-btn" aria-label="Dismiss welcome notice" onclick="v3DismissFirstUseBanner()">&times;</button>
+      </div>
+    </div>
+  </div>
   <div class="v3-nav-row">
     <nav class="v3-nav" role="tablist" aria-label="Primary navigation">
       <button type="button" role="tab" class="v3-nav-btn" data-v3-tab="live" aria-selected="true" onclick="v3SwitchTab('live')">Live</button>
@@ -404,6 +499,88 @@ export const V3_MARKUP = `
       <p class="v3-muted">SMTP alert state and active runtime summary.</p>
       <div id="v3-sys-config">Loading…</div>
     </div>
+    <div id="v3-sys-assistant-panel" class="v3-panel" hidden>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+        <h3 style="margin:0;">Assistant</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="v3-assistant-undo-btn" class="v3-nav-btn" onclick="v3PreviewUndoAssistant()" disabled>Undo last change</button>
+          <button type="button" class="v3-nav-btn" onclick="v3PreviewRemoveAssistant()" style="color:#fca5a5;">Remove Assistant lane</button>
+        </div>
+      </div>
+      <p class="v3-muted">Documentation-grounded Q&amp;A and validated config patch suggestions using your <code>assistant</code> route.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <input id="v3-assistant-input" type="text" placeholder="Ask about config, routing, policy DSL, or describe a change…" onkeydown="if(event.key==='Enter'){event.preventDefault();v3AssistantAsk();}" style="flex:1;min-width:240px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);" />
+        <button type="button" id="v3-assistant-ask-btn" class="v3-nav-btn" onclick="v3AssistantAsk()">Ask</button>
+        <button type="button" id="v3-assistant-suggest-btn" class="v3-nav-btn" onclick="v3AssistantSuggest()">Suggest Config</button>
+        <button type="button" id="v3-assistant-apply-btn" class="v3-nav-btn" onclick="v3AssistantApply()" disabled>Apply</button>
+      </div>
+      <div id="v3-assistant-status" class="v3-muted" style="font-size:0.84rem;margin-bottom:6px;"></div>
+      <div id="v3-assistant-output" style="white-space:pre-wrap;font-size:0.88rem;line-height:1.45;"></div>
+      <div id="v3-assistant-citations" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;"></div>
+      <pre id="v3-assistant-diff" hidden style="margin-top:8px;padding:10px;border-radius:8px;background:rgba(0,0,0,0.22);overflow:auto;font-size:0.8rem;"></pre>
+      <div id="v3-assistant-manage-box" hidden style="margin-top:8px;padding:10px;border-radius:8px;border:1px solid var(--border);background:rgba(0,0,0,0.2);">
+        <div id="v3-assistant-manage-status" style="font-size:0.82rem;margin-bottom:6px;color:var(--text);"></div>
+        <pre id="v3-assistant-manage-diff" style="margin:0 0 8px 0;padding:8px;border-radius:6px;background:rgba(0,0,0,0.28);overflow:auto;font-size:0.76rem;color:var(--text);"></pre>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="v3-assistant-manage-confirm-btn" class="v3-nav-btn primary" onclick="v3ConfirmManageAssistant()">Confirm &amp; Save</button>
+          <button type="button" class="v3-nav-btn" onclick="v3CancelManageAssistant()">Cancel</button>
+        </div>
+      </div>
+      <div id="v3-assistant-help-row" class="v3-muted" style="margin-top:8px;font-size:0.8rem;">Need help? <a href="https://discord.gg/WhPy2grm7" target="_blank" rel="noopener noreferrer" style="color:#fbbf24;">Join SUB/SWITCH on Discord</a></div>
+    </div>
+    <details id="v3-sys-assistant-setup" class="v3-panel" style="border-color:rgba(251,191,36,0.55);border-left:4px solid #f59e0b;background:rgba(251,191,36,0.06);color:var(--text);">
+      <summary style="cursor:pointer;font-size:0.92rem;list-style:revert;display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><span>&#9656; <strong>Assistant:</strong> disabled (opt-in)</span><span class="v3-badge-ambig" style="font-size:0.72rem;padding:1px 7px;">Setup available</span></summary>
+      <p class="v3-muted" style="margin:8px 0 6px 0;font-size:0.86rem;">Add a lane with <code>id: "assistant"</code> in <code>config.json</code> to enable grounded Q&amp;A and config suggestions.</p>
+      <div style="display:grid;gap:4px;font-size:0.8rem;margin:8px 0;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:rgba(0,0,0,0.16);">
+        <div><strong style="color:var(--text);">Provider:</strong> Where models live (e.g., Ollama locally, Gemini, Groq, Anthropic).</div>
+        <div><strong style="color:var(--text);">Lane:</strong> A named group of models + spend cap for a job (like <code>assistant</code>).</div>
+        <div><strong style="color:var(--text);">Bus / Channel / Chain:</strong> How requests travel and fall back when a model is busy or cooling.</div>
+      </div>
+      <div id="v3-assistant-verify" style="margin:8px 0;padding:8px 10px;border-radius:8px;border:1px solid var(--border);font-size:0.8rem;">
+        <div style="font-weight:600;color:var(--text);margin-bottom:4px;">Verify Setup (local-only)</div>
+        <div id="v3-verify-index">○ <code>docs/index.json</code> present</div>
+        <div id="v3-verify-config">○ <code>validateConfig()</code> passing</div>
+        <div id="v3-verify-model">○ &ge;1 configured model</div>
+      </div>
+      <div id="v3-assistant-get-started" hidden style="margin:8px 0;padding:10px;border-radius:8px;border:1px solid rgba(251,191,36,0.35);background:rgba(251,191,36,0.06);font-size:0.82rem;color:var(--text);">
+        <div style="font-weight:600;margin-bottom:4px;">Get Started (No providers configured yet)</div>
+        <ol style="margin:4px 0 6px 18px;padding:0;line-height:1.45;">
+          <li><strong>Local-first (Ollama):</strong> Install and run Ollama locally, then pull a small instruct model (e.g. <code>ollama pull qwen2.5:3b</code>).</li>
+          <li>Click <strong>Auto-configure</strong> below to preview and save a lane via <code>POST /api/config</code>.</li>
+        </ol>
+        <p class="v3-muted" style="margin:4px 0;"><strong>Hosted path:</strong> Any configured cloud provider and key in <code>config.json</code> can also be selected.</p>
+        <p class="v3-muted" style="margin:4px 0;">Need help setting up a provider? <a href="https://discord.gg/WhPy2grm7" target="_blank" rel="noopener noreferrer" style="color:#fbbf24;">Join SUB/SWITCH on Discord</a></p>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0 4px 0;gap:8px;flex-wrap:wrap;">
+        <span class="v3-muted" style="font-size:0.8rem;">Example lane snippet</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="v3-nav-btn" onclick="v3CopyText(document.getElementById('v3-assistant-snippet').textContent, 'Assistant JSON snippet copied')">Copy JSON snippet</button>
+          <button type="button" class="v3-nav-btn primary" onclick="v3PreviewAutoConfigure('auto')">Auto-configure</button>
+        </div>
+      </div>
+      <pre id="v3-assistant-snippet" style="margin:0;padding:10px;border-radius:8px;background:rgba(0,0,0,0.22);overflow:auto;font-size:0.78rem;color:var(--text);">{
+  "id": "assistant",
+  "label": "Docs Assistant",
+  "models": ["&lt;provider&gt;:&lt;model&gt;"],
+  "maxChainSpend": 0.05,
+  "admission": { "maxInFlight": 2 }
+}</pre>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+        <span class="v3-muted" style="font-size:0.78rem;">Starter presets (via <code>POST /api/config</code>):</span>
+        <button type="button" class="v3-nav-btn" onclick="v3PreviewAutoConfigure('ollama')">Local-only (Ollama)</button>
+        <button type="button" class="v3-nav-btn" onclick="v3PreviewAutoConfigure('cloud')">Single cheap cloud lane</button>
+        <button type="button" class="v3-nav-btn" onclick="v3PreviewAutoConfigure('docs_only')">Docs search only</button>
+      </div>
+      <div id="v3-autoconfigure-box" hidden style="margin-top:8px;padding:10px;border-radius:8px;border:1px solid var(--border);background:rgba(0,0,0,0.2);">
+        <div id="v3-autoconfigure-status" style="font-size:0.82rem;margin-bottom:6px;color:var(--text);"></div>
+        <pre id="v3-autoconfigure-diff" style="margin:0 0 8px 0;padding:8px;border-radius:6px;background:rgba(0,0,0,0.28);overflow:auto;font-size:0.76rem;color:var(--text);"></pre>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="v3-autoconfigure-confirm-btn" class="v3-nav-btn primary" onclick="v3ConfirmAutoConfigure()">Confirm &amp; Save</button>
+          <button type="button" class="v3-nav-btn" onclick="v3CancelAutoConfigure()">Cancel</button>
+        </div>
+      </div>
+      <p id="v3-assistant-index-note" class="v3-muted" hidden style="margin:8px 0 0 0;font-size:0.82rem;">Offline search (<code>GET /api/assistant/search</code>) is available; generation stays <code>404 assistant_not_configured</code> until the lane is saved.</p>
+    </details>
   </section>
 </div>
 
@@ -430,6 +607,38 @@ export const V3_MARKUP = `
   </details>
 </aside>
 
+<div id="v3-assistant-popout-backdrop" class="v3-drawer-backdrop" onclick="v3CloseAssistantPopout()"></div>
+<aside id="v3-assistant-popout" class="v3-drawer" aria-label="Assistant Popout">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+    <strong>SUB/SWITCH Assistant</strong>
+    <div style="display:flex;gap:6px;">
+      <button type="button" class="v3-nav-btn" onclick="v3ClearPopoutChat()">Clear chat</button>
+      <button type="button" class="v3-nav-btn" onclick="v3CloseAssistantPopout();v3GoToAssistant();">Open in System</button>
+      <button type="button" class="v3-nav-btn" onclick="v3CloseAssistantPopout()">Close</button>
+    </div>
+  </div>
+  <p class="v3-muted" style="font-size:0.82rem;margin:0 0 8px 0;">Ask about live errors/cooldowns (0 tokens) or grounded docs (n8n, Ollama, Cline, Home Assistant, etc.).</p>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+    <input id="v3-popout-input" type="text" placeholder="Last 10 errors, active cooldowns, or configure n8n…" onkeydown="if(event.key==='Enter'){event.preventDefault();v3PopoutAsk();}" style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);" />
+    <button type="button" id="v3-popout-ask-btn" class="v3-nav-btn primary" onclick="v3PopoutAsk()">Ask</button>
+    <button type="button" class="v3-nav-btn" onclick="v3PopoutSearch()">Search docs</button>
+  </div>
+  <div id="v3-popout-status" class="v3-muted" style="font-size:0.82rem;margin-bottom:6px;"></div>
+  <div id="v3-popout-output" style="font-size:0.85rem;line-height:1.45;overflow:auto;flex:0 1 auto;max-height:62vh;"></div>
+  <div id="v3-popout-citations" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;"></div>
+  <div id="v3-popout-followups" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;"></div>
+  <div class="v3-muted" style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);font-size:0.78rem;">Need help? <a href="https://discord.gg/WhPy2grm7" target="_blank" rel="noopener noreferrer" style="color:#fbbf24;">Join SUB/SWITCH on Discord</a></div>
+</aside>
+
+<div id="v3-doc-viewer-backdrop" class="v3-drawer-backdrop" onclick="v3CloseDocViewer()"></div>
+<aside id="v3-doc-viewer" class="v3-drawer" aria-label="Documentation Viewer">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+    <strong id="v3-doc-viewer-title" style="font-size:0.88rem;word-break:break-word;">Documentation</strong>
+    <button type="button" class="v3-nav-btn" onclick="v3CloseDocViewer()">Close</button>
+  </div>
+  <div id="v3-doc-viewer-body" style="font-size:0.84rem;line-height:1.5;overflow:auto;flex:1;"></div>
+</aside>
+
 <div id="v3-toast" class="v3-toast" role="status" aria-live="polite">
   <span id="v3-toast-msg"></span>
   <button type="button" id="v3-toast-undo" class="v3-nav-btn" style="display:none;">Undo</button>
@@ -450,8 +659,10 @@ export const V3_SCRIPT = `
 (() => {
   const explainRequest = ${explainRequest.toString()};
   const toCsv = ${toCsv.toString()};
+  const renderSafeMarkdown = ${renderSafeMarkdown.toString()};
   window.v3ExplainRequest = explainRequest;
   window.v3ToCsv = toCsv;
+  window.v3RenderSafeMd = renderSafeMarkdown;
 
   const V3_VIEW_STORAGE_KEY = 'subswitch_saved_view_v1';
   function v3ReadSavedView() {
@@ -601,6 +812,19 @@ export const V3_SCRIPT = `
       const det = document.getElementById('v3-status-detail');
       const detIn = document.getElementById('v3-status-detail-inner');
       const lanes = Array.isArray(d.lanes) ? d.lanes : [];
+      const aTopPill = document.getElementById('v3-assistant-top-pill');
+      if (aTopPill) {
+        const hasAsst = lanes.some((l) => String(l?.id || '').toLowerCase() === 'assistant');
+        const pillDismissed = (() => { try { return localStorage.getItem('subswitch_dismiss_assistant_pill') === '1'; } catch { return false; } })();
+        aTopPill.hidden = hasAsst || pillDismissed;
+      }
+      const firstUseBanner = document.getElementById('v3-first-use-banner');
+      if (firstUseBanner) {
+        const provCount = Number(d.assistant?.configuredProviders ?? (Array.isArray(d.providers) ? d.providers.length : 0));
+        const modCount = Number(d.assistant?.configuredModels ?? lanes.reduce((acc, l) => acc + ((l.models || []).length), 0));
+        const fuDismissed = (() => { try { return localStorage.getItem('subswitch_dismiss_first_use') === '1'; } catch { return false; } })();
+        firstUseBanner.hidden = !(provCount === 0 && modCount === 0) || fuDismissed;
+      }
       const cooling = collectCoolingTargets(d);
       const targetCount = lanes.reduce((acc, l) => acc + ((l.models || []).length), 0);
       const orphans = Number(d.orphaned_tool_calls || 0);
@@ -628,8 +852,12 @@ export const V3_SCRIPT = `
         }).filter(Boolean);
         const sysLine = 'In-flight: ' + adm.inFlight.global + ' (stream ' + adm.inFlight.stream + ', non-stream ' + adm.inFlight.nonStream + ') · Queue: ' + adm.queueDepth + ' · Shed: ' + adm.shedCount + ' · Orphaned tool calls: ' + orphans + (orphans > 0 ? ' (inspect in ⚙ System → Tool-Call Ledger)' : '');
         if (detIn) {
-          detIn.innerHTML = (routeImpacts.length > 0 ? '<div><strong>Route impact:</strong> ' + routeImpacts.join(' &nbsp;·&nbsp; ') + '</div>' : '')
-            + '<div style="margin-top:' + (routeImpacts.length > 0 ? '4px' : '0') + ';color:var(--text);">' + sysLine + '</div>';
+          const askPrompt = 'Why are ' + cooling.length + ' target(s) cooling down and how should I tune cooldowns?';
+          const askHint = cooling.length > 0
+            ? ' <button type="button" class="v3-nav-btn" style="margin-left:8px;padding:2px 8px;font-size:0.75rem;" data-ask-prompt="' + escHtml(askPrompt) + '" onclick="event.stopPropagation();v3OpenAssistantPopout(this.dataset.askPrompt);">Ask Assistant</button>'
+            : '';
+          detIn.innerHTML = (routeImpacts.length > 0 ? '<div><strong>Route impact:</strong> ' + routeImpacts.join(' &nbsp;·&nbsp; ') + askHint + '</div>' : '')
+            + '<div style="margin-top:' + (routeImpacts.length > 0 ? '4px' : '0') + ';color:var(--text);">' + sysLine + (routeImpacts.length === 0 ? askHint : '') + '</div>';
         }
         if (cooling.length > 0) {
           bar.setAttribute('data-state', 'degraded');
@@ -987,9 +1215,786 @@ export const V3_SCRIPT = `
     const qEl = document.getElementById('v3-sys-queue');
     if (qEl) qEl.textContent = 'In-flight global=' + adm.inFlight.global + ' (stream=' + adm.inFlight.stream + ', non-stream=' + adm.inFlight.nonStream + ') · queueDepth=' + adm.queueDepth + ' · shedCount=' + adm.shedCount;
     const cEl = document.getElementById('v3-sys-config');
-    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '3.5.0') + ' · Node: ' + (d.system?.nodeVersion || d.system?.node || '');
+    if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '4.0.2') + ' · Node: ' + (d.system?.nodeVersion || d.system?.node || '');
+    const lanesArr = Array.isArray(d.lanes) ? d.lanes : [];
+    const asstLane = lanesArr.find((l) => String(l?.id || '').toLowerCase() === 'assistant') || null;
+    const hasAssistant = Boolean(asstLane);
+    const provCount = Number(d.assistant?.configuredProviders ?? (Array.isArray(d.providers) ? d.providers.length : 0));
+    const modCount = Number(d.assistant?.configuredModels ?? lanesArr.reduce((acc, l) => acc + ((l.models || []).length), 0));
+    const pillDismissed = (() => { try { return localStorage.getItem('subswitch_dismiss_assistant_pill') === '1'; } catch { return false; } })();
+    const aTopPill = document.getElementById('v3-assistant-top-pill');
+    if (aTopPill) aTopPill.hidden = hasAssistant || pillDismissed;
+    const aPanel = document.getElementById('v3-sys-assistant-panel');
+    if (aPanel) aPanel.hidden = !hasAssistant;
+    const aSetup = document.getElementById('v3-sys-assistant-setup');
+    if (aSetup) {
+      aSetup.hidden = hasAssistant;
+      if (hasAssistant) aSetup.open = false;
+    }
+    const aGetStarted = document.getElementById('v3-assistant-get-started');
+    if (aGetStarted) aGetStarted.hidden = provCount > 0;
+    const askBtn = document.getElementById('v3-assistant-ask-btn');
+    const sugBtn = document.getElementById('v3-assistant-suggest-btn');
+    const liveDisabled = !hasAssistant || provCount === 0 || (asstLane && asstLane.enabled === false);
+    if (askBtn) askBtn.disabled = liveDisabled;
+    if (sugBtn) sugBtn.disabled = liveDisabled;
+    const vIdx = document.getElementById('v3-verify-index');
+    if (vIdx) vIdx.innerHTML = (d.assistant?.docsIndexAvailable ? '&#10003;' : '&#9675;') + ' <code>docs/index.json</code> present';
+    const vCfg = document.getElementById('v3-verify-config');
+    if (vCfg) vCfg.innerHTML = (d.assistant?.validationOk ? '&#10003;' : '&#9675;') + ' <code>validateConfig()</code> passing';
+    const vMod = document.getElementById('v3-verify-model');
+    if (vMod) vMod.innerHTML = (modCount >= 1 ? '&#10003;' : '&#9675;') + ' &ge;1 configured model (' + modCount + ')';
+    const aSnippet = document.getElementById('v3-assistant-snippet');
+    if (aSnippet) {
+      let firstModel = String(d.assistant?.firstActiveModel || '').trim();
+      if (!firstModel) {
+        for (const lane of lanesArr) {
+          if (Array.isArray(lane?.models)) {
+            const found = lane.models.find((m) => typeof m === 'string' && m.trim().length > 0);
+            if (found) { firstModel = found.trim(); break; }
+          }
+        }
+      }
+      if (!firstModel) firstModel = '<provider>:<model>';
+      aSnippet.textContent = JSON.stringify({
+        id: 'assistant',
+        bus: 'AI Assistant',
+        label: 'Docs Assistant',
+        models: [firstModel],
+        maxChainSpend: 0.05,
+        admission: { maxInFlight: 2 },
+      }, null, 2);
+    }
+    const undoBtn = document.getElementById('v3-assistant-undo-btn');
+    if (undoBtn) undoBtn.disabled = !v3AssistantPrevConfigSnapshot;
+    const aIndexNote = document.getElementById('v3-assistant-index-note');
+    if (aIndexNote) aIndexNote.hidden = !(d.assistant && d.assistant.docsIndexAvailable);
     v3RenderMetricsPanel(d);
   }
+
+  window.v3DismissAssistantPill = function v3DismissAssistantPill() {
+    try { localStorage.setItem('subswitch_dismiss_assistant_pill', '1'); } catch {}
+    const el = document.getElementById('v3-assistant-top-pill');
+    if (el) el.hidden = true;
+  };
+
+  window.v3DismissFirstUseBanner = function v3DismissFirstUseBanner() {
+    try { localStorage.setItem('subswitch_dismiss_first_use', '1'); } catch {}
+    const el = document.getElementById('v3-first-use-banner');
+    if (el) el.hidden = true;
+  };
+
+  window.v3GoToAssistant = function v3GoToAssistant() {
+    v3SwitchTab('system');
+    const d = v3HealthCache || {};
+    const hasAssistant = Array.isArray(d.lanes) && d.lanes.some((l) => String(l?.id || '').toLowerCase() === 'assistant');
+    const target = document.getElementById(hasAssistant ? 'v3-sys-assistant-panel' : 'v3-sys-assistant-setup');
+    if (target) {
+      if (!hasAssistant && target.tagName === 'DETAILS') target.open = true;
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  let v3PendingAutoConfig = null;
+  window.v3CancelAutoConfigure = function v3CancelAutoConfigure() {
+    v3PendingAutoConfig = null;
+    const box = document.getElementById('v3-autoconfigure-box');
+    if (box) box.hidden = true;
+  };
+
+  window.v3PreviewAutoConfigure = async function v3PreviewAutoConfigure(mode) {
+    const box = document.getElementById('v3-autoconfigure-box');
+    const stEl = document.getElementById('v3-autoconfigure-status');
+    const diffEl = document.getElementById('v3-autoconfigure-diff');
+    const confirmBtn = document.getElementById('v3-autoconfigure-confirm-btn');
+    if (!box || !stEl || !diffEl) return;
+    box.hidden = false;
+    stEl.textContent = 'Building candidate config preview…';
+    diffEl.textContent = '';
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+      const curRes = await fetch('/api/config');
+      const rawCur = await curRes.json();
+      const cur = (rawCur && typeof rawCur === 'object' && rawCur.config && typeof rawCur.config === 'object') ? rawCur.config : (rawCur || {});
+      const next = JSON.parse(JSON.stringify(cur));
+      if (!Array.isArray(next.lanes)) next.lanes = [];
+      const existing = next.lanes.find((l) => String(l?.id || '').toLowerCase() === 'assistant');
+      if (existing) {
+        stEl.textContent = 'Already configured: an "assistant" lane already exists. Edit it in Routes or Full Config rather than overwriting.';
+        diffEl.textContent = JSON.stringify(existing, null, 2);
+        v3PendingAutoConfig = null;
+        return;
+      }
+      const d = v3HealthCache || {};
+      let firstModel = String(d.assistant?.firstActiveModel || '').trim();
+      if (!firstModel) {
+        for (const lane of next.lanes) {
+          if (Array.isArray(lane?.models)) {
+            const found = lane.models.find((m) => typeof m === 'string' && m.trim().length > 0);
+            if (found) { firstModel = found.trim(); break; }
+          }
+        }
+      }
+      const hasProviders = Array.isArray(next.providers) && next.providers.length > 0;
+      let laneDraft;
+      if (mode === 'ollama') {
+        if (!Array.isArray(next.providers)) next.providers = [];
+        if (!next.providers.some((p) => String(p?.id || '').toLowerCase() === 'ollama')) {
+          const ollamaBase = String(next.localFallback?.baseUrl || '').trim();
+          next.providers.push({ id: 'ollama', baseUrl: ollamaBase, apiKeyEnv: '', models: ['qwen2.5:3b'] });
+        }
+        laneDraft = { id: 'assistant', bus: 'AI Assistant', label: 'Docs Assistant (Ollama)', models: ['ollama:qwen2.5:3b'], maxChainSpend: 0, admission: { maxInFlight: 1 } };
+      } else if (mode === 'docs_only') {
+        laneDraft = { id: 'assistant', bus: 'AI Assistant', label: 'Docs Assistant (Search Only)', enabled: false, models: [], maxChainSpend: 0, admission: { maxInFlight: 1 } };
+      } else if (mode === 'cloud' && firstModel) {
+        laneDraft = { id: 'assistant', bus: 'AI Assistant', label: 'Docs Assistant', models: [firstModel], maxChainSpend: 0.05, admission: { maxInFlight: 2 } };
+      } else if (hasProviders && firstModel) {
+        laneDraft = { id: 'assistant', bus: 'AI Assistant', label: 'Docs Assistant', models: [firstModel], maxChainSpend: 0.05, admission: { maxInFlight: 2 } };
+      } else {
+        laneDraft = { id: 'assistant', bus: 'AI Assistant', label: 'Docs Assistant (Draft)', enabled: false, models: ['<provider>:<model>'], maxChainSpend: 0.05, admission: { maxInFlight: 1 } };
+      }
+      next.lanes.push(laneDraft);
+      const valRes = await fetch('/api/config/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config: next }),
+      });
+      const valData = await valRes.json().catch(() => ({}));
+      if (!valRes.ok || !valData.ok) {
+        const errs = (valData.validation?.errors || []).join('; ') || valData.error || ('HTTP ' + valRes.status);
+        stEl.textContent = 'Validation failed (Confirm & Save disabled): ' + errs;
+        diffEl.textContent = valData.diff || JSON.stringify(laneDraft, null, 2);
+        v3PendingAutoConfig = null;
+        return;
+      }
+      const warns = (valData.validation?.warnings || []).length;
+      v3PendingAutoConfig = next;
+      stEl.textContent = 'validateConfig() passed' + (warns ? ' (' + warns + ' warning(s))' : '') + ' — review the diff below and click Confirm & Save to submit to POST /api/config.';
+      diffEl.textContent = valData.diff || JSON.stringify(laneDraft, null, 2);
+      if (confirmBtn) confirmBtn.disabled = false;
+    } catch {
+      stEl.textContent = 'Failed to load current config.';
+      v3PendingAutoConfig = null;
+    }
+  };
+
+  let v3AssistantPrevConfigSnapshot = null;
+  let v3PendingManageConfig = null;
+
+  function v3SanitizeSnapshot(cfg) {
+    const clone = JSON.parse(JSON.stringify(cfg || {}));
+    if (clone.alerts && typeof clone.alerts === 'object') {
+      delete clone.alerts.maskedSmtpPass;
+      delete clone.alerts.smtpPass;
+      delete clone.alerts.hasSmtpPass;
+    }
+    return clone;
+  }
+
+  window.v3ConfirmAutoConfigure = async function v3ConfirmAutoConfigure() {
+    if (!v3PendingAutoConfig) return;
+    const stEl = document.getElementById('v3-autoconfigure-status');
+    const confirmBtn = document.getElementById('v3-autoconfigure-confirm-btn');
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+      const preRes = await fetch('/api/config');
+      const preRaw = await preRes.json().catch(() => ({}));
+      const preCfg = (preRaw && typeof preRaw === 'object' && preRaw.config && typeof preRaw.config === 'object') ? preRaw.config : preRaw;
+      const r = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(v3PendingAutoConfig),
+      });
+      const out = await r.json().catch(() => ({}));
+      if (r.ok) {
+        if (preCfg && typeof preCfg === 'object') v3AssistantPrevConfigSnapshot = v3SanitizeSnapshot(preCfg);
+        v3PendingAutoConfig = null;
+        try { localStorage.removeItem('subswitch_dismiss_assistant_pill'); } catch {}
+        showToast('Assistant lane saved via /api/config');
+        await v3RefreshStatus();
+        v3RenderSystem();
+        const box = document.getElementById('v3-autoconfigure-box');
+        if (box) box.hidden = true;
+      } else {
+        if (stEl) stEl.textContent = 'Validation rejected save: ' + (out.error || (Array.isArray(out.errors) ? out.errors.join('; ') : r.status));
+        if (confirmBtn) confirmBtn.disabled = false;
+      }
+    } catch {
+      if (stEl) stEl.textContent = 'Save request failed.';
+      if (confirmBtn) confirmBtn.disabled = false;
+    }
+  };
+
+  window.v3CancelManageAssistant = function v3CancelManageAssistant() {
+    v3PendingManageConfig = null;
+    const box = document.getElementById('v3-assistant-manage-box');
+    if (box) box.hidden = true;
+  };
+
+  window.v3PreviewUndoAssistant = async function v3PreviewUndoAssistant() {
+    if (!v3AssistantPrevConfigSnapshot) return;
+    const box = document.getElementById('v3-assistant-manage-box');
+    const stEl = document.getElementById('v3-assistant-manage-status');
+    const diffEl = document.getElementById('v3-assistant-manage-diff');
+    const confirmBtn = document.getElementById('v3-assistant-manage-confirm-btn');
+    if (!box || !stEl || !diffEl) return;
+    box.hidden = false;
+    stEl.textContent = 'Validating undo snapshot…';
+    diffEl.textContent = '';
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+      const valRes = await fetch('/api/config/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config: v3AssistantPrevConfigSnapshot }),
+      });
+      const valData = await valRes.json().catch(() => ({}));
+      if (!valRes.ok || !valData.ok) {
+        const errs = (valData.validation?.errors || []).join('; ') || valData.error || ('HTTP ' + valRes.status);
+        stEl.textContent = 'Undo validation failed: ' + errs;
+        v3PendingManageConfig = null;
+        return;
+      }
+      v3PendingManageConfig = v3AssistantPrevConfigSnapshot;
+      stEl.textContent = 'Undo snapshot passed validateConfig() — confirm to restore via POST /api/config.';
+      diffEl.textContent = valData.diff || JSON.stringify(v3AssistantPrevConfigSnapshot, null, 2);
+      if (confirmBtn) confirmBtn.disabled = false;
+    } catch {
+      stEl.textContent = 'Undo validation request failed.';
+      v3PendingManageConfig = null;
+    }
+  };
+
+  window.v3PreviewRemoveAssistant = async function v3PreviewRemoveAssistant() {
+    const box = document.getElementById('v3-assistant-manage-box');
+    const stEl = document.getElementById('v3-assistant-manage-status');
+    const diffEl = document.getElementById('v3-assistant-manage-diff');
+    const confirmBtn = document.getElementById('v3-assistant-manage-confirm-btn');
+    if (!box || !stEl || !diffEl) return;
+    box.hidden = false;
+    stEl.textContent = 'Building removal preview…';
+    diffEl.textContent = '';
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+      const curRes = await fetch('/api/config');
+      const rawCur = await curRes.json();
+      const cur = (rawCur && typeof rawCur === 'object' && rawCur.config && typeof rawCur.config === 'object') ? rawCur.config : (rawCur || {});
+      const next = JSON.parse(JSON.stringify(cur));
+      next.lanes = (Array.isArray(next.lanes) ? next.lanes : []).filter((l) => String(l?.id || '').toLowerCase() !== 'assistant');
+      const valRes = await fetch('/api/config/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config: next }),
+      });
+      const valData = await valRes.json().catch(() => ({}));
+      if (!valRes.ok || !valData.ok) {
+        const errs = (valData.validation?.errors || []).join('; ') || valData.error || ('HTTP ' + valRes.status);
+        stEl.textContent = 'Removal validation failed: ' + errs;
+        v3PendingManageConfig = null;
+        return;
+      }
+      v3PendingManageConfig = next;
+      stEl.textContent = 'Removal passed validateConfig() — confirm to remove the "assistant" lane via POST /api/config.';
+      diffEl.textContent = valData.diff || 'Removed lane id="assistant"';
+      if (confirmBtn) confirmBtn.disabled = false;
+    } catch {
+      stEl.textContent = 'Failed to build removal preview.';
+      v3PendingManageConfig = null;
+    }
+  };
+
+  window.v3ConfirmManageAssistant = async function v3ConfirmManageAssistant() {
+    if (!v3PendingManageConfig) return;
+    const stEl = document.getElementById('v3-assistant-manage-status');
+    const confirmBtn = document.getElementById('v3-assistant-manage-confirm-btn');
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+      const preRes = await fetch('/api/config');
+      const preRaw = await preRes.json().catch(() => ({}));
+      const preCfg = (preRaw && typeof preRaw === 'object' && preRaw.config && typeof preRaw.config === 'object') ? preRaw.config : preRaw;
+      const r = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(v3PendingManageConfig),
+      });
+      const out = await r.json().catch(() => ({}));
+      if (r.ok) {
+        if (preCfg && typeof preCfg === 'object') v3AssistantPrevConfigSnapshot = v3SanitizeSnapshot(preCfg);
+        v3PendingManageConfig = null;
+        showToast('Assistant configuration updated via /api/config');
+        await v3RefreshStatus();
+        v3RenderSystem();
+        const box = document.getElementById('v3-assistant-manage-box');
+        if (box) box.hidden = true;
+      } else {
+        if (stEl) stEl.textContent = 'Save rejected: ' + (out.error || r.status);
+        if (confirmBtn) confirmBtn.disabled = false;
+      }
+    } catch {
+      if (stEl) stEl.textContent = 'Save request failed.';
+      if (confirmBtn) confirmBtn.disabled = false;
+    }
+  };
+
+  window.v3OpenDocViewer = async function v3OpenDocViewer(docPath, anchor) {
+    const bd = document.getElementById('v3-doc-viewer-backdrop');
+    const dr = document.getElementById('v3-doc-viewer');
+    const titleEl = document.getElementById('v3-doc-viewer-title');
+    const bodyEl = document.getElementById('v3-doc-viewer-body');
+    const p = String(docPath || '').trim();
+    if (!bd || !dr || !bodyEl || !p) return;
+    if (titleEl) titleEl.textContent = p + (anchor ? (' #' + anchor) : '');
+    bodyEl.innerHTML = '<p class="v3-muted">Loading document…</p>';
+    bd.classList.add('open');
+    dr.classList.add('open');
+    try {
+      const r = await fetch('/api/assistant/doc?path=' + encodeURIComponent(p));
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || !data.ok) {
+        bodyEl.innerHTML = '<p class="v3-muted">Document unavailable: ' + escHtml(data.error || ('HTTP ' + r.status)) + '</p>';
+        return;
+      }
+      bodyEl.innerHTML = renderSafeMarkdown(data.content || '');
+    } catch {
+      bodyEl.innerHTML = '<p class="v3-muted">Failed to load document.</p>';
+    }
+  };
+
+  window.v3CloseDocViewer = function v3CloseDocViewer() {
+    const bd = document.getElementById('v3-doc-viewer-backdrop');
+    const dr = document.getElementById('v3-doc-viewer');
+    if (bd) bd.classList.remove('open');
+    if (dr) dr.classList.remove('open');
+  };
+
+  window.v3OpenAssistantPopout = function v3OpenAssistantPopout(prefillQuery) {
+    const bd = document.getElementById('v3-assistant-popout-backdrop');
+    const dr = document.getElementById('v3-assistant-popout');
+    if (bd) bd.classList.add('open');
+    if (dr) dr.classList.add('open');
+    v3RenderPopoutThread();
+    const inp = document.getElementById('v3-popout-input');
+    if (inp && typeof prefillQuery === 'string' && prefillQuery.trim()) {
+      inp.value = prefillQuery.trim();
+    }
+    if (inp) inp.focus();
+  };
+
+  window.v3CloseAssistantPopout = function v3CloseAssistantPopout() {
+    const bd = document.getElementById('v3-assistant-popout-backdrop');
+    const dr = document.getElementById('v3-assistant-popout');
+    if (bd) bd.classList.remove('open');
+    if (dr) dr.classList.remove('open');
+  };
+
+  window.v3PopoutSearch = async function v3PopoutSearch() {
+    const q = String(document.getElementById('v3-popout-input')?.value || '').trim();
+    const sEl = document.getElementById('v3-popout-status');
+    const oEl = document.getElementById('v3-popout-output');
+    const cEl = document.getElementById('v3-popout-citations');
+    const fEl = document.getElementById('v3-popout-followups');
+    if (!q || !sEl || !oEl) return;
+    sEl.textContent = 'Searching docs/index.json…';
+    oEl.innerHTML = '';
+    if (cEl) cEl.innerHTML = '';
+    if (fEl) fEl.innerHTML = '';
+    try {
+      const r = await fetch('/api/assistant/search?q=' + encodeURIComponent(q));
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        sEl.textContent = 'Search unavailable: ' + (data.error || r.status);
+        return;
+      }
+      const hits = Array.isArray(data.chunks) ? data.chunks : [];
+      sEl.textContent = hits.length + ' matching documentation chunk(s) (offline search)';
+      if (hits.length === 0) {
+        oEl.innerHTML = '<p class="v3-muted">No matching chunks.</p>';
+        return;
+      }
+      oEl.innerHTML = hits.map((c) => {
+        const docPath = String(c.doc || String(c.chunkId || '').split('#')[0] || '');
+        const anchor = String(c.chunkId || '').split('#')[1] || '';
+        const snip = String(c.snippet || c.text || '').replace(/\\s+/g, ' ').trim().slice(0, 220);
+        const askQ = 'Explain ' + (c.heading || docPath) + ' from ' + docPath;
+        return '<div class="v3-doc-card">'
+          + '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">'
+          + '<button type="button" class="v3-cite-chip" data-doc-path="' + escHtml(docPath) + '" data-doc-anchor="' + escHtml(anchor) + '" onclick="v3OpenDocViewer(this.dataset.docPath, this.dataset.docAnchor)">' + escHtml(c.chunkId || docPath) + '</button>'
+          + '<button type="button" class="v3-nav-btn" style="font-size:0.72rem;padding:2px 7px;" data-ask-q="' + escHtml(askQ) + '" onclick="v3PopoutFollowUp(this.dataset.askQ)">Ask about this</button>'
+          + '</div>'
+          + '<div style="font-weight:600;font-size:0.82rem;margin-bottom:2px;">' + escHtml(c.heading || '') + '</div>'
+          + (snip ? '<div class="v3-muted" style="margin:0;font-size:0.78rem;line-height:1.38;">' + escHtml(snip) + '</div>' : '')
+          + '</div>';
+      }).join('');
+    } catch {
+      sEl.textContent = 'Search request failed.';
+    }
+  };
+
+  let v3PopoutThread = (() => {
+    try { const raw = sessionStorage.getItem('subswitch_assistant_thread'); return raw ? JSON.parse(raw) : []; } catch { return []; }
+  })();
+  let v3PopoutSlots = (() => {
+    try { const raw = sessionStorage.getItem('subswitch_assistant_slots'); return raw ? JSON.parse(raw) : {}; } catch { return {}; }
+  })();
+  function v3SavePopoutState() {
+    if (v3PopoutThread.length > 16) v3PopoutThread = v3PopoutThread.slice(v3PopoutThread.length - 16);
+    try {
+      sessionStorage.setItem('subswitch_assistant_thread', JSON.stringify(v3PopoutThread));
+      sessionStorage.setItem('subswitch_assistant_slots', JSON.stringify(v3PopoutSlots));
+    } catch {}
+  }
+
+  function v3FormatBreakdown(obj) {
+    if (!obj || typeof obj !== 'object') return '';
+    const entries = Object.entries(obj).filter(([, v]) => Number(v) > 0);
+    return entries.map(([k, v]) => escHtml(k) + ': <strong>' + Number(v) + '</strong>').join(' · ');
+  }
+
+  function v3RenderErrorRows(rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    if (list.length === 0) return '';
+    const items = list.map((row) => {
+      const summaryText = row.compact || [row.statusCode || 'err', row.lane || '-', row.model || '-', row.cooldownRemainingSeconds ? ('cooldown ' + row.cooldownRemainingSeconds + 's') : ''].filter(Boolean).join(' · ');
+      const detailLines = [
+        row.timestamp ? ('Time: ' + row.timestamp) : '',
+        row.provider ? ('Provider: ' + row.provider) : '',
+        row.errorClass ? ('Class: ' + row.errorClass) : '',
+        row.requestId ? ('Request ID: ' + row.requestId) : '',
+        row.message ? ('Message: ' + row.message) : '',
+      ].filter(Boolean).join('\\n');
+      return '<details class="v3-err-row"><summary>' + escHtml(summaryText) + '</summary>'
+        + '<div class="v3-err-detail">' + escHtml(detailLines || JSON.stringify(row, null, 2)) + '</div></details>';
+    }).join('');
+    return '<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:0.78rem;color:var(--muted);">Show ' + list.length + ' row' + (list.length === 1 ? '' : 's') + '</summary>' + items + '</details>';
+  }
+
+  function v3ProvenanceBadge(prov) {
+    if (prov === 'live_state') return '<span class="v3-prov-tag v3-prov-live">Live state · 0 tokens</span>';
+    if (prov === 'hybrid') return '<span class="v3-prov-tag v3-prov-hybrid">Hybrid (live + docs)</span>';
+    return '<span class="v3-prov-tag v3-prov-docs">Grounded docs</span>';
+  }
+
+  function v3RenderTurnHtml(turn) {
+    const prov = turn.provenance || (turn.status === 'live_state' ? 'live_state' : 'docs');
+    let bodyHtml = '';
+    if (turn.liveStateStrip) {
+      bodyHtml += '<div class="v3-live-strip">' + escHtml(turn.liveStateStrip) + '</div>';
+    }
+    if (turn.summary && typeof turn.summary === 'object') {
+      const s = turn.summary;
+      const winLabel = s.windowHours ? (s.windowHours + 'h') : 'all time';
+      bodyHtml += '<div style="margin-bottom:4px;font-size:0.84rem;"><strong>Total errors (' + escHtml(winLabel) + '): ' + Number(s.total || 0) + '</strong></div>';
+      const byStatus = v3FormatBreakdown(s.byStatus);
+      const byLane = v3FormatBreakdown(s.byLane);
+      const byProv = v3FormatBreakdown(s.byProvider);
+      if (byStatus) bodyHtml += '<div class="v3-muted" style="margin:2px 0;font-size:0.76rem;">Status: ' + byStatus + '</div>';
+      if (byLane) bodyHtml += '<div class="v3-muted" style="margin:2px 0;font-size:0.76rem;">Lane: ' + byLane + '</div>';
+      if (byProv) bodyHtml += '<div class="v3-muted" style="margin:2px 0;font-size:0.76rem;">Provider: ' + byProv + '</div>';
+      if (Array.isArray(turn.rows) && turn.rows.length > 0) {
+        bodyHtml += v3RenderErrorRows(turn.rows);
+      }
+    } else if (turn.a) {
+      bodyHtml += '<div style="font-size:0.83rem;line-height:1.45;">' + renderSafeMarkdown(turn.a) + '</div>';
+      if (Array.isArray(turn.rows) && turn.rows.length > 0) {
+        bodyHtml += v3RenderErrorRows(turn.rows);
+      }
+    }
+    if (turn.citationVerified === false && turn.unverifiedReason) {
+      bodyHtml += '<div class="v3-muted" style="margin-top:4px;font-size:0.72rem;color:#fca5a5;">Citations unverified: ' + escHtml(turn.unverifiedReason) + '</div>';
+    }
+    return '<div class="v3-thread-turn">'
+      + '<div class="v3-thread-q"><span>' + escHtml(turn.q || '') + '</span>' + v3ProvenanceBadge(prov) + '</div>'
+      + bodyHtml
+      + '</div>';
+  }
+
+  function v3RenderPopoutThread() {
+    const oEl = document.getElementById('v3-popout-output');
+    if (!oEl) return;
+    if (!Array.isArray(v3PopoutThread) || v3PopoutThread.length === 0) {
+      oEl.innerHTML = '';
+      return;
+    }
+    oEl.innerHTML = v3PopoutThread.map(v3RenderTurnHtml).join('');
+    oEl.scrollTop = oEl.scrollHeight;
+  }
+
+  window.v3ClearPopoutChat = function v3ClearPopoutChat() {
+    v3PopoutThread = [];
+    v3PopoutSlots = {};
+    v3SavePopoutState();
+    const sEl = document.getElementById('v3-popout-status');
+    const oEl = document.getElementById('v3-popout-output');
+    const cEl = document.getElementById('v3-popout-citations');
+    const fEl = document.getElementById('v3-popout-followups');
+    if (sEl) sEl.textContent = 'Chat cleared.';
+    if (oEl) oEl.innerHTML = '';
+    if (cEl) cEl.innerHTML = '';
+    if (fEl) fEl.innerHTML = '';
+  };
+
+  window.v3PopoutFollowUp = function v3PopoutFollowUp(text) {
+    const label = String(text || '').trim();
+    if (label === 'Open troubleshooting.md') {
+      v3OpenDocViewer('docs/troubleshooting.md', '');
+      return;
+    }
+    const inp = document.getElementById('v3-popout-input');
+    if (inp) inp.value = label;
+    v3PopoutAsk();
+  };
+
+  function v3RenderPopoutFollowUps(chips) {
+    const fEl = document.getElementById('v3-popout-followups');
+    if (!fEl) return;
+    const list = Array.isArray(chips) ? chips : [];
+    fEl.innerHTML = list.map((label) => (
+      '<button type="button" class="v3-nav-btn" style="font-size:0.75rem;padding:2px 8px;" data-followup="' + escHtml(label) + '" onclick="v3PopoutFollowUp(this.dataset.followup)">' + escHtml(label) + '</button>'
+    )).join('');
+  }
+
+  function v3RenderPopoutProvenance(citations, receipts) {
+    const cEl = document.getElementById('v3-popout-citations');
+    if (!cEl) return;
+    const docHtml = (Array.isArray(citations) ? citations : []).map((c) => {
+      const id = typeof c === 'string' ? c : (c.chunkId || c.id || '');
+      const ok = typeof c === 'object' ? c.valid !== false : true;
+      const docPath = String(id).split('#')[0];
+      const anchor = String(id).split('#')[1] || '';
+      return '<button type="button" class="' + (ok ? 'v3-badge-intact' : 'v3-badge-latched') + '" style="font-size:0.72rem;padding:2px 6px;border-radius:999px;cursor:pointer;" data-doc-path="' + escHtml(docPath) + '" data-doc-anchor="' + escHtml(anchor) + '" onclick="v3OpenDocViewer(this.dataset.docPath, this.dataset.docAnchor)">doc: ' + escHtml(id) + '</button>';
+    });
+    const stateHtml = (Array.isArray(receipts) ? receipts : []).map((rc) => (
+      '<span class="v3-badge-ambig" style="font-size:0.72rem;padding:2px 6px;border-radius:999px;">live_state: ' + escHtml(rc.tool || '') + ' · ' + Number(rc.count || 0) + ' match(es) · redacted</span>'
+    ));
+    cEl.innerHTML = docHtml.concat(stateHtml).join('');
+  }
+
+  window.v3PopoutAsk = async function v3PopoutAsk() {
+    const q = String(document.getElementById('v3-popout-input')?.value || '').trim();
+    const sEl = document.getElementById('v3-popout-status');
+    const oEl = document.getElementById('v3-popout-output');
+    const cEl = document.getElementById('v3-popout-citations');
+    const fEl = document.getElementById('v3-popout-followups');
+    if (!q || !sEl || !oEl) return;
+    sEl.textContent = 'Reading state / searching docs…';
+    if (cEl) cEl.innerHTML = '';
+    if (fEl) fEl.innerHTML = '';
+    try {
+      const r = await fetch('/api/assistant/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q, slots: v3PopoutSlots }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (r.status === 404 && data.error === 'assistant_not_configured') {
+        sEl.textContent = 'Assistant is not configured yet (404 assistant_not_configured). Use Search docs for offline lookup or click Open in System to Auto-configure.';
+        return;
+      }
+      if (!r.ok) {
+        sEl.textContent = 'Error: ' + (data.error || r.status);
+        return;
+      }
+      if (data.slots && typeof data.slots === 'object') {
+        v3PopoutSlots = { ...v3PopoutSlots, ...data.slots };
+      }
+      if (data.status === 'live_state') {
+        sEl.textContent = 'Live state (0 LLM tokens)';
+        v3PopoutThread.push({
+          q,
+          status: 'live_state',
+          provenance: 'live_state',
+          a: data.answer || '',
+          summary: data.summary || null,
+          rows: Array.isArray(data.rows) ? data.rows : [],
+        });
+        v3SavePopoutState();
+        v3RenderPopoutThread();
+        v3RenderPopoutProvenance([], data.liveStateReceipts || []);
+        v3RenderPopoutFollowUps(data.followUpChips || []);
+        return;
+      }
+      if (data.degraded === 'search_only' || data.status === 'search_only') {
+        const why = data.decision?.reason ? ' (' + data.decision.reason + ')' : '';
+        const hits = (data.chunks || []).map((c) => {
+          const docPath = String(c.doc || String(c.chunkId || '').split('#')[0] || '');
+          const anchor = String(c.chunkId || '').split('#')[1] || '';
+          const snippet = String(c.snippet || c.text || '').replace(/\\s+/g, ' ').trim().slice(0, 220);
+          return '[' + c.chunkId + '] **' + (c.heading || docPath) + '**' + (snippet ? '\\n' + snippet : '');
+        }).join('\\n\\n');
+        sEl.textContent = 'Search-only fallback' + why;
+        v3PopoutThread.push({
+          q,
+          status: 'search_only',
+          provenance: data.liveStateStrip ? 'hybrid' : 'docs',
+          a: hits || 'No matching chunks.',
+          liveStateStrip: data.liveStateStrip || '',
+        });
+        v3SavePopoutState();
+        v3RenderPopoutThread();
+        v3RenderPopoutProvenance(data.chunks || [], data.liveStateReceipts || []);
+        v3RenderPopoutFollowUps(data.followUpChips || ['Open troubleshooting.md', 'Check live cooldowns']);
+        return;
+      }
+      if (data.insufficient || data.status === 'insufficient_context') {
+        sEl.textContent = 'Insufficient documentation context to answer.';
+        return;
+      }
+      const unverified = data.citationVerified === false;
+      const reason = unverified ? (data.unverifiedReason || 'citation check failed') : '';
+      sEl.textContent = unverified ? ('Citations unverified (' + reason + ')') : 'Citations verified';
+      sEl.title = reason;
+      v3PopoutThread.push({
+        q,
+        status: 'ok',
+        provenance: data.provenance || (data.liveStateStrip ? 'hybrid' : 'docs'),
+        a: String(data.answer || ''),
+        liveStateStrip: data.liveStateStrip || '',
+        citationVerified: data.citationVerified,
+        unverifiedReason: reason,
+      });
+      v3SavePopoutState();
+      v3RenderPopoutThread();
+      v3RenderPopoutProvenance(data.citations || [], data.liveStateReceipts || []);
+      v3RenderPopoutFollowUps(data.followUpChips || ['Active cooldowns', 'Last 10 errors', 'Config summary']);
+    } catch {
+      sEl.textContent = 'Request failed.';
+    }
+  };
+
+  let v3AssistantPendingPatch = null;
+  function v3SetAssistantState(status, text, citations, diffText, canApply, useMarkdown, unverifiedReason) {
+    const sEl = document.getElementById('v3-assistant-status');
+    const oEl = document.getElementById('v3-assistant-output');
+    const cEl = document.getElementById('v3-assistant-citations');
+    const dEl = document.getElementById('v3-assistant-diff');
+    const applyBtn = document.getElementById('v3-assistant-apply-btn');
+    if (sEl) {
+      sEl.textContent = status || '';
+      sEl.title = unverifiedReason || '';
+    }
+    if (oEl) {
+      if (useMarkdown && text) {
+        oEl.innerHTML = renderSafeMarkdown(text);
+      } else {
+        oEl.textContent = text || '';
+      }
+    }
+    if (cEl) {
+      cEl.innerHTML = (Array.isArray(citations) ? citations : []).map((c) => {
+        const id = typeof c === 'string' ? c : (c.chunkId || c.id || '');
+        const ok = typeof c === 'object' ? c.valid !== false : true;
+        const docPath = String(id).split('#')[0];
+        const anchor = String(id).split('#')[1] || '';
+        return '<button type="button" class="' + (ok ? 'v3-badge-intact' : 'v3-badge-latched') + '" style="font-size:0.75rem;padding:2px 6px;border-radius:999px;cursor:pointer;" data-doc-path="' + escHtml(docPath) + '" data-doc-anchor="' + escHtml(anchor) + '" onclick="v3OpenDocViewer(this.dataset.docPath, this.dataset.docAnchor)">' + escHtml(id) + '</button>';
+      }).join('');
+    }
+    if (dEl) {
+      if (diffText) {
+        dEl.hidden = false;
+        dEl.textContent = diffText;
+      } else {
+        dEl.hidden = true;
+        dEl.textContent = '';
+      }
+    }
+    if (applyBtn) applyBtn.disabled = !canApply;
+  }
+
+  window.v3AssistantAsk = async function v3AssistantAsk() {
+    const q = String(document.getElementById('v3-assistant-input')?.value || '').trim();
+    if (!q) return;
+    v3AssistantPendingPatch = null;
+    v3SetAssistantState('Searching docs & asking assistant…', '', [], '', false, false, '');
+    try {
+      const r = await fetch('/api/assistant/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        v3SetAssistantState('Error: ' + (data.error || r.status), '', [], '', false, false, '');
+        return;
+      }
+      if (data.degraded === 'search_only' || data.status === 'search_only') {
+        const hits = (data.chunks || []).map((c) => '[' + c.chunkId + '] **' + (c.heading || '') + '**').join('\\n');
+        v3SetAssistantState('Search-only fallback (upstream unavailable)', hits || 'No matching chunks.', data.chunks || [], '', false, true, '');
+        return;
+      }
+      if (data.insufficient || data.status === 'insufficient_context') {
+        v3SetAssistantState('Insufficient documentation context to answer.', '', data.chunks || [], '', false, false, data.unverifiedReason || '');
+        return;
+      }
+      const unverified = data.citationVerified === false;
+      const reason = unverified ? (data.unverifiedReason || 'citation check failed') : '';
+      const badgeText = unverified ? ('Citations unverified (' + reason + ')') : 'Citations verified';
+      v3SetAssistantState(badgeText, data.answer || '', data.citations || [], '', false, true, reason);
+    } catch {
+      v3SetAssistantState('Request failed.', '', [], '', false, false, '');
+    }
+  };
+
+  window.v3AssistantSuggest = async function v3AssistantSuggest() {
+    const q = String(document.getElementById('v3-assistant-input')?.value || '').trim();
+    if (!q) return;
+    v3AssistantPendingPatch = null;
+    v3SetAssistantState('Generating & validating config patch…', '', [], '', false);
+    try {
+      const r = await fetch('/api/assistant/suggest-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ description: q }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        v3SetAssistantState('Error: ' + (data.error || r.status), '', [], '', false);
+        return;
+      }
+      const vOk = Boolean(data.ok && data.validation?.ok === true);
+      const canApply = vOk && data.degraded !== 'search_only' && data.citationVerified !== false;
+      if (!vOk) {
+        const errs = (data.validation?.errors || []).join('; ') || 'Patch validation failed.';
+        v3SetAssistantState('Validation failed (Apply disabled)', errs, data.chunks || [], data.diff || '', false);
+        return;
+      }
+      v3AssistantPendingPatch = data.suggestion;
+      const warns = (data.validation?.warnings || []).length;
+      v3SetAssistantState('Validated patch ready' + (warns ? ' (' + warns + ' warning(s))' : ''), 'Review the diff below and click Apply to save.', data.chunks || [], data.diff || '', canApply);
+    } catch {
+      v3SetAssistantState('Request failed.', '', [], '', false);
+    }
+  };
+
+  window.v3AssistantApply = async function v3AssistantApply() {
+    if (!v3AssistantPendingPatch) return;
+    const applyBtn = document.getElementById('v3-assistant-apply-btn');
+    if (applyBtn) applyBtn.disabled = true;
+    try {
+      const curRes = await fetch('/api/config');
+      const rawCur = await curRes.json();
+      const cur = (rawCur && typeof rawCur === 'object' && rawCur.config && typeof rawCur.config === 'object') ? rawCur.config : (rawCur || {});
+      const merged = { ...cur, ...v3AssistantPendingPatch };
+      const r = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(merged),
+      });
+      const out = await r.json();
+      if (r.ok) {
+        v3AssistantPrevConfigSnapshot = v3SanitizeSnapshot(cur);
+        v3AssistantPendingPatch = null;
+        try { localStorage.removeItem('subswitch_dismiss_assistant_pill'); } catch {}
+        v3SetAssistantState('Applied config patch.', 'Saved to /api/config.', [], '', false);
+        showToast('Config patch applied');
+        await v3RefreshStatus();
+        v3RenderSystem();
+      } else {
+        v3SetAssistantState('Apply failed: ' + (out.error || r.status), '', [], '', false);
+      }
+    } catch {
+      v3SetAssistantState('Apply failed.', '', [], '', false);
+    }
+  };
 
   let v3PrevHeadline = null;
   function v3DeltaText(cur, prev, suffix = '') {
