@@ -35,7 +35,6 @@ jobs:
           fi
           git remote add github "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git" 2>/dev/null \
             || git remote set-url github "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git"
-<<<<<<< HEAD
 
           git fetch github main --prune
           if git show-ref --verify --quiet refs/remotes/github/main; then
@@ -47,8 +46,6 @@ jobs:
           else
             git push github "HEAD:refs/heads/main"
           fi
-=======
->>>>>>> 52ae6a1 (ci: fix publish-github workflow YAML and tag-only push)
           git push github "refs/tags/${TAG_NAME}"
 
       - name: Create or update GitHub Release with Forgejo notes
