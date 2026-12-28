@@ -21,7 +21,7 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.release.tag_name }}
 
-      - name: Push release commit and tag to GitHub
+      - name: Push release tag to GitHub
         shell: sh
         env:
           GH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
@@ -35,6 +35,7 @@ jobs:
           fi
           git remote add github "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git" 2>/dev/null \
             || git remote set-url github "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git"
+<<<<<<< HEAD
 
           git fetch github main --prune
           if git show-ref --verify --quiet refs/remotes/github/main; then
@@ -46,6 +47,8 @@ jobs:
           else
             git push github "HEAD:refs/heads/main"
           fi
+=======
+>>>>>>> 52ae6a1 (ci: fix publish-github workflow YAML and tag-only push)
           git push github "refs/tags/${TAG_NAME}"
 
       - name: Create or update GitHub Release with Forgejo notes
