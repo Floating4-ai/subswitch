@@ -1,0 +1,39 @@
+name: Schedule GitHub Issues
+
+on:
+  schedule:
+    - cron: '0 14 29,30,31 12 *'
+  workflow_dispatch:
+
+jobs:
+  post-daily-issues:
+    runs-on: docker
+    container:
+      image: buildpack-deps:curl
+    steps:
+      - name: Post issues for today
+        env:
+          GH_TOKEN: ${{ secrets.GH_ISSUES_TOKEN }}
+        run: |
+          TODAY=$(date -u +%Y-%m-%d)
+          echo "Running for $TODAY"
+
+          post_issue() {
+            curl -fsSL -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "X-GitHub-Api-Version: 2026-03-10" \
+              https://api.github.com/repos/Floating4-ai/subswitch/issues \
+              -d "$1"
+          }
+
+          if [ "$TODAY" = "2026-12-29" ]; then
+            post_issue '{"title":"docs: fix README drift — comparison table & OpenAI-compatible claims","body":"Update outdated streaming failover and ingress claims in README.md to match v3.9.0.","labels":["documentation","good first issue"]}'
+            post_issue '{"title":"docs: add docs/troubleshooting.md — error class -> degraded reason -> fix","body":"Map error classes from src/errors.mjs to x-switch-degraded-reason, likely cause, and fix.","labels":["documentation","good first issue"]}'
+          elif [ "$TODAY" = "2026-12-30" ]; then
+            post_issue '{"title":"deploy: systemd unit + docker-compose example with ReadWritePaths and health probes","body":"Document ReadWritePaths, /health/liveness, and /health/ready for bare-metal/LXC and Docker.","labels":["documentation","good first issue"]}'
+            post_issue '{"title":"docs: add docs/glossary.md — bus vs lane vs channel vs route vs chain","body":"Disambiguate core subswitch routing terms without renaming config keys.","labels":["documentation","good first issue"]}'
+          elif [ "$TODAY" = "2026-12-31" ]; then
+            post_issue '{"title":"docs: add recipes/ cookbook (one client per PR)","body":"Add copy-paste client recipes (n8n, Open WebUI, Claude Code, Home Assistant, Paperless-AI) using synthetic placeholders only.","labels":["documentation","help wanted"]}'
+            post_issue '{"title":"test: add anonymized golden replay fixtures from real deployments","body":"Contribute redacted/anonymized JSONL replay fixtures (no keys, prompts, IPs, or bearer tokens).","labels":["help wanted"]}'
+          fi
