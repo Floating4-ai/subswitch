@@ -68,3 +68,20 @@ node src/server.mjs --replay tests/fixtures/evidence_report_sample.jsonl --repor
 - **Routing determinism only:** Offline replay verifies routing decisions (`channelMatch`, `decisionMatch`, `policyMatch`) against captured `decision.inputs` snapshots — not upstream LLM output bytes, which are inherently non-deterministic.
 - **Structural CPR is a proxy:** Continuity Preservation Rate (see `docs/continuity-heuristic.md`) measures salient token overlap (`cpr_score` vs. per-lane `cprThreshold`). It catches gross context resets and does **not** claim semantic equivalence or LLM-as-a-judge grading.
 - **Privacy hygiene:** Credential identifiers in this report are scrubbed via `safeCredentialId()`. Never paste raw API keys, prompts, or bearer tokens into shared reports.
+
+## Quickstart Example
+
+Create a small synthetic ledger (`sample-ledger.jsonl`, placeholder data only):
+
+```jsonl
+{"id":"req-1","status":"ok","provider":"groq","model":"llama-3.3-70b","latency_ms":120}
+{"id":"req-2","status":"ok","provider":"gemini","model":"gemini-2.5-flash","latency_ms":240,"failover":true}
+```
+
+Generate the offline redacted evidence report:
+
+```bash
+node src/server.mjs --replay sample-ledger.jsonl --report
+```
+
+The command prints the deterministic 5-section Markdown report (Decision Evidence, Cost Evidence, Outcome Evidence, Integrity & Capacity, and reproducibility metadata) with credential identifiers scrubbed via `safeCredentialId()`.

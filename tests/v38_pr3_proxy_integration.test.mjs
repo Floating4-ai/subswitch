@@ -38,7 +38,7 @@ test('v3.8 PR3: policy warn mode emits x-switch-policy-warning and records decis
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('x-switch-policy-warning'), 'deniedProviders');
     const health = await (await fetch(`${base}/api/health`)).json();
-    assert.match(health.system.version, /^3\.(8|9)\.\d+$/);
+    assert.match(health.system.version, /^(3\.(8|9)|4\.(0|1))\.\d+$/);
     const ev = (health.recentEvents || []).find((e) => e.type === 'success');
     assert.ok(ev?.decision?.inputs?.policy?.policyHash);
     assert.equal(ev.decision.inputs.policy.mode, 'warn');
