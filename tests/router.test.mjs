@@ -121,3 +121,52 @@ test('inspectRequestCapabilities detects tools, json, and rough token estimate',
   assert.equal(plain.requiresJson, false);
   assert.equal(plain.estimatedTokens, 2);
 });
+
+test('taskRules with matchField: system ignore history in user/assistant/tool messages', () => {
+  const cfg = {
+    lanes: sampleConfig.lanes,
+    taskRules: [
+      { id: 'r-hourly', pattern: 'top-of-the-hour time check', matchField: 'system', lane: 'fast', label: 'generateHourlyTime', enabled: true },
+    ],
+  };
+
+  const historyLeak = resolveRoute(cfg, {
+    body: {
+      model: 'gemini-3.1-flash-lite',
+      messages: [
+        { role: 'system', content: 'Perform one private music-editor review.' },
+        { role: 'user', content: '(the top-of-the-hour time check aired here; its words are withheld)' },
+        { role: 'assistant', content: 'top-of-the-hour time check already done' },
+        { role: 'tool', content: 'top-of-the-hour time check' },
+      ],
+    },
+  });
+  assert.equal(historyLeak.matchedBy, MATCHED_BY.DEFAULT);
+  assert.equal(historyLeak.selectedChannel.id, 'default-chat');
+  assert.equal(historyLeak.taskHint, '');
+
+  const sysHit = resolveRoute(cfg, {
+    body: {
+      model: 'gemini-3.1-flash-lite',
+      messages: [
+        { role: 'system', content: 'Deliver a brief top-of-the-hour time check.' },
+        { role: 'user', content: 'It is 08:00.' },
+      ],
+    },
+  });
+  assert.equal(sysHit.matchedBy, MATCHED_BY.TASK_RULE);
+  assert.equal(sysHit.selectedChannel.id, 'fast');
+  assert.equal(sysHit.taskHint, 'generateHourlyTime');
+
+  const devHit = resolveRoute(cfg, {
+    body: {
+      model: 'gemini-3.1-flash-lite',
+      messages: [
+        { role: 'developer', content: [{ type: 'text', text: 'Deliver a top-of-the-hour time check.' }] },
+        { role: 'user', content: 'It is 09:00.' },
+      ],
+    },
+  });
+  assert.equal(devHit.matchedBy, MATCHED_BY.TASK_RULE);
+  assert.equal(devHit.selectedChannel.id, 'fast');
+});

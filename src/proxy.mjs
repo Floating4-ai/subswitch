@@ -1737,12 +1737,33 @@ export function createSwitchProxy({
   function matchTaskRule(payload) {
     const rules = Array.isArray(config.taskRules) ? config.taskRules : [];
     if (!rules.length || !payload || typeof payload !== 'object') return null;
+    let systemText = null;
     let msgText = null;
     let toolText = null;
+    const extractText = (m) => {
+      if (typeof m?.content === 'string') return m.content;
+      if (Array.isArray(m?.content)) {
+        return m.content.map((p) => (typeof p === 'string' ? p : (typeof p?.text === 'string' ? p.text : ''))).join('\n');
+      }
+      return '';
+    };
+    const getSystemText = () => {
+      if (systemText !== null) return systemText;
+      const msgs = Array.isArray(payload.messages) ? payload.messages : [];
+      systemText = msgs
+        .filter((m) => {
+          const role = String(m?.role || '').toLowerCase();
+          return role === 'system' || role === 'developer';
+        })
+        .map(extractText)
+        .join('\n')
+        .toLowerCase();
+      return systemText;
+    };
     const getMsgText = () => {
       if (msgText !== null) return msgText;
       const msgs = Array.isArray(payload.messages) ? payload.messages : [];
-      msgText = msgs.map((m) => (typeof m?.content === 'string' ? m.content : '')).join('\n').toLowerCase();
+      msgText = msgs.map(extractText).join('\n').toLowerCase();
       return msgText;
     };
     const getToolText = () => {
@@ -1755,9 +1776,10 @@ export function createSwitchProxy({
       if (!r || r.enabled === false || !r.pattern) continue;
       const needle = r.pattern.toLowerCase();
       const field = r.matchField || 'messages';
+      const hitSys = field === 'system' && getSystemText().includes(needle);
       const hitMsg = (field === 'messages' || field === 'any') && getMsgText().includes(needle);
       const hitTool = (field === 'tools' || field === 'any') && getToolText().includes(needle);
-      if (hitMsg || hitTool) return r;
+      if (hitSys || hitMsg || hitTool) return r;
     }
     return null;
   }
@@ -6644,7 +6666,8 @@ ${V3_MARKUP}
             + '<div class="grid">'
             + '<div><label>Match text (substring)</label><input value="' + esc(r.pattern || '') + '" oninput="draftTaskRules[' + i + '].pattern=this.value" placeholder="e.g. classify mood" /></div>'
             + '<div><label>Match field</label><select onchange="draftTaskRules[' + i + '].matchField=this.value">'
-            + '<option value="messages" ' + ((r.matchField||'messages')==='messages'?'selected':'') + '>Messages</option>'
+            + '<option value="system" ' + (r.matchField==='system'?'selected':'') + '>System prompt only</option>'
+            + '<option value="messages" ' + ((r.matchField||'messages')==='messages'?'selected':'') + '>Messages (all roles)</option>'
             + '<option value="tools" ' + (r.matchField==='tools'?'selected':'') + '>Tool names</option>'
             + '<option value="any" ' + (r.matchField==='any'?'selected':'') + '>Messages + Tools</option>'
             + '</select></div>'

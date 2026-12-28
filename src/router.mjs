@@ -91,12 +91,32 @@ export function matchTaskRule(taskRules, payload) {
   const rules = Array.isArray(taskRules) ? taskRules : [];
   if (!rules.length || !payload || typeof payload !== 'object') return null;
 
+  let systemText = null;
   let msgText = null;
   let toolText = null;
+  const extractText = (m) => {
+    if (typeof m?.content === 'string') return m.content;
+    if (Array.isArray(m?.content)) {
+      return m.content.map((p) => (typeof p === 'string' ? p : (typeof p?.text === 'string' ? p.text : ''))).join('\n');
+    }
+    return '';
+  };
+  const getSystemText = () => {
+    if (systemText !== null) return systemText;
+    const msgs = Array.isArray(payload.messages) ? payload.messages : [];
+    systemText = msgs
+      .filter((m) => {
+        const role = String(m?.role || '').toLowerCase();
+        return role === 'system' || role === 'developer';
+      })
+      .map(extractText)
+      .join('\n');
+    return systemText;
+  };
   const getMsgText = () => {
     if (msgText !== null) return msgText;
     const msgs = Array.isArray(payload.messages) ? payload.messages : [];
-    msgText = msgs.map((m) => (typeof m?.content === 'string' ? m.content : '')).join('\n');
+    msgText = msgs.map(extractText).join('\n');
     return msgText;
   };
   const getToolText = () => {
@@ -109,6 +129,7 @@ export function matchTaskRule(taskRules, payload) {
   for (const rule of rules) {
     if (!rule || rule.enabled === false || !rule.pattern) continue;
     const field = rule.matchField || 'messages';
+    const checkSystem = field === 'system';
     const checkMsg = field === 'messages' || field === 'any';
     const checkTool = field === 'tools' || field === 'any';
 
@@ -119,12 +140,13 @@ export function matchTaskRule(taskRules, payload) {
       } catch {
         continue;
       }
-      if ((checkMsg && re.test(getMsgText())) || (checkTool && re.test(getToolText()))) {
+      if ((checkSystem && re.test(getSystemText())) || (checkMsg && re.test(getMsgText())) || (checkTool && re.test(getToolText()))) {
         return rule;
       }
     } else {
       const needle = String(rule.pattern).toLowerCase();
       if (
+        (checkSystem && getSystemText().toLowerCase().includes(needle)) ||
         (checkMsg && getMsgText().toLowerCase().includes(needle)) ||
         (checkTool && getToolText().toLowerCase().includes(needle))
       ) {

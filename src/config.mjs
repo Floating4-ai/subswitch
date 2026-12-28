@@ -218,7 +218,7 @@ export function normalizeTaskRule(raw, idx = 0) {
   const pattern = String(raw.pattern || '').trim();
   if (!pattern) return null;
   const id = normalizeSlug(raw.id || raw.label || `rule-${idx + 1}`, `rule-${idx + 1}`);
-  const matchField = ['messages', 'tools', 'any'].includes(String(raw.matchField || '').trim())
+  const matchField = ['system', 'messages', 'tools', 'any'].includes(String(raw.matchField || '').trim())
     ? String(raw.matchField).trim()
     : 'messages';
   return {
