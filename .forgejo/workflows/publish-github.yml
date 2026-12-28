@@ -27,7 +27,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
           TAG_NAME: ${{ github.event.release.tag_name }}
           TARGET_REPO: Floating4-ai/subswitch
-run: |
+      - name: Push release commit and tag to GitHub
+        shell: sh
+        env:
+          GH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          TARGET_REPO: Floating4-ai/subswitch
+        run: |
           set -eu
           if [ -z "${GH_TOKEN}" ]; then
             echo "Missing secret GH_PUBLISH_TOKEN in Forgejo repo settings."
@@ -46,8 +52,7 @@ run: |
           else
             git push github "HEAD:refs/heads/main"
           fi
-          git push github "refs/tags/${TAG_NAME}"
-      
+          git push github "refs/tags/${TAG_NAME}"     
       - name: Create or update GitHub Release with Forgejo notes
         shell: sh
         env:
