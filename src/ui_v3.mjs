@@ -1220,7 +1220,7 @@ export const V3_SCRIPT = `
         const bugLink = document.getElementById('v3-report-bug-link');
     if (bugLink) {
       const qs = new URLSearchParams({ template: 'bug_report.yml' });
-      const ver = 'subswitch v' + (d.system?.version || '4.1.1') + ', Node ' + (d.system?.nodeVersion || d.system?.node || '');
+      const ver = 'subswitch v' + (d.system?.version || 'unknown') + ', Node ' + (d.system?.nodeVersion || d.system?.node || '');
       qs.set('version', ver);
       const lastCode = (d.recentEvents || []).find((e) => e && e.errorCode)?.errorCode;
       if (lastCode) qs.set('logs', 'errorCode: ' + String(lastCode));

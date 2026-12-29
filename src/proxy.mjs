@@ -83,7 +83,7 @@ import {
   createChatToResponsesStreamTranslator,
 } from './responses_ir.mjs';
 
-const APP_VERSION = '4.1.1';
+const APP_VERSION = '4.2.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -1056,6 +1056,22 @@ export function createSwitchProxy({
     const cur = promAttemptCost.get(key) || { route: route || 'unknown', provider: provider || 'unknown', model: model || 'unknown', outcome: outcome || 'success', usd: 0 };
     cur.usd = Math.max(0, cur.usd + val);
     promAttemptCost.set(key, cur);
+  }
+  /** Collects the token counts of one answer, streamed or not, and books the real cost once. */
+  function usageMeter(lane, result) {
+    let input = 0;
+    let output = 0;
+    return {
+      see(obj) {
+        const u = obj?.usage || obj?.message?.usage || obj?.response?.usage;
+        if (!u) return;
+        input = Math.max(input, Number(u.prompt_tokens ?? u.input_tokens ?? 0) || 0);
+        output = Math.max(output, Number(u.completion_tokens ?? u.output_tokens ?? 0) || 0);
+      },
+      book() {
+        if (input > 0 || output > 0) reconcileActualCost(lane, result.target, input, output, result.costInfo, result.ev);
+      },
+    };
   }
   function reconcileActualCost(lane, target, promptTokens, completionTokens, costInfo, ev) {
     if (!target || !lane) return;
@@ -3803,6 +3819,7 @@ export function createSwitchProxy({
       'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
     };
 
+    const meter = usageMeter(lane, result);
     if (result.sse && result.upstreamRes.body && result.sseState) {
       resHeaders['Content-Type'] = 'text/event-stream; charset=utf-8';
       resHeaders['Cache-Control'] = 'no-cache';
@@ -3824,6 +3841,7 @@ export function createSwitchProxy({
         if (!dataStr || dataStr === '[DONE]') return;
         try {
           const obj = JSON.parse(dataStr);
+          meter.see(obj);
           writeFrames(translator.pushChunk(obj));
         } catch {}
       };
@@ -3861,6 +3879,7 @@ export function createSwitchProxy({
         }
         writeFrames(translator.finish());
       } catch {} finally {
+        meter.book();
         if (!res.writableEnded) res.end();
       }
       return;
@@ -3875,6 +3894,8 @@ export function createSwitchProxy({
       res.end(JSON.stringify({ error: { message: 'Invalid JSON from upstream', type: 'api_error' } }));
       return;
     }
+    meter.see(parsed);
+    meter.book();
     if (parsed && parsed.object === 'response' && Array.isArray(parsed.output)) {
       res.writeHead(result.upstreamRes.status, { ...resHeaders, 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ...parsed, id: parsed.id || responseId }));
@@ -3966,6 +3987,7 @@ export function createSwitchProxy({
     };
     const argsSchema = Object.fromEntries((Array.isArray(lane.toolPolicy) ? lane.toolPolicy : []).filter((t) => t?.name && t.argsSchema).map((t) => [t.name, t.argsSchema]));
 
+    const meter = usageMeter(lane, result);
     if (result.sse && result.upstreamRes.body && result.sseState) {
       resHeaders['Content-Type'] = 'text/event-stream; charset=utf-8';
       resHeaders['Cache-Control'] = 'no-cache';
@@ -4026,6 +4048,7 @@ export function createSwitchProxy({
         if (!dataStr || dataStr === '[DONE]') return;
         try {
           const obj = JSON.parse(dataStr);
+          meter.see(obj);
           writeFrames(translator.pushChunk(obj));
         } catch {}
       };
@@ -4081,6 +4104,7 @@ export function createSwitchProxy({
           }));
         }
       } finally {
+        meter.book();
         if (!res.writableEnded) res.end();
       }
       return;
@@ -4088,6 +4112,7 @@ export function createSwitchProxy({
 
     const upstreamText = await result.upstreamRes.text();
     if (winnerTarget && isAnthropicProvider(winnerTarget)) {
+      try { meter.see(JSON.parse(upstreamText)); meter.book(); } catch {}
       res.writeHead(result.upstreamRes.status, { ...resHeaders, 'Content-Type': 'application/json' });
       res.end(upstreamText);
       return;
@@ -4100,6 +4125,8 @@ export function createSwitchProxy({
       res.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'Invalid JSON from upstream' } }));
       return;
     }
+    meter.see(parsed);
+    meter.book();
 
     // Validate tool_calls before committing to ledger
     const choiceToolCalls = parsed?.choices?.[0]?.message?.tool_calls;

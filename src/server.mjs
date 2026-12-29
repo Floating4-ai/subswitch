@@ -25,7 +25,7 @@ import { checkCatalogProvenance } from './catalog.mjs';
 import { validatePolicyConfig } from './policy.mjs';
 import { loadCanaryProbes, loadCanaryState, saveCanaryState, runCanarySuite } from './canary.mjs';
 
-const APP_VERSION = '4.1.1';
+const APP_VERSION = '4.2.0';
 
 const envFilePath = path.resolve(process.env.ENV_FILE_PATH || '.env');
 

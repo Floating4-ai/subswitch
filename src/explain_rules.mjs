@@ -12,13 +12,16 @@ const PATTERNS = [
   ['model_not_found', new RegExp(`(?:HTTP|Upstream) 404 on ${NAME}`, 'g')],
   ['upstream_outage', new RegExp(`Upstream 5\\d\\d on ${NAME}`, 'g')],
   ['idempotency_state_unknown', new RegExp(`TRANSIENT_UPSTREAM on ${NAME} \\(\\d+ms\\) with Idempotency-Key`, 'g')],
-  ['upstream_timeout', new RegExp(`TRANSIENT_UPSTREAM on ${NAME} \\(\\d+ms\\): (?:This operation was aborted|.*?timed? ?out)`, 'g')],
+  ['upstream_timeout', new RegExp(`TRANSIENT_UPSTREAM on ${NAME} \\(\\d+ms\\): (?:This operation was aborted|aborted|.*?timed? ?out)`, 'g')],
   ['connection_failed', new RegExp(`TRANSIENT_UPSTREAM on ${NAME} \\(\\d+ms\\): fetch failed`, 'g')],
   ['stream_failed_pre_commit', new RegExp(`Stream failed before commit on ${NAME}`, 'g')],
   ['stream_dropped_mid_response', new RegExp(`Stream (?:error|interrupted) on ${NAME}`, 'g')],
-  ['context_window_exceeded', new RegExp(`(?:CONTEXT_LENGTH \\(\\d+\\) from|Skipped) ${NAME}(?=:| \\(estimated)`, 'g')],
+  ['context_window_exceeded', new RegExp(`(?:CONTEXT_LENGTH \\(\\d+\\) from ${NAME}(?=:)|Skipped (?<skipped>[\\w./@:-]+) \\(estimated)`, 'g')],
   ['invalid_request', new RegExp(`INVALID_REQUEST \\(\\d+\\) from ${NAME}(?=:)`, 'g')],
   ['content_filter', new RegExp(`CONTENT_FILTER \\(\\d+\\) from ${NAME}(?=:)`, 'g')],
+  ['unknown_provider', new RegExp(`Skipped ${NAME}: there is no provider`, 'g')],
+  ['policy_blocked', new RegExp(`Skipped ${NAME} \\(policy: `, 'g')],
+  ['output_truncated', new RegExp(`Response truncated at token limit \\(finish_reason=length\\) on ${NAME}`, 'g')],
   ['cost_limit_blocked', new RegExp(`Skipped ${NAME} \\(fallback_cost_limit_exceeded`, 'g')],
   ['continuity_blocked', new RegExp(`Skipped cross-provider ${NAME}`, 'g')],
   ['capability_mismatch', new RegExp(`Skipped ${NAME} \\(missing_`, 'g')],
@@ -44,19 +47,20 @@ export function diagnoseWithRules(input) {
   if (log) log.attempts.forEach((a, i) => {
     if (!a.errorClass) return;
     let cause = BY_CLASS[a.errorClass];
-    if (a.errorClass === 'AUTH_CONFIG') cause = a.status === 404 ? 'model_not_found' : 'auth_rejected';
+    if (a.errorClass === 'AUTH_CONFIG') cause = text.includes(`Skipped ${a.model}: there is no provider`) ? 'unknown_provider' : a.status === 404 ? 'model_not_found' : 'auth_rejected';
     if (a.errorClass === 'TRANSIENT_UPSTREAM') cause = a.reason && REASONS[a.reason] ? REASONS[a.reason] : a.status ? 'upstream_outage' : REASONS[log.degradedReason] || 'connection_failed';
     if (a.errorCode && a.status === 0) cause = 'connection_failed'; // "timeout" also covers failed connects
     if (cause) add(cause, a.model, i, { daily: a.quotaWindow === 'daily', code: a.errorCode });
   });
-  for (const [cause, re] of PATTERNS) for (const m of text.matchAll(re)) add(cause, m.at(-1) ?? m[1], m.index, { daily: /daily/.test(m.groups?.note || '') });
+  for (const [cause, re] of PATTERNS) for (const m of text.matchAll(re)) add(cause, m.groups?.skipped ?? m.slice(1).filter(Boolean).at(-1), m.index, { daily: /daily/.test(m.groups?.note || '') });
   found.sort((a, b) => a.at - b.at);
 
   const reason = text.match(/x-switch-degraded-reason["']?\s*[:=]\s*"?([\w]+)/i)?.[1];
   const status = Number(text.match(/HTTP\/1\.1 (\d{3})|"status":(\d{3})/)?.slice(1).find(Boolean) || 0);
   if (/Durability latched|ledger_persist_failed|ledger_write_failed/.test(text)) { found.length = 0; add('ledger_persist_failed', null, 0); }
   else if (/x-switch-shed["']?:\s*"?true/i.test(text)) { found.length = 0; add('proxy_overloaded', null, 0); }
-  else if (/x-switch-policy-violation/.test(text)) { found.length = 0; add('policy_blocked', text.match(new RegExp(`\\] → ${NAME}`))?.[1] || null, 0); }
+  else if (/x-switch-policy-violation|Request blocked by policy \(/.test(text)) { found.length = 0; add('policy_blocked', text.match(new RegExp(`\\] → ${NAME}`))?.[1] || null, 0); }
+  else if (!found.length && /No compatible models satisfy request capabilities/.test(text)) add('capability_mismatch', null, 0);
   else if (reason && REASONS[reason] && !found.length) add(REASONS[reason], text.match(new RegExp(`x-switch-model-used["']?:\\s*"?${NAME}`))?.[1] || null, 0, { daily: reason === 'daily_quota_exhausted' });
 
   const lane = laneCfg?.id || text.match(/x-proxy-lane["']?:\s*"?([\w-]+)/i)?.[1] || text.match(/"(?:lane|channel)":"([\w-]+)"/)?.[1] || null;

@@ -35,6 +35,10 @@ Canonical reference for `data/config.json` (`schemaVersion: 2`), derived from `s
 - **Default:** `false` (opt-in)
 - **Behavior:** When `true` and a `QUOTA_EXHAUSTED` response has `quotaWindow === "daily"`, honors `parseResetHeaderMs()` (`Math.max` of `x-ratelimit-reset-requests` and `x-ratelimit-reset-tokens`, `120s` floor) or aligns to the next UTC midnight. At `00:00:01 UTC` with no reset header and no `Retry-After`, caps cooldown at `dailyFloorMs * 2` (`<= 30m`) instead of cooling ~24h.
 
+### `countDailyQuotaAsStress`
+- **Type:** `boolean` (default: `false`)
+- Decides whether a pause caused by a used-up daily quota puts an `auto` lane under stress, so that it takes turns through all ready models. By default such a pause does not count and the lane keeps its order. After a restart a pause that is still running counts until it ends.
+
 ### `cooldownOn503`
 - **Type:** boolean
 - **Default:** `true`

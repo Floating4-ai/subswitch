@@ -138,7 +138,7 @@ Not sure = auto, the default. One favorite model with backups = priority. Severa
 
 ### Why does my lane take turns instead of using my order?
 
-The strategy is `auto`. It follows your order only while things are healthy. When two or more models are cooling down, or one is paused for more than 5 minutes, it takes turns through all ready models, also through your last resort. The dashboard shows "Auto · Stressed". Models that use up a small daily quota every day keep the lane in this state. To keep your order always, set the strategy to priority, and remove models that are almost always paused.
+The strategy is `auto`. It follows your order only while things are healthy. When two or more models are cooling down, or one is paused for more than 5 minutes, it takes turns through all ready models, also through your last resort. The dashboard shows "Auto · Stressed". A pause because the daily quota is used up does not count, unless you turn on `countDailyQuotaAsStress` under Full Config, Defaults. After a restart such a pause does count until it ends. To keep your order always, set the strategy to priority, and remove models that are almost always paused.
 
 ### Which settings are for one lane and which for all lanes?
 
@@ -706,15 +706,15 @@ On the Live page, each lane shows its requests and tokens. System, Metrics, Expl
 
 ### Does the dashboard show the cost per lane?
 
-Yes: System, Metrics, "Cost per Route". Route means lane. It shows zero until you set prices in `modelPricing`. The numbers are rough estimates since the last restart and are usually too low, so do not use them as your bill.
+Yes: System, Metrics, "Cost per Route". Route means lane. It shows zero until you set prices in `modelPricing`. The numbers count since the last restart. They use the token counts that the provider returns and your prices. If the provider returns no counts, the cost is a rough estimate that is usually too low. Do not use them as your bill.
 
 ### Is the cost shown estimated or real?
 
-Estimated, and usually too low. It is calculated before the request is sent, from the length of the prompt and your prices. The answer is counted only if your app sends `max_tokens`. Use it to compare lanes, not as a bill. The real cost is on the website of the provider.
+It is calculated from your prices and the token counts that the provider returns with the answer. Without these counts, which often are missing in streamed answers, and for failed attempts, it is only an estimate that is usually too low. In the event, `costBreakdown.basis` says actual or estimated. Special prices for cached tokens are not included. Use it to compare lanes, not as a bill. The real cost is on the website of the provider.
 
 ### Why is my bill higher than expected?
 
-The dashboard shows only a rough estimate that mostly leaves out the answers, so the real bill is normally higher. Other causes: failed attempts that the provider still charges, hedging or cascade calling two models for one request, an expensive fallback, long prompts, or the same key used by another program. Compare with the usage page of the provider, and set a spending limit there.
+The dashboard can be too low: when the provider returns no token counts, for example in many streamed answers, it uses a rough estimate that mostly leaves out the answer. It is also only as good as the prices in `modelPricing`. Other causes: failed attempts that the provider still charges, hedging or cascade calling two models for one request, an expensive fallback, long prompts, or the same key used by another program. Compare with the usage page of the provider, and set a spending limit there.
 
 ## Images, Claude-style requests and the Responses API
 
@@ -857,6 +857,14 @@ Open the request with Inspect and look at the list of attempts. If there is more
 ### What is the Patch Panel?
 
 Another name for Full Config: the place in the dashboard where you change lanes, providers, keys, alerts and task rules. Changes are saved in `data/config.json` and `.env`.
+
+### What does the Explain button do?
+
+It says in plain words what went wrong in a request and what to do next. It is next to error lines in Monitor, Recent Activity. It uses fixed rules, not AI, so it is free and sends nothing anywhere. If no rule fits, it says that the evidence does not identify a cause. It never changes the config.
+
+### Why does an answer stop in the middle, and what does OUTPUT_TRUNCATED mean?
+
+The model reached its token limit (`finish_reason` is length). Raise `max_tokens` in your app. The request itself succeeded, so the Assistant does not count it as an error, although it has a line in Monitor.
 
 ### What is the Call Inspector?
 

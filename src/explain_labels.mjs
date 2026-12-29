@@ -9,6 +9,7 @@
 export const CAUSES = {
   ledger_persist_failed: { rank: 1, cls: null, action: 'fix_disk_and_restart', what: 'The tool or idempotency ledger could not be written, so the durability latch tripped. It stays latched until a restart.' },
   auth_rejected: { rank: 2, cls: 'AUTH_CONFIG', action: 'fix_credential', what: 'The provider rejected the API key (401 or 403).' },
+  unknown_provider: { rank: 2.5, cls: 'AUTH_CONFIG', action: 'remove_or_replace_model', what: 'The part of the model name before the colon matches no provider in the config, so subswitch skipped the model and sent nothing. Add the provider or correct the name.' },
   model_not_found: { rank: 3, cls: 'AUTH_CONFIG', action: 'remove_or_replace_model', what: 'The provider does not serve this model ID (404).' },
   provider_endpoint_wrong: { rank: 4, cls: 'AUTH_CONFIG', action: 'check_network_and_base_url', what: 'Two or more models on this provider returned 404, which points to the provider setup, not to one model. The provider may be missing from the config: then subswitch 4.1.1 sends its models to Gemini.' },
   connection_failed: { rank: 5, cls: 'TRANSIENT_UPSTREAM', action: 'check_network_and_base_url', what: 'subswitch could not open a connection to the provider ("fetch failed" in the log).' },

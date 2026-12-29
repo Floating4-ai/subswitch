@@ -49,7 +49,8 @@ export function getRecentErrors({ events = [], limit = 10, statusCode, lane, pro
   for (const ev of list) {
     if (!ev || typeof ev !== 'object') continue;
     const isErrType = ev.type === 'error' || ev.type === 'rate_limit' || (Number(ev.status) >= 400);
-    if (!isErrType) continue;
+    // A cut-off answer is worth a row in Monitor, but the request succeeded, so it is not counted as an error.
+    if (!isErrType || ev.errorClass === 'OUTPUT_TRUNCATED') continue;
     if (wantStatus !== null && Number.isFinite(wantStatus) && Number(ev.status) !== wantStatus) continue;
     if (wantLane && String(ev.lane || '').trim().toLowerCase() !== wantLane) continue;
     if (wantProv) {
@@ -120,7 +121,8 @@ export function getErrorSummary({ events = [], statusCode, lane, provider, since
   for (const ev of list) {
     if (!ev || typeof ev !== 'object') continue;
     const isErrType = ev.type === 'error' || ev.type === 'rate_limit' || (Number(ev.status) >= 400);
-    if (!isErrType) continue;
+    // A cut-off answer is worth a row in Monitor, but the request succeeded, so it is not counted as an error.
+    if (!isErrType || ev.errorClass === 'OUTPUT_TRUNCATED') continue;
     if (wantStatus !== null && Number.isFinite(wantStatus) && Number(ev.status) !== wantStatus) continue;
     if (wantLane && String(ev.lane || '').trim().toLowerCase() !== wantLane) continue;
     const prov = ev.provider || (String(ev.model || '').includes(':') ? String(ev.model).split(':')[0] : null);

@@ -7,7 +7,7 @@
     },
     {
       "path": "docs/config-reference.md",
-      "sha256": "7cc17d1a4730755295bc19fadb3d79b10f813d13ee7b6cee2a65609e03200c9c"
+      "sha256": "e1263bf1ff36c8634da893dfb652baa876210609d02f5cf96cd2254413a146fc"
     },
     {
       "path": "docs/continuity-heuristic.md",
@@ -23,7 +23,7 @@
     },
     {
       "path": "docs/faq.md",
-      "sha256": "9abca21a97335624ef601b76d0074eaa812b4dedebd4723ee6cc596ff719c982"
+      "sha256": "339976a4d6dd44a2b87ed3fa935171add5dd122e24f0fc30b7129ba634b167f2"
     },
     {
       "path": "docs/glossary.md",
@@ -51,7 +51,7 @@
     },
     {
       "path": "docs/routing-guide.md",
-      "sha256": "fa483ebaed11067923d544d642c85a0bb776c75fcccfb9dd4521c8ba0293bb3c"
+      "sha256": "252b5b85f15840d8341a438c812f437c18281d01e91b6a7e2d2f2016b94f55d5"
     },
     {
       "path": "docs/troubleshooting.md",
@@ -159,6 +159,15 @@
       "kind": "heading",
       "text": "- **Type:** boolean\n- **Default:** `true`\n- **Behavior:** Controls whether HTTP `503` (`TRANSIENT_UPSTREAM`) triggers a short cooldown on the failing target.",
       "sha256": "815897b595437fdc63788b10ad3eb460e5c1d2aa93cf25277e75f8886ee913c3"
+    },
+    {
+      "chunkId": "docs/config-reference.md#countdailyquotaasstress",
+      "path": "docs/config-reference.md",
+      "heading": "countDailyQuotaAsStress",
+      "parentHeading": "Top-Level Fields",
+      "kind": "heading",
+      "text": "- **Type:** `boolean` (default: `false`)\n- Decides whether a pause caused by a used-up daily quota puts an `auto` lane under stress, so that it takes turns through all ready models. By default such a pause does not count and the lane keeps its order. After a restart a pause that is still running counts until it ends.",
+      "sha256": "6b4ca43ca5a41750177e91df3c3df72bd2f740ab455ba377b92702c11db41ce5"
     },
     {
       "chunkId": "docs/config-reference.md#defaultcooldownms",
@@ -850,8 +859,8 @@
       "heading": "Does the dashboard show the cost per lane?",
       "parentHeading": "Costs and tokens",
       "kind": "heading",
-      "text": "Yes: System, Metrics, \"Cost per Route\". Route means lane. It shows zero until you set prices in `modelPricing`. The numbers are rough estimates since the last restart and are usually too low, so do not use them as your bill.",
-      "sha256": "3ecfa14a7d1541fd80430315c57bc99b56f456aa1c4fc0070bb4cb4965122f5f"
+      "text": "Yes: System, Metrics, \"Cost per Route\". Route means lane. It shows zero until you set prices in `modelPricing`. The numbers count since the last restart. They use the token counts that the provider returns and your prices. If the provider returns no counts, the cost is a rough estimate that is usually too low. Do not use them as your bill.",
+      "sha256": "d7895a2d1bed15551455589919f337aeb419867879192133454673791a96f38f"
     },
     {
       "chunkId": "docs/faq.md#does-the-judge-change-the-routing",
@@ -1327,8 +1336,8 @@
       "heading": "Is the cost shown estimated or real?",
       "parentHeading": "Costs and tokens",
       "kind": "heading",
-      "text": "Estimated, and usually too low. It is calculated before the request is sent, from the length of the prompt and your prices. The answer is counted only if your app sends `max_tokens`. Use it to compare lanes, not as a bill. The real cost is on the website of the provider.",
-      "sha256": "e461aca43bf68ea756f257b484a3748b707d6f59206f1d842de292df70f13311"
+      "text": "It is calculated from your prices and the token counts that the provider returns with the answer. Without these counts, which often are missing in streamed answers, and for failed attempts, it is only an estimate that is usually too low. In the event, `costBreakdown.basis` says actual or estimated. Special prices for cached tokens are not included. Use it to compare lanes, not as a bill. The real cost is on the website of the provider.",
+      "sha256": "f9449caf5a6d69360e690ee50e9590e8704a12a8022ad29858cae65d7272b675"
     },
     {
       "chunkId": "docs/faq.md#is-the-daily-summary-sent-on-a-day-without-requests",
@@ -1599,6 +1608,15 @@
       "kind": "heading",
       "text": "It has the usual `error` object with `message` and `type`, as in the OpenAI format. The type is `policy_violation`. It also contains `violations`, `policyHash` and `request_id`.",
       "sha256": "4cf34d264fdeef82d334a72eb80f70ac75cfcaf49f52960e5487e2bce2d1395d"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-the-explain-button-do",
+      "path": "docs/faq.md",
+      "heading": "What does the Explain button do?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "It says in plain words what went wrong in a request and what to do next. It is next to error lines in Monitor, Recent Activity. It uses fixed rules, not AI, so it is free and sends nothing anywhere. If no rule fits, it says that the evidence does not identify a cause. It never changes the config.",
+      "sha256": "cfc73eebd9eed413578a281911ab308fec455197706734b49713581f47542ec7"
     },
     {
       "chunkId": "docs/faq.md#what-does-the-judge-check",
@@ -2483,6 +2501,15 @@
       "sha256": "9be76aa05a7914e8fbb6b004f18aba810b72b9e1322fb1f301cd4a9bdf90df19"
     },
     {
+      "chunkId": "docs/faq.md#why-does-an-answer-stop-in-the-middle-and-what-does-output-truncated-mean",
+      "path": "docs/faq.md",
+      "heading": "Why does an answer stop in the middle, and what does OUTPUT_TRUNCATED mean?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "The model reached its token limit (`finish_reason` is length). Raise `max_tokens` in your app. The request itself succeeded, so the Assistant does not count it as an error, although it has a line in Monitor.",
+      "sha256": "8fc93aded6f4c8a97d899f28908a647bac996626c93f6b4bece12f80d710327c"
+    },
+    {
       "chunkId": "docs/faq.md#why-does-fastest-healthy-behave-like-auto-at-first",
       "path": "docs/faq.md",
       "heading": "Why does fastest_healthy behave like auto at first?",
@@ -2524,8 +2551,8 @@
       "heading": "Why does my lane take turns instead of using my order?",
       "parentHeading": "Routing",
       "kind": "heading",
-      "text": "The strategy is `auto`. It follows your order only while things are healthy. When two or more models are cooling down, or one is paused for more than 5 minutes, it takes turns through all ready models, also through your last resort. The dashboard shows \"Auto · Stressed\". Models that use up a small daily quota every day keep the lane in this state. To keep your order always, set the strategy to priority, and remove models that are almost always paused.",
-      "sha256": "0e42b6a466f701301e782a23c9b9ab097957f40f7675bfa565c97026e3c3225e"
+      "text": "The strategy is `auto`. It follows your order only while things are healthy. When two or more models are cooling down, or one is paused for more than 5 minutes, it takes turns through all ready models, also through your last resort. The dashboard shows \"Auto · Stressed\". A pause because the daily quota is used up does not count, unless you turn on `countDailyQuotaAsStress` under Full Config, Defaults. After a restart such a pause does count until it ends. To keep your order always, set the strategy to priority, and remove models that are almost always paused.",
+      "sha256": "8bba0c272f6f396b11c942d8dda45a4377c6f16d7289a0fb9fbe7e7be4d2ec3b"
     },
     {
       "chunkId": "docs/faq.md#why-is-a-cooldown-24-hours",
@@ -2560,8 +2587,8 @@
       "heading": "Why is my bill higher than expected?",
       "parentHeading": "Costs and tokens",
       "kind": "heading",
-      "text": "The dashboard shows only a rough estimate that mostly leaves out the answers, so the real bill is normally higher. Other causes: failed attempts that the provider still charges, hedging or cascade calling two models for one request, an expensive fallback, long prompts, or the same key used by another program. Compare with the usage page of the provider, and set a spending limit there.",
-      "sha256": "dc3c307d9923a5f8f62caae20460aafda09369402db34acdf627387bbb69f4f8"
+      "text": "The dashboard can be too low: when the provider returns no token counts, for example in many streamed answers, it uses a rough estimate that mostly leaves out the answer. It is also only as good as the prices in `modelPricing`. Other causes: failed attempts that the provider still charges, hedging or cascade calling two models for one request, an expensive fallback, long prompts, or the same key used by another program. Compare with the usage page of the provider, and set a spending limit there.",
+      "sha256": "160244eca1fc63b32c1188ffb320023c9ac7adce27d71c8ea01eaeaa909b0adf"
     },
     {
       "chunkId": "docs/faq.md#why-is-the-bar-at-the-top-of-the-dashboard-amber",
@@ -3010,8 +3037,8 @@
       "heading": "Seven Ordering Strategies",
       "parentHeading": "Routing Decision Guide",
       "kind": "heading",
-      "text": "| Strategy | Behavior | Best For |\n| --- | --- | --- |\n| `auto` | Priority when healthy; switches to `round_robin` when `>= 2` targets are cooling or any cooldown exceeds 5 minutes; restores Priority when all return Ready. | General-purpose default lanes |\n| `priority` | Strict ordered list (`models[0]` → `models[1]` → …). Honors `pinnedModel` and `taskOverrides[taskHint]`. | Predictable primary/backup stacks and assistant lanes |\n| `round_robin` | Rotates evenly across healthy ready candidates using a per-lane cursor. | Spreading load across equal-tier keys/models |\n| `cheapest_healthy` | Sorts ready candidates by estimated cost from `modelPricing` (`1000` in / `256` out tokens), respecting `maxFallbackCostMultiple`. | High-volume workloads with explicit pricing |\n| `fastest_healthy` | Sorts by `p50 × (1 + errorRate)` once all active targets reach `N = 10` samples; falls back to `auto` during cold start. | Latency-sensitive interactive traffic |\n| `quota_headroom` | Sorts by remaining quota headroom computed by `capacityTracker` from `provider.quotaLimits`. | Free/tiered keys where daily/minute exhaustion matters |\n| `cascade` | Starts on the first tier and escalates forward when deterministic quality/schema/tool checks reject a response (up to `maxEscalations`). Also enabled when `cascade.enabled: true`. | Cheap-first routing with deterministic escalation |",
-      "sha256": "e12124f757d6ea7dd10921e7c14a6d2d578f430f64d9f69186042eace7738c9c"
+      "text": "| Strategy | Behavior | Best For |\n| --- | --- | --- |\n| `auto` | Priority when healthy; switches to `round_robin` when `>= 2` targets are cooling or any cooldown exceeds 5 minutes; pauses for a used-up daily quota do not count unless `countDailyQuotaAsStress` is `true`; restores Priority when all return Ready. | General-purpose default lanes |\n| `priority` | Strict ordered list (`models[0]` → `models[1]` → …). Honors `pinnedModel` and `taskOverrides[taskHint]`. | Predictable primary/backup stacks and assistant lanes |\n| `round_robin` | Rotates evenly across healthy ready candidates using a per-lane cursor. | Spreading load across equal-tier keys/models |\n| `cheapest_healthy` | Sorts ready candidates by estimated cost from `modelPricing` (`1000` in / `256` out tokens), respecting `maxFallbackCostMultiple`. | High-volume workloads with explicit pricing |\n| `fastest_healthy` | Sorts by `p50 × (1 + errorRate)` once all active targets reach `N = 10` samples; falls back to `auto` during cold start. | Latency-sensitive interactive traffic |\n| `quota_headroom` | Sorts by remaining quota headroom computed by `capacityTracker` from `provider.quotaLimits`. | Free/tiered keys where daily/minute exhaustion matters |\n| `cascade` | Starts on the first tier and escalates forward when deterministic quality/schema/tool checks reject a response (up to `maxEscalations`). Also enabled when `cascade.enabled: true`. | Cheap-first routing with deterministic escalation |",
+      "sha256": "173fd53bf17abdff39bbe716dc0bb668f6c509267b24824aecfff138642d9865"
     },
     {
       "chunkId": "docs/troubleshooting.md#other-common-x-switch-degraded-reason-values",

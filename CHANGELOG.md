@@ -2,7 +2,7 @@
 
 All notable changes to **SUB/SWITCH** are documented here.
 
-## [Unreleased] — Assistant hardening (beta)
+## [4.2.0] — 2026-12-29
 
 ### Changed
 - **Suggest Config is a beta:** suggestions are shown but not saved. The Apply button appears only with `ASSISTANT_APPLY=on` in `.env`.
@@ -10,6 +10,8 @@ All notable changes to **SUB/SWITCH** are documented here.
 - Questions about your own lanes, models, errors and cooldowns are answered from live data, with follow-ups.
 
 ### Fixed
+- Dashboard costs now use the token counts that the provider returns, for all three APIs. Without counts they stay estimates.
+- Monitor records an event for policy blocks, missing capabilities and answers cut at the token limit.
 - A model with an unknown provider prefix was sent to Gemini. It is now refused.
 - In enforce mode a blocked provider could still receive the prompt. It is now checked before the call.
 - Suggest Config could delete lanes and existing rules, and change settings that nobody asked for.
@@ -17,6 +19,11 @@ All notable changes to **SUB/SWITCH** are documented here.
 - The docs index silently dropped short FAQ entries.
 
 ### Added
+- **Explain** button for error lines in Monitor, with fixed rules and no AI (`GET /api/explain`, admin only).
+- `countDailyQuotaAsStress` (Full Config, Defaults). **Behavior change for `auto` lanes:** a used-up daily quota no longer switches the lane to round robin unless this is on.
+- `/api/assistant/ask` returns `provider`, `model`, `usage` and `requestId`.
+- Color-coded lane names in Recent Activity, and a report-a-bug link.
+- Tests run on every push and before the Docker image is published.
 - `docs/faq.md` with about 230 entries, and tests for all of the above.
 
 ## [4.1.1] — 2026-12-28

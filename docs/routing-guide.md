@@ -18,7 +18,7 @@ For prompt-based classification rules in `taskRules`, prefer `"matchField": "sys
 
 | Strategy | Behavior | Best For |
 | --- | --- | --- |
-| `auto` | Priority when healthy; switches to `round_robin` when `>= 2` targets are cooling or any cooldown exceeds 5 minutes; restores Priority when all return Ready. | General-purpose default lanes |
+| `auto` | Priority when healthy; switches to `round_robin` when `>= 2` targets are cooling or any cooldown exceeds 5 minutes; pauses for a used-up daily quota do not count unless `countDailyQuotaAsStress` is `true`; restores Priority when all return Ready. | General-purpose default lanes |
 | `priority` | Strict ordered list (`models[0]` → `models[1]` → …). Honors `pinnedModel` and `taskOverrides[taskHint]`. | Predictable primary/backup stacks and assistant lanes |
 | `round_robin` | Rotates evenly across healthy ready candidates using a per-lane cursor. | Spreading load across equal-tier keys/models |
 | `cheapest_healthy` | Sorts ready candidates by estimated cost from `modelPricing` (`1000` in / `256` out tokens), respecting `maxFallbackCostMultiple`. | High-volume workloads with explicit pricing |
