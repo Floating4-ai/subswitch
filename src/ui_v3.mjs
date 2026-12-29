@@ -419,8 +419,9 @@ export const V3_MARKUP = `
       <h3>Health &amp; Cooldowns</h3>
       <p class="v3-muted">Current route, target, and credential pool health. Clearing cooldowns starts a 10-second Undo window before resetting.</p>
       <div id="v3-sys-health">Loading…</div>
-      <div style="margin-top:10px;">
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <button type="button" id="v3-sys-clear-cd-btn" class="v3-nav-btn" onclick="v3ClearCooldownsWithUndo()">Clear cooldowns</button>
+        <a id="v3-report-bug-link" class="v3-nav-btn" href="https://github.com/Floating4-ai/subswitch/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Report a bug &#8599;</a>
       </div>
     </div>
     <div class="v3-panel">
