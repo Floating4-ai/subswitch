@@ -513,7 +513,7 @@ export const V3_MARKUP = `
         <input id="v3-assistant-input" type="text" placeholder="Ask about config, routing, policy DSL, or describe a change…" onkeydown="if(event.key==='Enter'){event.preventDefault();v3AssistantAsk();}" style="flex:1;min-width:240px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);" />
         <button type="button" id="v3-assistant-ask-btn" class="v3-nav-btn" onclick="v3AssistantAsk()">Ask</button>
         <button type="button" id="v3-assistant-suggest-btn" class="v3-nav-btn" onclick="v3AssistantSuggest()">Suggest Config</button>
-        <button type="button" id="v3-assistant-apply-btn" class="v3-nav-btn" onclick="v3AssistantApply()" disabled>Apply</button>
+        <button type="button" id="v3-assistant-apply-btn" class="v3-nav-btn" onclick="v3AssistantApply()" title="Switched off by default (beta)" disabled hidden>Apply</button>
       </div>
       <div id="v3-assistant-status" class="v3-muted" style="font-size:0.84rem;margin-bottom:6px;"></div>
       <div id="v3-assistant-output" style="white-space:pre-wrap;font-size:0.88rem;line-height:1.45;"></div>
@@ -1709,6 +1709,7 @@ export const V3_SCRIPT = `
         bodyHtml += v3RenderErrorRows(turn.rows);
       }
     }
+    if (turn.answerCheck === 'skipped') bodyHtml += '<div class="v3-muted" style="font-size:0.72rem;color:var(--muted);margin-top:4px;">This answer was not double-checked, because the model did not reply in time. Please check the source.</div>';
     if (turn.citationVerified === false && turn.unverifiedReason) {
       bodyHtml += '<div class="v3-muted" style="margin-top:4px;font-size:0.72rem;color:#fca5a5;">Citations unverified: ' + escHtml(turn.unverifiedReason) + '</div>';
     }
@@ -1846,7 +1847,10 @@ export const V3_SCRIPT = `
         return;
       }
       if (data.insufficient || data.status === 'insufficient_context') {
-        sEl.textContent = 'Insufficient documentation context to answer.';
+        sEl.textContent = 'Not covered by the documentation';
+        v3PopoutThread.push({ q, status: 'ok', provenance: 'docs', a: String(data.message || 'The SUB/SWITCH documentation does not answer this.') });
+        v3SavePopoutState();
+        v3RenderPopoutThread();
         return;
       }
       const unverified = data.citationVerified === false;
@@ -1860,6 +1864,7 @@ export const V3_SCRIPT = `
         a: String(data.answer || ''),
         liveStateStrip: data.liveStateStrip || '',
         citationVerified: data.citationVerified,
+        answerCheck: data.answerCheck,
         unverifiedReason: reason,
       });
       v3SavePopoutState();
@@ -1932,7 +1937,7 @@ export const V3_SCRIPT = `
         return;
       }
       if (data.insufficient || data.status === 'insufficient_context') {
-        v3SetAssistantState('Insufficient documentation context to answer.', '', data.chunks || [], '', false, false, data.unverifiedReason || '');
+        v3SetAssistantState('Not covered by the documentation', data.message || '', data.chunks || [], '', false, false, data.unverifiedReason || '');
         return;
       }
       const unverified = data.citationVerified === false;
@@ -1967,9 +1972,15 @@ export const V3_SCRIPT = `
         v3SetAssistantState('Validation failed (Apply disabled)', errs, data.chunks || [], data.diff || '', false);
         return;
       }
+      if (data.applyEnabled !== true) {
+        v3SetAssistantState('Suggestion only (beta)', 'Nothing was saved. Check the suggestion below. If it is right, make the change yourself under Full Config.' + ((data.notes || []).length ? '\\n\\nPlease check:\\n- ' + data.notes.join('\\n- ') : ''), data.chunks || [], data.diff || '', false);
+        return;
+      }
+      const applyBtnOn = document.getElementById('v3-assistant-apply-btn');
+      if (applyBtnOn) applyBtnOn.hidden = false;
       v3AssistantPendingPatch = data.suggestion;
       const warns = (data.validation?.warnings || []).length;
-      v3SetAssistantState('Validated patch ready' + (warns ? ' (' + warns + ' warning(s))' : ''), 'Review the diff below and click Apply to save.', data.chunks || [], data.diff || '', canApply);
+      v3SetAssistantState('Validated patch ready' + (warns ? ' (' + warns + ' warning(s))' : ''), 'Review the diff below and click Apply to save.' + ((data.notes || []).length ? '\\n\\nPlease check:\\n- ' + data.notes.join('\\n- ') : ''), data.chunks || [], data.diff || '', canApply);
     } catch {
       v3SetAssistantState('Request failed.', '', [], '', false);
     }

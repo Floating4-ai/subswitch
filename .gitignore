@@ -4,3 +4,6 @@ node_modules/
 .DS_Store
 *.log
 backup-*/
+subswitch-health.json
+subswitch-journal.log
+subswitch_real_incidents.jsonl

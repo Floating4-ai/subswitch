@@ -36,7 +36,8 @@ export function makeLiveStateReceipt({ tool, filter = {}, count = 0, nowMs = Dat
  * Bounded, redacted reader for recent error/rate_limit/failover events.
  * Hard-capped to 1..50 rows; never emits headers, tokens, or request bodies.
  */
-export function getRecentErrors({ events = [], limit = 10, statusCode, lane, provider, since, nowMs = Date.now() } = {}) {
+export function getRecentErrors({ events = [], limit = 10, statusCode, lane, provider, since: sinceArg, windowHours, nowMs = Date.now() } = {}) {
+  const since = sinceArg || (Number(windowHours) > 0 ? new Date(nowMs - Number(windowHours) * 3600_000).toISOString() : '');
   const cap = clampLimit(limit, 10, 1, 50);
   const wantStatus = statusCode !== undefined && statusCode !== null && statusCode !== '' ? Number(statusCode) : null;
   const wantLane = lane ? String(lane).trim().toLowerCase() : '';
@@ -100,7 +101,7 @@ export function formatCompactErrorRow(row) {
 /**
  * Aggregate/count error summary reader over the in-memory event ring buffer.
  */
-export function getErrorSummary({ events = [], statusCode, lane, provider, since, windowHours, limit = 50, nowMs = Date.now() } = {}) {
+export function getErrorSummary({ events = [], statusCode, lane, provider, since, windowHours, sinceLabel = '', limit = 50, nowMs = Date.now() } = {}) {
   const effectiveSince = since || (Number.isFinite(Number(windowHours)) && Number(windowHours) > 0
     ? new Date(nowMs - Number(windowHours) * 3600_000).toISOString()
     : '');
@@ -153,9 +154,10 @@ export function getErrorSummary({ events = [], statusCode, lane, provider, since
   }
 
   const rows = allRows.slice(0, cap);
-  const windowLabel = Number.isFinite(Number(windowHours)) && Number(windowHours) > 0
-    ? `${Number(windowHours)}h`
-    : (since ? 'window' : 'recent');
+  const wh = Number(windowHours);
+  const windowLabel = sinceLabel || (Number.isFinite(wh) && wh > 0
+    ? (wh < 1 ? `${Math.round(wh * 60)}m` : `${wh}h`)
+    : (since ? 'window' : 'recent'));
   const filter = {
     ...(wantStatus !== null && Number.isFinite(wantStatus) ? { statusCode: wantStatus } : {}),
     ...(wantLane ? { lane: wantLane } : {}),
@@ -280,95 +282,141 @@ export function searchDocsTool({ index, query, k = 4 } = {}) {
   return searchDocs(index, String(query || '').trim(), { limit: cap });
 }
 
+const HOW_TO_RE = /^(?:so |ok |okay |but |and |hi |hey |please )*(?:how (?:do|does|did|can|should|would|to|is|long|often)\b|why\b|where\b|when\b|what (?:does|do|happens|if|kind|should|causes?)\b|(?:can|could|does|do|should|is there|are there any (?:buttons?|settings?|ways?)|explain|tell me|describe)\b)/;
+const NOW_RE = /\b(right now|currently|at the moment|now|today|yesterday|last|latest|recent(?:ly)?|past|active|so far|happening)\b/;
+const IDENTIFIER_RE = /\b[a-z]{2,}[0-9]*(?:[A-Z][a-z0-9]+)+\b|\b[A-Z]{3,}(?:_[A-Z]+)+\b|x-switch-|--[a-z]/;
+const NOT_A_LANE = new Set(['a', 'all', 'any', 'and', 'the', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'each', 'every', 'which', 'what', 'same', 'other', 'another', 'one', 'by', 'per', 'default', 'in', 'on', 'for', 'of', 'to', 'is', 'are', 'has', 'have', 'with', 'from', 'second', 'first', 'new', 'per', 'wrong', 'right', 'whole', 'entire', 'or', 'how', 'many', 'last', 'route', 'show', 'me', 'does', 'do', 'mean', 'down', 'there', 'when', 'if', 'then', 'using', 'per-lane']);
+
+function findKnown(lower, names) {
+  const hits = [];
+  for (const n of (Array.isArray(names) ? names : [])) {
+    const id = String(n || '').toLowerCase();
+    if (id.length < 2) continue;
+    const at = lower.search(new RegExp(`(^|[^a-z0-9_-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_-])`));
+    if (at !== -1) hits.push({ id, at });
+  }
+  return hits.sort((a, b) => b.id.length - a.id.length)[0]?.id || '';
+}
+
+function parseWindow(lower, nowMs) {
+  const hr = lower.match(/\b(\d{1,3})\s*(?:hours?|hrs?|h)\b/);
+  const min = lower.match(/\b(\d{1,3})\s*(?:minutes?|mins?|m)\b/);
+  const day = lower.match(/\b(\d{1,2})\s*(?:days?|d)\b/);
+  if (hr) return { windowHours: Math.max(1, Math.min(168, Number(hr[1]))) };
+  if (min) return { windowHours: Math.max(1, Math.min(999, Number(min[1]))) / 60 };
+  if (day) return { windowHours: Math.max(1, Math.min(30, Number(day[1]))) * 24 };
+  if (/\b(?:last|past|this) hour\b/.test(lower)) return { windowHours: 1 };
+  if (/\b(?:last|past) day\b/.test(lower)) return { windowHours: 24 };
+  if (/\btoday\b/.test(lower)) {
+    const d = new Date(nowMs);
+    d.setHours(0, 0, 0, 0);
+    return { since: d.toISOString(), sinceLabel: 'today' };
+  }
+  return {};
+}
+
 /**
  * Deterministic fast-path classifier for operator live-state queries & slot follow-ups.
- * Returns null when the query should go to doc retrieval / LLM synthesis.
+ * Returns null when the query should go to documentation retrieval instead.
+ *
+ * Only questions about current values are answered here. "How do cooldowns work?" mentions a
+ * live topic but asks for an explanation, so it returns null.
  */
-export function classifyOperatorQuery(query, slots = {}, knownLaneIds = []) {
+export function classifyOperatorQuery(query, slots = {}, knownLaneIds = [], knownProviderIds = [], { nowMs = Date.now() } = {}) {
   const q = String(query || '').trim();
-  const lower = q.toLowerCase();
+  const lower = q.toLowerCase().replace(/[’']/g, '');
   if (!q) return null;
+  const words = lower.split(/\s+/).length;
+  const s = slots && typeof slots === 'object' ? slots : {};
+  const prev = s.lastTool ? { tool: String(s.lastTool), args: (s.lastArgs && typeof s.lastArgs === 'object') ? s.lastArgs : {} } : null;
+  const prevErrors = prev && /^get_(recent_errors|error_summary)$/.test(prev.tool);
 
-  const explicitLane = (() => {
-    const m = lower.match(/\b(?:on|in|for)\s+(?:lane\s+)?([a-z0-9_-]{2,40})\b/);
-    if (m && !['this', 'that', 'there', 'here', 'the', 'my', 'all', 'last'].includes(m[1])) {
-      return m[1];
-    }
-    for (const id of knownLaneIds) {
-      if (id && lower.includes(String(id).toLowerCase())) return String(id).toLowerCase();
-    }
-    return '';
-  })();
+  if (/^(?:please )?open (?:the )?troubleshooting(?:\.md| guide| page)?\W*$/.test(lower)) return { tool: 'open_doc', args: { path: 'docs/troubleshooting.md' } };
+  if (/\b(reset|clear|remove)\b.*\bfilters?\b/.test(lower)) return { tool: 'reset_filters', args: {} };
 
-  const refersPrevious = /\b(there|that lane|same lane|it)\b/.test(lower);
-  const resolvedLane = explicitLane || (refersPrevious ? String(slots?.lastLane || '').toLowerCase() : '');
+  let lane = findKnown(lower, knownLaneIds);
+  const provider = findKnown(lower, (Array.isArray(knownProviderIds) ? knownProviderIds : []).filter((p) => String(p).toLowerCase() !== lane));
+  const refersBack = /\b(there|that lane|this lane|same lane|the lane)\b/.test(lower);
+  if (!lane && refersBack && s.lastLane) lane = String(s.lastLane).toLowerCase();
+  let unknownLane = '';
+  if (!lane) {
+    const m = lower.match(/\b(?:lane|channel)\s+["“]?([a-z0-9][a-z0-9_-]{1,39})/) || lower.match(/\b([a-z0-9][a-z0-9_-]{1,39})["”]?\s+(?:lane|channel)\b/) || lower.match(/\b(?:on|for|in)\s+["“]?([a-z0-9]+[_-][a-z0-9_-]+)\b/);
+    if (m && !NOT_A_LANE.has(m[1]) && !findKnown(m[1], knownProviderIds)) unknownLane = m[1];
+  }
 
-  const statusMatch = lower.match(/\b(400|401|403|404|408|429|500|502|503|504|529)\b/);
-  const resolvedStatus = statusMatch
-    ? Number(statusMatch[1])
-    : (/\b(only|filter)\b/.test(lower) && slots?.lastStatusCode ? Number(slots.lastStatusCode) : undefined);
-
-  const limitMatch = lower.match(/\b(?:last|recent|top)\s+(\d{1,3})\b/);
+  const statusMatch = lower.match(/\b(40[0134689]|413|422|429|50[0234]|529)s?\b/);
+  const statusCode = statusMatch ? Number(statusMatch[1]) : (/\brate[- ]limits?\b/.test(lower) ? 429 : undefined);
+  const limitMatch = lower.match(/\b(?:last|recent|top|latest)\s+(\d{1,3})\b/);
   const limit = limitMatch ? clampLimit(limitMatch[1], 10, 1, 50) : 10;
+  const win = parseWindow(lower, nowMs);
+  const scope = {
+    ...(statusCode !== undefined ? { statusCode } : {}),
+    ...(lane ? { lane } : {}),
+    ...(provider ? { provider } : {}),
+    ...win,
+  };
+  const hasScope = Object.keys(scope).length > 0;
+  const laneOrAsk = (plan) => (unknownLane ? { tool: 'unknown_lane', args: { name: unknownLane } } : plan);
 
-  // Wants config patch or synthesis? Let LLM handle it.
-  if (/\b(suggest|patch|change|configure|how to|why did|explain|meaning of|what do .* mean)\b/.test(lower) && !/\bhow many\b/.test(lower) && !/\btotal\b/.test(lower)) {
+  if (words <= 8 && /\b(what|how) about the other (one|lane)\b|^the other one\W*$/.test(lower)) return { tool: 'clarify_lane', args: {} };
+
+  // --- Follow-ups. They need an earlier live answer in this conversation. ---
+  if (prev && words <= 12) {
+    if (prevErrors) {
+      if (/\bwhy did (that|this|it|the)\b.*\b(happen|fail|error)|\bwhat (caused|causes) (that|this|it)\b|\bhow (do|can|should) i (fix|solve|stop) (that|this|it|them)\b|\bwhat does (that|this) (error )?mean\b/.test(lower)) return { tool: 'explain_error', args: { fix: /\bfix|solve|stop\b/.test(lower) } };
+      if (/^(?:please |and |then |now |after that,? ?)*(?:count|group|break|sort|split)\b.*\bby (lane|status|provider)\b/.test(lower) || /\b(those|them|these)\b.*\bby (lane|status|provider)\b/.test(lower)) return { tool: 'get_error_summary', args: { ...prev.args, ...scope } };
+      if (/\braw rows\b|\bshow (me )?(the )?(rows|details)\b/.test(lower)) return { tool: 'get_recent_errors', args: { limit: 10, ...prev.args, ...scope } };
+      if (/^(?:please |and |then |now |ok |after that,? ?)*(?:filter|only|just|what about|how about|and for|for|and|same for|show only|but only)\b/.test(lower) && (hasScope || unknownLane) && !HOW_TO_RE.test(lower)) return laneOrAsk({ tool: prev.tool, args: { ...prev.args, ...scope } });
+    }
+    if (prev.tool === 'get_cooldowns' && /^(?:and |then |now )*(?:what about|how about|and for|for|and|same for)\b/.test(lower) && (lane || provider || unknownLane)) return laneOrAsk({ tool: 'get_cooldowns', args: { ...scope } });
+    if (/\bdoes (that|this|it) mean\b.*\b(down|broken|dead|offline|not working)\b|\bis (it|that lane|the lane) (down|broken|working|ok)\b/.test(lower) && (lane || s.lastLane)) return { tool: 'lane_status', args: { lane: lane || String(s.lastLane).toLowerCase() } };
+  }
+
+  // "count those by lane" and "show raw rows" also make sense without an earlier error answer: they are about errors.
+  if (words <= 10 && /^(?:please |and |then |now |ok |after that,? ?)*(?:count|group|break|sort|split)\b.*\bby (lane|status|provider)\b/.test(lower)) return laneOrAsk({ tool: 'get_error_summary', args: { ...scope } });
+  if (words <= 8 && /^(?:please |and |then |now |ok |after that,? ?)*show (?:me )?(?:the )?raw rows\W*$/.test(lower)) return { tool: 'get_recent_errors', args: { limit: 10, ...scope } };
+
+  // The user's own settings come from the config, never from the docs or an example file.
+  if (/\b(which|what) lane is (?:the |my |set as )*default\b|\b(?:whats|what is) (?:the |my )default lane\b/.test(lower)) return { tool: 'get_lane_config', args: { lane: '', isDefault: true } };
+  if (lane && !/\b(can|could|should|add|remove|change|set|use|if|best)\b/.test(lower) && (/\b(what|which|list|show|name|tell me|give)\b.*\bmodels?\b/.test(lower) || /\b(whats|what is|what are|show|list)\b.*\b(strategy|timeout|aliases|alias|settings|config|configuration|setup)\b/.test(lower))) return { tool: 'get_lane_config', args: { lane } };
+
+  // --- Live state of one lane. ---
+  if ((lane || unknownLane) && !/\b(if|would|happens)\b/.test(lower) && /\b(whats|what is) (wrong|going on|happening|up) with\b|\bis\b.*\b(down|ok|okay|working|healthy|broken|up)\b|\bstatus of\b|\bhealth of\b/.test(lower)) return laneOrAsk({ tool: 'lane_status', args: { lane } });
+
+  // Changing something, or asking how something works, is not a question about live values.
+  if (/\b(suggest|patch|configure|meaning of|what do .* mean|difference between|button|toast)\b/.test(lower)) return null;
+  // "Do old clients get a 404 or hit live-dj?" asks how it works, not what happened.
+  if (/\b(do|does|did|will|would)\b.+\b(gets?|returns?|hits?|sees?|receives?)\b/.test(lower) && !NOW_RE.test(lower) && !/^(?:how many|show|list)\b/.test(lower)) return null;
+  const ownErrors = (statusCode !== undefined || lane || provider) && /^(?:can|could) i (?:show|see|list|get|filter)\b.*\berrors?\b/.test(lower) && !/\b(dashboard|page|button|where)\b/.test(lower);
+  if (HOW_TO_RE.test(lower) && !ownErrors && !/^(?:so |ok |and )*(?:can you |could you |tell me |explain )(?:show|list|get|give|how many|which|the last|about the last)\b/.test(lower)) return null;
+  if (IDENTIFIER_RE.test(q)) return null;
+  if (/\bhow many\b.*\b(can|could|should|may|allowed|before|max(?:imum)?)\b/.test(lower)) return null;
+  const whatIs = /^(?:so |ok |and )*(?:what (?:is|are)|whats)\b/.test(lower);
+
+  const errorWord = /\b(errors?|failures?|failed requests?|rate[- ]limits?|40[0134689]s?|413s?|422s?|429s?|50[0234]s?|529s?)\b/.test(lower);
+  if (errorWord) {
+    const count = /\b(total|how many|count|number of|by lane|by status|by provider|by route|per lane|per provider|summary|breakdown|most|worst)\b/.test(lower);
+    if (count) return laneOrAsk({ tool: 'get_error_summary', args: { ...scope } });
+    if (/\b(show|list|get|give|any|only|see|filter)\b/.test(lower) || NOW_RE.test(lower)) {
+      if (!whatIs || NOW_RE.test(lower)) return laneOrAsk({ tool: 'get_recent_errors', args: { limit, ...scope } });
+    }
     return null;
   }
 
-  // Aggregate/count error intent (e.g., "total number of errors in last 24 hours", "how many 503s", "errors by lane")
-  if (/\b(errors?|failures?|503s?|429s?|502s?|500s?|529s?|rate limits?)\b/.test(lower) && /\b(total|how many|count|number of|by lane|by status|by provider|summary)\b/.test(lower)) {
-    let windowHours;
-    const hrMatch = lower.match(/\b(\d{1,3})\s*(?:hours?|hrs?|h)\b/);
-    const dayMatch = lower.match(/\b(\d{1,2})\s*(?:days?|d)\b/);
-    if (hrMatch) windowHours = Math.max(1, Math.min(168, Number(hrMatch[1])));
-    else if (dayMatch) windowHours = Math.max(1, Math.min(30, Number(dayMatch[1]))) * 24;
-    else if (/\blast\s+day\b|\btoday\b|\b24\s*h\b/.test(lower)) windowHours = 24;
-
-    return {
-      tool: 'get_error_summary',
-      args: {
-        ...(windowHours ? { windowHours } : {}),
-        ...(resolvedStatus !== undefined ? { statusCode: resolvedStatus } : (/\b429s?|rate limit/.test(lower) ? { statusCode: 429 } : (/\b503s?/.test(lower) ? { statusCode: 503 } : {}))),
-        ...(resolvedLane ? { lane: resolvedLane } : {}),
-        ...(slots?.lastProvider && /\bsame provider\b/.test(lower) ? { provider: slots.lastProvider } : {}),
-      },
-    };
-  }
-
-  if (/\b(errors?|failures?|503s?|429s?|502s?|500s?|529s?|rate limits?)\b/.test(lower) && /\b(last|recent|show|list|filter|get|any|only)\b/.test(lower)) {
-    return {
-      tool: 'get_recent_errors',
-      args: {
-        limit,
-        ...(resolvedStatus !== undefined ? { statusCode: resolvedStatus } : (/\b429s?|rate limit/.test(lower) ? { statusCode: 429 } : {})),
-        ...(resolvedLane ? { lane: resolvedLane } : {}),
-        ...(slots?.lastProvider && /\bsame provider\b/.test(lower) ? { provider: slots.lastProvider } : {}),
-      },
-    };
-  }
-
   if (/\b(cooling|cooldowns?|cooled)\b/.test(lower)) {
-    return {
-      tool: 'get_cooldowns',
-      args: {
-        ...(resolvedLane ? { lane: resolvedLane } : {}),
-      },
-    };
+    if (whatIs && !NOW_RE.test(lower) && !/\bcooling\b/.test(lower)) return null;
+    if (/\b(clear|reset|remove|set|change|stop|avoid|vs|versus|or)\b/.test(lower)) return null;
+    if (NOW_RE.test(lower) || /\b(show|list|any|which|what|check|there|cooling)\b/.test(lower) || words <= 3 || lane || provider) return laneOrAsk({ tool: 'get_cooldowns', args: { ...(lane ? { lane } : {}), ...(provider ? { provider } : {}) } });
+    return null;
   }
 
-  if (/\b(how many (routes|lanes|providers|models)|config summary|list (routes|lanes|providers)|routes? configured|lanes? configured)\b/.test(lower)) {
-    return {
-      tool: 'get_config_summary',
-      args: {
-        section: /\bproviders?\b/.test(lower) ? 'providers' : (/\blanes?|routes?\b/.test(lower) ? 'lanes' : ''),
-      },
-    };
+  if (/\b(how many (?:[a-z]+ )?(routes|lanes|providers|models)|config summary|(?:list|show)(?: me)?(?: my| all| the)* (routes|lanes|providers)|which (lanes|routes|providers) (do i have|are configured)|routes? configured|lanes? configured|what lanes do i have)\b/.test(lower)) {
+    return { tool: 'get_config_summary', args: { section: /\bproviders?\b/.test(lower) ? 'providers' : (/\b(lanes?|routes?)\b/.test(lower) ? 'lanes' : '') } };
   }
 
-  if (/\b(admission|queue depth|in[- ]?flight|shed count|shedding)\b/.test(lower)) {
+  if (/\b(admission stats?|queue depth|shed count|in[- ]?flight)\b/.test(lower) || (/\b(queued?|queue|waiting)\b/.test(lower) && (NOW_RE.test(lower) || /\b(show|any|anything|how many)\b/.test(lower)))) {
+    if (whatIs && !NOW_RE.test(lower)) return null;
     return { tool: 'get_admission_stats', args: {} };
   }
-
   return null;
 }

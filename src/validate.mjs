@@ -177,7 +177,10 @@ export function validateConfig(cfg, { env = null } = {}) {
         if (colon > 0) {
           const prefix = m.slice(0, colon).toLowerCase();
           if (!providerIds.has(prefix)) {
-            warnings.push(`Channel "${rawId}" references unknown provider prefix "${prefix}" in "${m}".`);
+            const msg = `Channel "${rawId}" references unknown provider prefix "${prefix}" in "${m}".`;
+            // With a Gemini provider present, such a model used to be sent to Gemini.
+            if (providerIds.has('gemini')) errors.push(`${msg} Add that provider first, or fix the prefix.`);
+            else warnings.push(msg);
           }
         }
       }

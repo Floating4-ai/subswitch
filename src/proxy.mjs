@@ -48,6 +48,9 @@ import {
   buildSuggestConfigMessages,
   shapeAskResponse,
   applyScopedConfigPatch,
+  buildCheckMessages,
+  readVerdict,
+  precheckSuggestRequest,
   renderJsonDiff,
 } from './assistant.mjs';
 import {
@@ -60,6 +63,9 @@ import {
   searchDocsTool,
   classifyOperatorQuery,
 } from './assistant_state.mjs';
+import { buildLiveAnswer } from './assistant_live.mjs';
+import { closestFaq, faqText, matchFaq, rankFaq, relatedFaq } from './faq_match.mjs';
+import { diagnoseWithRules } from './explain_rules.mjs';
 import {
   anthropicRequestToOpenAI,
   openAIResponseToAnthropic,
@@ -831,6 +837,9 @@ export function createSwitchProxy({
   onCapacityChange = null,
   fetchImpl = fetch,
   now = () => Date.now(),
+  assistantCheckTimeoutMs = 20_000,
+  // Beta: suggestions are shown, but the Apply button works only if the operator turns it on.
+  assistantApplyEnabled = false,
   idempotencyFilePath = '',
   idempotencyMaxEntries = 2000,
   idempotencyTtlMs = 3_600_000,
@@ -1279,6 +1288,27 @@ export function createSwitchProxy({
       }
     }
     const defaultProv = getProvider('gemini') || config.providers[0];
+    // A prefix that matches no provider must never fall through to Gemini: that would send the
+    // prompt, and the Gemini key, to a service the operator did not choose.
+    const colon = spec.indexOf(':');
+    if (colon > 0 && (!defaultProv || defaultProv.id === 'gemini')) {
+      const unknownProvider = spec.slice(0, colon).toLowerCase();
+      return {
+        provider: unknownProvider,
+        providerType: 'openai',
+        providerLabel: unknownProvider,
+        model: spec,
+        upstreamModel: spec.slice(colon + 1).trim(),
+        baseUrl: '',
+        apiKey: '',
+        credentialId: 'none',
+        credentials: [],
+        maxCredentialAttempts: 0,
+        quirks: {},
+        cooldownMs: config.defaultCooldownMs,
+        unknownProvider,
+      };
+    }
     const defaultCreds = getProviderCredentials(defaultProv);
     return {
       provider: defaultProv ? defaultProv.id : 'gemini',
@@ -2397,7 +2427,7 @@ export function createSwitchProxy({
       digestState.failures += 1;
       const retryAfterSec = Number.isFinite(earliestUntil) ? Math.max(1, Math.ceil((earliestUntil - reqTime) / 1000)) : 60;
       recordEvent('error', `[${laneTag}] All models in cooldown or bypassed; returning 503 (Retry-After: ${retryAfterSec}s)`, { status: 503, lane: lane.id, requestId });
-      maybeSendCriticalAlert(`lane_503:${lane.id}`, `Lane unavailable: ${lane.label}`, `All models in "${lane.label}" are cooling down or bypassed.`, [`Retry-After: ${retryAfterSec}s`]);
+      if (!meta.quiet) maybeSendCriticalAlert(`lane_503:${lane.id}`, `Lane unavailable: ${lane.label}`, `All models in "${lane.label}" are cooling down or bypassed.`, [`Retry-After: ${retryAfterSec}s`]);
       return {
         status: 503,
         headers: {
@@ -2434,6 +2464,7 @@ export function createSwitchProxy({
     const baselineCost = primaryCostInfo.known ? primaryCostInfo.estimatedCost : null;
     let cumulativeEstimatedSpend = 0;
     let costBlocked = false;
+    let policyBlock = null;
     const reqDialect = meta.dialect || 'chat';
     const stateInfo = meta.stateInfo || detectStatefulRequest(payload, { dialect: reqDialect });
     const rawContPolicy = String(meta.continuityPolicy || lane.continuityPolicy || 'best-effort').toLowerCase();
@@ -2482,9 +2513,30 @@ export function createSwitchProxy({
         skippedReasons.push(`${target.model}: skipped (non-Gemini tool history)`);
         continue;
       }
+      if (target.unknownProvider) {
+        lastDegradedReason = 'unknown_provider';
+        skippedReasons.push(`${target.model}: skipped (unknown_provider "${target.unknownProvider}")`);
+        attempts.push({ provider: target.unknownProvider, model: target.model, status: null, errorClass: ERROR_CLASSES.AUTH_CONFIG, latencyMs: 0, cooldownTriggered: false, skipped: true, reason: 'unknown_provider' });
+        recordEvent('error', `[${laneTag}] Skipped ${target.model}: there is no provider "${target.unknownProvider}" in the config. Nothing was sent.`, { model: target.model, lane: lane.id, requestId, errorClass: ERROR_CLASSES.AUTH_CONFIG });
+        continue;
+      }
       if (!target.baseUrl) {
         skippedReasons.push(`${target.model}: missing base URL / account ID`);
         continue;
+      }
+      // Provider rules are checked before the call: a denied provider must never see the prompt.
+      if (config.policy?.mode === 'enforce') {
+        const { allowedProviders, deniedProviders } = config.policy.rules || {};
+        const pre = evaluatePolicy({ ...config.policy, rules: { allowedProviders, deniedProviders } }, { provider: target.provider });
+        if (!pre.ok) {
+          policyBlock ||= pre;
+          lastDegradedReason = 'policy_violation';
+          const rule = pre.violations.map((v) => v.id || v).join(', ');
+          skippedReasons.push(`${target.model}: skipped (policy: ${rule})`);
+          attempts.push({ provider: target.provider, model: target.model, status: null, errorClass: 'POLICY_VIOLATION', latencyMs: 0, cooldownTriggered: false, skipped: true, reason: 'policy_violation' });
+          recordEvent('config', `[${laneTag}] Skipped ${target.model} (policy: ${rule}). Nothing was sent.`, { model: target.model, lane: lane.id, requestId });
+          continue;
+        }
       }
 
       const targetCaps = getTargetCapabilities(target, lane);
@@ -3150,6 +3202,7 @@ export function createSwitchProxy({
             }
             if (!pol.ok) {
               const violIds = (pol.violations || []).map((v) => v.id).join(',');
+              recordEvent('error', `[${laneTag}] Request blocked by policy (${violIds})`, { lane: lane.id, requestId, status: 403, errorClass: 'POLICY_VIOLATION', policyViolations: (pol.violations || []).map((v) => v.id || v) });
               return {
                 status: 403,
                 headers: {
@@ -3366,7 +3419,8 @@ export function createSwitchProxy({
         if (shortCooldown) {
           const cdMs = applyCooldownJitter(Math.max(1000, Number(config.cooldown503Ms) || 30_000));
           const durLabel = formatDurationSeconds(cdMs / 1000);
-          cooldownUntil.set(cooldownKey(credTarget), now() + cdMs);
+          // A failed second check of an Assistant answer must not pause the model for the next question.
+          if (!meta.quiet) cooldownUntil.set(cooldownKey(credTarget), now() + cdMs);
           persistCooldowns();
           skippedReasons.push(`${credTarget.model}: HTTP ${upstreamRes.status} (${durLabel})`);
           recordEvent('error', `[${laneTag}] Upstream ${upstreamRes.status} on ${credTarget.model} → cooldown ${durLabel}, trying next`, { model: credTarget.model, status: upstreamRes.status, lane: lane.id, taskHint, requestId, errorClass: cls.errorClass });
@@ -3411,6 +3465,24 @@ export function createSwitchProxy({
         sse: false,
       };
     }
+    if (policyBlock && attemptedCount === 0) {
+      const violIds = policyBlock.violations.map((v) => v.id || v).join(', ');
+      recordEvent('error', `[${laneTag}] Request blocked by policy (${violIds})`, { lane: lane.id, requestId, status: 403, errorClass: 'POLICY_VIOLATION', policyViolations: policyBlock.violations.map((v) => v.id || v) });
+      return {
+        status: 403,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Proxy-Lane': lane.id,
+          'x-switch-request-id': requestId,
+          'x-switch-matched-by': matchedBy,
+          'x-switch-fallback': 'false',
+          'x-switch-policy-violation': policyBlock.violations.map((v) => v.id || v).join(','),
+          'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
+        },
+        body: JSON.stringify({ error: { message: `Request blocked by policy (${policyBlock.violations.map((v) => v.id || v).join(', ')})`, type: 'policy_violation', policyHash: policyBlock.policyHash, violations: policyBlock.violations, request_id: requestId } }),
+        sse: false,
+      };
+    }
     if (costBlocked && (attemptedCount === 0 || lastDegradedReason === 'fallback_cost_limit_exceeded')) {
       return {
         status: 502,
@@ -3430,6 +3502,9 @@ export function createSwitchProxy({
     if (lane.onExhausted === 'return_503' || (capabilityPolicy === 'strict' && attemptedCount === 0)) {
       const retryAfterSec = 60;
       const reason = lastDegradedReason || (attemptedCount === 0 ? 'capability_mismatch' : 'exhausted');
+      if (capabilityPolicy === 'strict' && attemptedCount === 0) {
+        recordEvent('error', `[${laneTag}] No compatible models satisfy request capabilities (${reason})`, { lane: lane.id, requestId, status: 503, errorClass: 'CAPABILITY_MISMATCH', degradedReason: reason });
+      }
       return {
         status: 503,
         headers: {
@@ -3446,7 +3521,7 @@ export function createSwitchProxy({
         sse: false,
       };
     }
-    maybeSendCriticalAlert(`all_down:${lane.id}`, `All targets failed (${lane.label})`, `SUB/SWITCH exhausted all candidates for "${lane.label}" (HTTP ${lastErrorStatus}).`, skippedReasons);
+    if (!meta.quiet) maybeSendCriticalAlert(`all_down:${lane.id}`, `All targets failed (${lane.label})`, `SUB/SWITCH exhausted all candidates for "${lane.label}" (HTTP ${lastErrorStatus}).`, skippedReasons);
     return {
       status: lastErrorStatus,
       headers: {
@@ -3821,7 +3896,7 @@ export function createSwitchProxy({
       ...(bodyHasCacheControl && winnerTarget && !isAnthropicProvider(winnerTarget) ? { 'x-switch-cache-control': 'dropped' } : {}),
       'Access-Control-Expose-Headers': EXPOSE_SWITCH_HEADERS,
     };
-    const argsSchema = lane.toolPolicy?.argsSchema || null;
+    const argsSchema = Object.fromEntries((Array.isArray(lane.toolPolicy) ? lane.toolPolicy : []).filter((t) => t?.name && t.argsSchema).map((t) => [t.name, t.argsSchema]));
 
     if (result.sse && result.upstreamRes.body && result.sseState) {
       resHeaders['Content-Type'] = 'text/event-stream; charset=utf-8';
@@ -4573,6 +4648,7 @@ export function createSwitchProxy({
         ev.degraded = true;
         ev.degradedReason = 'length';
       }
+      recordEvent('error', `[${laneBase}] Response truncated at token limit (finish_reason=length) on ${target.model}`, { model: target.model, lane: lane.id, requestId, status: upstreamRes.status, errorClass: 'OUTPUT_TRUNCATED', degradedReason: 'length' });
     } else if (
       lane.responseSchema &&
       finishReason !== 'tool_calls' &&
@@ -5184,6 +5260,48 @@ export function createSwitchProxy({
       res.end(DASHBOARD_HTML);
       return;
     }
+    if (req.method === 'GET' && urlPath === '/api/explain') {
+      const explainUrl = new URL(req.url || '/api/explain', 'http://localhost');
+      const reqId = String(explainUrl.searchParams.get('requestId') || '').trim();
+      const evId = String(explainUrl.searchParams.get('eventId') || '').trim();
+      if (!reqId && !evId) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'missing_request_or_event_id' }));
+        return;
+      }
+      const matched = recentEvents.filter((e) => (reqId && e.requestId === reqId) || (evId && e.id === evId));
+      if (matched.length === 0) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'event_not_found' }));
+        return;
+      }
+      const evLane = matched.find((e) => e.lane)?.lane || '';
+      const laneObj = evLane ? (config.lanes || []).find((l) => l.id === evLane) : null;
+      const payloadObj = {
+        status: matched.find((e) => e.status)?.status || null,
+        lane: laneObj ? {
+          id: laneObj.id,
+          strategy: laneObj.strategy,
+          timeoutMs: laneObj.timeoutMs,
+          models: Array.isArray(laneObj.models) ? laneObj.models : [],
+          modelCapabilities: laneObj.modelCapabilities || {},
+        } : null,
+        degradedReason: matched.find((e) => e.degradedReason)?.degradedReason || null,
+        attempts: matched.flatMap((e) => (Array.isArray(e.attempts) ? e.attempts : [])),
+      };
+      const logLines = matched.map((e) => String(e.message || '')).join('\n');
+      let diagnosis;
+      try {
+        diagnosis = JSON.parse(diagnoseWithRules(`${logLines}\nIncident:\n${JSON.stringify(payloadObj)}`));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'explain_failed' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, requestId: reqId || matched[0].requestId || null, eventId: evId || matched[0].id, source: 'rules', ...diagnosis }));
+      return;
+    }
     if (req.method === 'GET' && urlPath === '/api/explore') {
       const exploreUrl = new URL(req.url || '/api/explore', 'http://localhost');
       const groupBy = String(exploreUrl.searchParams.get('groupBy') || 'route').trim().toLowerCase();
@@ -5768,94 +5886,40 @@ export function createSwitchProxy({
       const q = String(input.query || input.question || '').trim();
       const slots = (input.slots && typeof input.slots === 'object') ? input.slots : {};
       const knownLaneIds = (config.lanes || []).map((l) => l.id).filter(Boolean);
-      const fastPlan = classifyOperatorQuery(q, slots, knownLaneIds);
-
+      const knownProviderIds = (config.providers || []).map((p) => p.id).filter(Boolean);
+      const fastPlan = classifyOperatorQuery(q, slots, knownLaneIds, knownProviderIds, { nowMs: now() });
       if (fastPlan) {
-        const healthSnap = buildHealthPayload();
-        let answerText = '';
-        let receipts = [];
-        let rows = [];
-        let summary = null;
-        const nextSlots = { ...slots };
-        let followUpChips = [];
-        if (fastPlan.tool === 'get_error_summary') {
-          const out = getErrorSummary({ events: recentEvents, ...fastPlan.args });
-          rows = out.rows.map((r) => ({ ...r, compact: formatCompactErrorRow(r) }));
-          receipts = [out.receipt];
-          summary = {
-            total: out.total,
-            windowLabel: out.windowLabel,
-            byStatus: out.byStatus,
-            byLane: out.byLane,
-            byProvider: out.byProvider,
-          };
-          if (fastPlan.args.lane) nextSlots.lastLane = fastPlan.args.lane;
-          if (fastPlan.args.statusCode) nextSlots.lastStatusCode = fastPlan.args.statusCode;
-          if (rows[0]?.provider) nextSlots.lastProvider = rows[0].provider;
-          const statusLine = Object.entries(out.byStatus).map(([k, v]) => `${k}: ${v}`).join(' · ') || 'none';
-          const laneLine = Object.entries(out.byLane).map(([k, v]) => `${k}: ${v}`).join(' · ') || 'none';
-          const provLine = Object.entries(out.byProvider).map(([k, v]) => `${k}: ${v}`).join(' · ') || 'none';
-          answerText = `**Total errors (${out.windowLabel}):** ${out.total}\n- **By status:** ${statusLine}\n- **By lane:** ${laneLine}\n- **By provider:** ${provLine}`;
-          followUpChips = ['Count by lane', 'Filter to 503 only', 'Show raw rows'];
-        } else if (fastPlan.tool === 'get_recent_errors') {
-          const out = getRecentErrors({ events: recentEvents, ...fastPlan.args });
-          rows = out.rows.map((r) => ({ ...r, compact: formatCompactErrorRow(r) }));
-          receipts = [out.receipt];
-          const byStatus = {};
-          const byLane = {};
-          const byProvider = {};
-          for (const r of rows) {
-            const sk = String(r.status ?? r.errorClass ?? 'other');
-            byStatus[sk] = (byStatus[sk] || 0) + 1;
-            const lk = String(r.lane || 'unknown');
-            byLane[lk] = (byLane[lk] || 0) + 1;
-            const pk = String(r.provider || 'unknown');
-            byProvider[pk] = (byProvider[pk] || 0) + 1;
-          }
-          summary = { total: rows.length, windowLabel: 'recent', byStatus, byLane, byProvider };
-          if (fastPlan.args.lane) nextSlots.lastLane = fastPlan.args.lane;
-          if (fastPlan.args.statusCode) nextSlots.lastStatusCode = fastPlan.args.statusCode;
-          if (rows[0]?.provider) nextSlots.lastProvider = rows[0].provider;
-          answerText = rows.length === 0
-            ? 'No matching recent errors found.'
-            : rows.map((r) => `- ${r.compact}`).join('\n');
-          followUpChips = ['Count by lane', 'Filter to 503 only', 'Show raw rows'];
-        } else if (fastPlan.tool === 'get_cooldowns') {
-          const out = getCooldowns({ lanes: healthSnap.lanes || [], ...fastPlan.args });
-          rows = out.rows;
-          receipts = [out.receipt];
-          if (fastPlan.args.lane) nextSlots.lastLane = fastPlan.args.lane;
-          answerText = rows.length === 0
-            ? 'No targets are currently in cooldown.'
-            : rows.map((r) => `- **${r.lane}** · \`${r.model}\` — ${r.remainingSeconds}s remaining (${r.reason})`).join('\n');
-          followUpChips = ['Last 10 errors', 'Total errors in last 24 hours', 'Config summary'];
-        } else if (fastPlan.tool === 'get_config_summary') {
-          const out = getConfigSummary({ config, ...fastPlan.args });
-          receipts = [out.receipt];
-          const s = out.summary;
-          const laneLines = (s.lanes || []).map((l) => `- **${l.id}** (${l.bus}): ${l.modelCount} model(s) [${l.models.slice(0, 4).join(', ')}${l.modelCount > 4 ? ', …' : ''}]`);
-          answerText = `**Configured:** ${s.routeCount} route(s), ${s.providerCount} provider(s), buses: ${s.buses.join(', ') || 'none'}.\n${laneLines.join('\n')}`;
-          followUpChips = ['Active cooldowns', 'Last 10 errors', 'Admission stats'];
-        } else if (fastPlan.tool === 'get_admission_stats') {
-          const out = getAdmissionStats({ admissionStats: healthSnap.admissionStats || {} });
-          receipts = [out.receipt];
-          const st = out.stats;
-          answerText = `**In-flight:** ${st.inFlightGlobal} (stream=${st.inFlightStream}, non-stream=${st.inFlightNonStream}) · **Queue depth:** ${st.queueDepth} · **Shed count:** ${st.shedCount}`;
-          followUpChips = ['Active cooldowns', 'Last 10 errors'];
-        }
+        const live = buildLiveAnswer({ plan: fastPlan, health: buildHealthPayload(), events: recentEvents, config, slots, nowMs: now() });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           status: 'live_state',
           provenance: 'live_state',
-          answer: answerText,
-          summary,
-          rows,
+          answer: live.answer,
+          summary: live.summary,
+          rows: live.rows,
           citations: [],
           citationVerified: false,
           unverifiedReason: null,
-          liveStateReceipts: receipts,
-          slots: nextSlots,
-          followUpChips,
+          liveStateReceipts: live.receipts,
+          slots: live.slots,
+          followUpChips: live.chips,
+          llmTokensUsed: 0,
+        }));
+        return;
+      }
+
+      // A checked FAQ entry that clearly fits is shown word for word: no model, nothing to garble.
+      const faqIndex = loadDocsIndex();
+      const faqHit = faqIndex ? matchFaq(faqIndex, q) : null;
+      if (faqHit) {
+        const c = faqHit.chunk;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ...shapeAskResponse({ answerText: `${faqText(c)} [${c.chunkId}]`, chunks: [c], index: faqIndex, decision: { source: 'faq', chunkId: c.chunkId } }),
+          provenance: 'docs',
+          liveStateStrip: null,
+          liveStateReceipts: [],
+          followUpChips: ['Check live cooldowns', 'Last 10 errors'],
           llmTokensUsed: 0,
         }));
         return;
@@ -5893,7 +5957,16 @@ export function createSwitchProxy({
         : ['Check live cooldowns', 'Last 10 errors', 'Suggest config patch'];
 
       const limit = Math.max(1, Math.min(12, Number(input.limit || 4) || 4));
-      const chunks = searchDocs(idx, q, { limit });
+      // The two best FAQ entries first, then the general search.
+      const faqChunks = rankFaq(idx, q, 2).map((h) => ({ ...h.chunk, score: Number(h.score.toFixed(6)) }));
+      const chunks = [...faqChunks, ...searchDocs(idx, q, { limit: limit + 4 }).filter((c) => !String(c.path).startsWith('examples/') || /\b(examples?|sample|template|starter)\b/i.test(q)).slice(0, limit).filter((c) => !faqChunks.some((f) => f.chunkId === c.chunkId))];
+      const related = relatedFaq(idx, q);
+      const notCovered = `The SUB/SWITCH documentation does not answer this, so I will not guess. Try other words, or paste the exact error text. You can also ask on the Discord: https://discord.gg/WhPy2grm7${related.length ? `\n\nThese questions are answered and may be close: ${related.map((t) => `"${t}"`).join(', ')}` : ''}`;
+      if (chunks.length === 0) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ...shapeAskResponse({ answerText: 'INSUFFICIENT_CONTEXT', chunks: [], index: idx, decision: { source: 'no_match' } }), message: notCovered, provenance: 'docs', liveStateStrip, liveStateReceipts, followUpChips: docFollowUps, llmTokensUsed: 0 }));
+        return;
+      }
       const laneRes = await executeLaneRequest(
         assistantLane,
         'assistantAsk',
@@ -5920,12 +5993,14 @@ export function createSwitchProxy({
       }
       let answerText = '';
       let parseReason = '';
+      let askUsage = null;
       try {
         const rawBody = laneRes.upstreamRes && typeof laneRes.upstreamRes.text === 'function'
           ? await laneRes.upstreamRes.text()
           : (typeof laneRes.body === 'string' ? laneRes.body : String(laneRes.body || '{}'));
         const parsed = JSON.parse(rawBody || '{}');
         answerText = String(parsed?.choices?.[0]?.message?.content || '');
+        if (parsed?.usage && typeof parsed.usage === 'object') askUsage = parsed.usage;
         if (!answerText) {
           parseReason = parsed?.error?.message
             ? `upstream_error:${String(parsed.error.message).slice(0, 120)}`
@@ -5952,6 +6027,45 @@ export function createSwitchProxy({
         }));
         return;
       }
+      // If the model does not know, or cites a wrong source, the closest checked FAQ entry is safer.
+      const shaped = shapeAskResponse({ answerText, chunks, index: idx, degraded: 'none', decision: { lane: assistantLane.id, status: laneRes?.status || 200 } });
+      // A real source is not enough: a second, short call checks that the answer fits the question and the source.
+      // If that call fails, the answer is shown as before.
+      let rejected = false;
+      let answerCheck = 'none';
+      if (shaped.citationVerified) {
+        answerCheck = 'skipped';
+        // The user is waiting, so a provider that hangs may not hold up a finished answer.
+        const checkLane = { ...assistantLane, timeoutMs: Math.min(Number(assistantLane.timeoutMs) || 120_000, assistantCheckTimeoutMs), onExhausted: 'return_503' };
+        try {
+          const checkRes = await executeLaneRequest(checkLane, 'assistantCheck', { messages: buildCheckMessages(q, chunks, shaped.answer), temperature: 0, stream: false }, '', { matchedBy: MATCHED_BY.LANE_PATH || 'lane_path', client: 'assistant', quiet: true });
+          if (checkRes && !(checkRes.status >= 400)) {
+            const body = checkRes.upstreamRes && typeof checkRes.upstreamRes.text === 'function' ? await checkRes.upstreamRes.text() : (typeof checkRes.body === 'string' ? checkRes.body : JSON.stringify(checkRes.body || {}));
+            const verdict = readVerdict(JSON.parse(body)?.choices?.[0]?.message?.content);
+            if (verdict !== null) { rejected = verdict; answerCheck = verdict ? 'rejected' : 'passed'; }
+          }
+        } catch { /* keep the answer and say that it was not checked */ }
+      }
+      const askMeta = {
+        provider: laneRes?.target?.provider || laneRes?.headers?.['x-switch-provider'] || null,
+        model: laneRes?.target?.model || laneRes?.headers?.['x-switch-model-used'] || null,
+        usage: askUsage,
+        requestId: laneRes?.requestId || laneRes?.headers?.['x-switch-request-id'] || null,
+      };
+      const near = shaped.citationVerified && !rejected ? null : closestFaq(idx, q);
+      if (near) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ...shapeAskResponse({ answerText: `Closest entry in the documentation: **${near.heading.replace(/[*\[\]]/g, '')}**\n\n${faqText(near)} [${near.chunkId}]`, chunks: [near, ...chunks.filter((c) => c.chunkId !== near.chunkId)], index: idx, decision: { source: 'faq_closest', chunkId: near.chunkId, modelStatus: shaped.unverifiedReason } }),
+          ...askMeta,
+          provenance: liveStateStrip ? 'hybrid' : 'docs',
+          liveStateStrip,
+          liveStateReceipts,
+          followUpChips: docFollowUps,
+        }));
+        return;
+      }
+      if (rejected || (!shaped.insufficient && !shaped.citations.some((c) => c.valid))) answerText = 'INSUFFICIENT_CONTEXT';
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         ...shapeAskResponse({
@@ -5961,6 +6075,9 @@ export function createSwitchProxy({
           degraded: 'none',
           decision: { lane: assistantLane.id, status: laneRes?.status || 200 },
         }),
+        ...askMeta,
+        answerCheck,
+        message: notCovered,
         provenance: liveStateStrip ? 'hybrid' : 'docs',
         liveStateStrip,
         liveStateReceipts,
@@ -5990,6 +6107,12 @@ export function createSwitchProxy({
         return;
       }
       const description = String(input.description || input.query || '').trim();
+      const refusal = description ? precheckSuggestRequest(description, config) : 'Please say what to change.';
+      if (refusal) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, suggestion: null, diff: null, notes: [], validation: { ok: false, errors: [refusal], warnings: [] }, chunks: [], llmTokensUsed: 0 }));
+        return;
+      }
       const limit = Math.max(1, Math.min(12, Number(input.limit || 6) || 6));
       const chunks = searchDocs(idx, description, {
         limit,
@@ -5998,7 +6121,7 @@ export function createSwitchProxy({
       const laneRes = await executeLaneRequest(
         assistantLane,
         'assistantSuggestConfig',
-        { messages: buildSuggestConfigMessages(description, chunks), temperature: 0.1, stream: false },
+        { messages: buildSuggestConfigMessages(description, chunks, config), temperature: 0.1, stream: false },
         '',
         { matchedBy: MATCHED_BY.LANE_PATH || 'lane_path', client: 'assistant' },
       );
@@ -6024,7 +6147,7 @@ export function createSwitchProxy({
       } catch {
         content = '';
       }
-      const applied = applyScopedConfigPatch(config, content, { env: secrets });
+      const applied = applyScopedConfigPatch(config, content, { env: secrets, description });
       const pubChunks = chunks.map((c) => ({ chunkId: c.chunkId, score: c.score, heading: c.heading, path: c.path }));
       if (!applied.ok) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -6041,9 +6164,12 @@ export function createSwitchProxy({
       res.end(JSON.stringify({
         ok: true,
         suggestion: applied.patch,
+        requested: applied.requested,
+        notes: applied.notes,
         diff: renderJsonDiff(config, applied.candidate),
         validation: applied.validation,
-        applyUrl: '/api/config',
+        applyEnabled: assistantApplyEnabled === true,
+        ...(assistantApplyEnabled === true ? { applyUrl: '/api/config' } : {}),
         chunks: pubChunks,
       }));
       return;
@@ -6801,6 +6927,14 @@ ${V3_MARKUP}
       ).join('') + clientBtns + affBtns + resetFilterBtn;
 
       const labelMap = { success:'200 OK', request:'200 OK', rate_limit:'429 LIMIT', failover:'RESCUED', recovery:'READY', error:'ERROR', config:'CONFIG', startup:'START' };
+      const laneColorMap = new Map((data.lanes || []).map(l => [l.id, l.color || '#64748b']));
+      const formatEvMsg = (ev) => {
+        const msg = String(ev.message || '');
+        const m = msg.match(/^\[([^\]]+)\]\s*(.*)$/);
+        if (!m) return esc(msg);
+        const col = (ev.lane && laneColorMap.get(ev.lane)) || '#64748b';
+        return '<span class="badge" style="background:' + esc(col) + '22;color:' + esc(col) + ';border:1px solid ' + esc(col) + '55;border-radius:4px;padding:0 5px;margin-right:5px;font-size:0.78em;font-weight:600;">' + esc(m[1]) + '</span>' + esc(m[2]);
+      };
       const filtered = (data.recentEvents || []).filter(ev => {
         if (clientFilter && ev.client !== clientFilter) return false;
         if (affinityFilter && ev.affinity !== affinityFilter) return false;
@@ -6824,8 +6958,10 @@ ${V3_MARKUP}
             return '<div class="event" style="margin-left:10px;border-left:2px solid var(--border);">'
               + '<span class="event-time">' + new Date(ev.timestamp).toLocaleTimeString() + '</span>'
               + '<span class="tag ' + esc(ev.type) + '">' + esc(labelMap[ev.type] || ev.type) + '</span>'
-              + '<span style="flex:1;">' + esc(ev.message) + '</span>'
+              + '<span style="flex:1;">' + formatEvMsg(ev) + '</span>'
+              + ((ev.type === 'error' || ev.type === 'rate_limit' || ev.type === 'failover') ? '<button type="button" class="mini" data-ev-id="' + esc(ev.id) + '" data-req-id="' + esc(ev.requestId || '') + '" onclick="explainEvent(this.dataset.reqId, this.dataset.evId)">Explain</button>' : '')
               + (hasIns ? '<button type="button" class="mini inspect-btn" aria-label="Inspect request ' + esc(String(ev.requestId || ev.id).slice(0, 8)) + ' on ' + esc(ev.lane || 'default') + '" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
+              + '<div id="explain-box-' + esc(ev.id) + '" style="display:none;width:100%;margin-top:6px;padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:#0d1016;font-size:0.78rem;line-height:1.45;"></div>'
               + '</div>';
           }).join('');
           const degEv = items.find(ev => ev.degraded || ev.continuity === 'degraded');
@@ -6845,10 +6981,54 @@ ${V3_MARKUP}
           return '<div class="event">'
             + '<span class="event-time">' + new Date(ev.timestamp).toLocaleTimeString() + '</span>'
             + '<span class="tag ' + esc(ev.type) + '">' + esc(labelMap[ev.type] || ev.type) + '</span>'
-            + '<span style="flex:1;">' + esc(ev.message) + clientChip + qwPill + affBadge + '</span>'
+            + '<span style="flex:1;">' + formatEvMsg(ev) + clientChip + qwPill + affBadge + '</span>'
+            + ((ev.type === 'error' || ev.type === 'rate_limit' || ev.type === 'failover') ? '<button type="button" class="mini" data-ev-id="' + esc(ev.id) + '" data-req-id="' + esc(ev.requestId || '') + '" onclick="explainEvent(this.dataset.reqId, this.dataset.evId)">Explain</button>' : '')
             + (hasIns ? '<button type="button" class="mini inspect-btn" aria-label="Inspect request ' + esc(String(ev.requestId || ev.id).slice(0, 8)) + ' on ' + esc(ev.lane || 'default') + '" data-id="' + esc(ev.id) + '" onclick="openInspect(this.dataset.id)">Inspect</button>' : '')
+            + '<div id="explain-box-' + esc(ev.id) + '" style="display:none;width:100%;margin-top:6px;padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:#0d1016;font-size:0.78rem;line-height:1.45;"></div>'
             + '</div>';
         }).join('');
+      }
+    }
+
+    async function explainEvent(reqId, evId) {
+      const box = document.getElementById('explain-box-' + evId);
+      if (!box) return;
+      if (box.style.display === 'block' && box.dataset.loaded === '1') {
+        box.style.display = 'none';
+        return;
+      }
+      box.style.display = 'block';
+      box.textContent = 'Analyzing event…';
+      try {
+        const qs = new URLSearchParams();
+        if (reqId) qs.set('requestId', reqId);
+        if (evId) qs.set('eventId', evId);
+        const r = await fetch('/api/explain?' + qs.toString());
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          box.textContent = 'Explain unavailable: ' + (d.error || ('HTTP ' + r.status));
+          return;
+        }
+        const sevColor = d.severity === 'critical' ? '#f87171' : (d.severity === 'high' ? '#fb923c' : (d.severity === 'medium' ? '#fbbf24' : '#94a3b8'));
+        const contrib = Array.isArray(d.contributing) && d.contributing.length
+          ? '<div class="sub" style="margin-top:4px;font-size:0.74rem;">Also affected: ' + d.contributing.map((c) => esc(String(c.target || '')) + ' (' + esc(String(c.cause || '')) + ')').join(', ') + '</div>'
+          : '';
+        const patch = d.config_patch_hint
+          ? '<pre class="inspect-pre" style="margin-top:6px;font-size:0.74rem;">' + esc(JSON.stringify(d.config_patch_hint, null, 2)) + '</pre>'
+          : '';
+        const safePrompt = 'How do I fix ' + String(d.root_cause || 'this error') + (d.lane ? ' on lane ' + String(d.lane) : '') + '?';
+        box.dataset.loaded = '1';
+        box.innerHTML = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">'
+          + '<span><span class="badge" style="color:' + esc(sevColor) + ';border:1px solid ' + esc(sevColor) + '55;background:' + esc(sevColor) + '1a;margin-right:6px;">' + esc(String(d.severity || 'unknown')) + '</span>'
+          + '<strong>' + esc(String(d.root_cause || 'insufficient_context')) + '</strong>'
+          + (d.target ? ' <span class="sub">on <code>' + esc(String(d.target)) + '</code></span>' : '')
+          + '</span>'
+          + '<button type="button" class="mini" data-ask="' + esc(safePrompt) + '" onclick="if(window.v3OpenAssistantPopout){window.v3OpenAssistantPopout(this.dataset.ask);}">Ask Assistant</button>'
+          + '</div>'
+          + '<div>' + esc(String(d.explanation || '')) + '</div>'
+          + contrib + patch;
+      } catch {
+        box.textContent = 'Explain request failed.';
       }
     }
 

@@ -27,7 +27,7 @@
       "label": "Coding Agents",
       "isDefault": true,
       "aliases": ["coder", "agent"],
-      "models": ["gemini-2.5-flash", "groq:llama-3.3-70b-versatile"],
+      "models": ["gemini-2.5-flash", "groq:openai/gpt-oss-120b"],
       "strategy": "priority",
       "onExhausted": "return_503",
       "capabilityPolicy": "best-effort",

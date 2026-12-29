@@ -2,6 +2,23 @@
 
 All notable changes to **SUB/SWITCH** are documented here.
 
+## [Unreleased] — Assistant hardening (beta)
+
+### Changed
+- **Suggest Config is a beta:** suggestions are shown but not saved. The Apply button appears only with `ASSISTANT_APPLY=on` in `.env`.
+- **Assistant answers:** clear FAQ matches are shown word for word without a model. Answers written by a model get a second check, with a 20 second limit, that they fit the question and the source. Rejected answers are not shown.
+- Questions about your own lanes, models, errors and cooldowns are answered from live data, with follow-ups.
+
+### Fixed
+- A model with an unknown provider prefix was sent to Gemini. It is now refused.
+- In enforce mode a blocked provider could still receive the prompt. It is now checked before the call.
+- Suggest Config could delete lanes and existing rules, and change settings that nobody asked for.
+- `admission` in `config.json`, file paths in `.env`, `regex` in task rules and "errors today" were ignored.
+- The docs index silently dropped short FAQ entries.
+
+### Added
+- `docs/faq.md` with about 230 entries, and tests for all of the above.
+
 ## [4.1.1] — 2026-12-28
 
 ### Added

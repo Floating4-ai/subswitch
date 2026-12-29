@@ -28,13 +28,15 @@ import { loadCanaryProbes, loadCanaryState, saveCanaryState, runCanarySuite } fr
 const APP_VERSION = '4.1.1';
 
 const envFilePath = path.resolve(process.env.ENV_FILE_PATH || '.env');
-const configFilePath = path.resolve(process.env.CONFIG_FILE_PATH || './data/config.json');
-const eventsFilePath = path.resolve(process.env.EVENTS_FILE_PATH || './data/events.json');
-const cooldownsFilePath = path.resolve(process.env.COOLDOWNS_FILE_PATH || './data/cooldowns.json');
-const capacityFilePath = path.resolve(process.env.CAPACITY_FILE_PATH || './data/capacity.json');
 
 const fileEnv = readEnvFile(envFilePath);
 const mergedEnv = { ...process.env, ...fileEnv };
+
+// ENV_FILE_PATH must come from the real environment; every other path may also be set in .env.
+const configFilePath = path.resolve(mergedEnv.CONFIG_FILE_PATH || './data/config.json');
+const eventsFilePath = path.resolve(mergedEnv.EVENTS_FILE_PATH || './data/events.json');
+const cooldownsFilePath = path.resolve(mergedEnv.COOLDOWNS_FILE_PATH || './data/cooldowns.json');
+const capacityFilePath = path.resolve(mergedEnv.CAPACITY_FILE_PATH || './data/capacity.json');
 
 const port = Number(mergedEnv.PORT || 8787);
 const host = mergedEnv.HOST || '0.0.0.0';
@@ -408,20 +410,22 @@ const { server, gracefulShutdown } = createSwitchProxy({
   proxyApiKey: mergedEnv.PROXY_API_KEY || '',
   adminPassword: mergedEnv.ADMIN_PASSWORD || '',
   port,
+  assistantApplyEnabled: String(mergedEnv.ASSISTANT_APPLY || '').trim().toLowerCase() === 'on',
   auditFilePath: mergedEnv.AUDIT_LOG_PATH || '',
   idempotencyFilePath: mergedEnv.IDEMPOTENCY_LEDGER_PATH || '',
   toolLedgerFilePath: mergedEnv.TOOL_LEDGER_PATH || '',
   toolLedgerMaxEntries: Number(mergedEnv.TOOL_LEDGER_MAX_ENTRIES || config.toolLedgerMaxEntries || 2000),
   toolLedgerTtlMs: Number(mergedEnv.TOOL_LEDGER_TTL_MS || config.toolLedgerTtlMs || 3_600_000),
   toolLedgerOrphanThresholdMs: Number(mergedEnv.TOOL_LEDGER_ORPHAN_THRESHOLD_MS || config.toolLedgerOrphanThresholdMs || 120_000),
-  admissionLimits: {
-    maxGlobal: Number(mergedEnv.MAX_IN_FLIGHT_GLOBAL || 0),
-    maxStream: Number(mergedEnv.MAX_IN_FLIGHT_STREAM || 0),
-    maxNonStream: Number(mergedEnv.MAX_IN_FLIGHT_NON_STREAM || 0),
-    maxPerChannel: Number(mergedEnv.MAX_IN_FLIGHT_PER_CHANNEL || 0),
-    maxQueueDepth: Number(mergedEnv.MAX_QUEUE_DEPTH || 0),
-    maxQueueWaitMs: Number(mergedEnv.MAX_QUEUE_WAIT_MS || 1000),
-  },
+  // Only variables that are set may override the `admission` block in config.json.
+  admissionLimits: Object.fromEntries(Object.entries({
+    maxGlobal: mergedEnv.MAX_IN_FLIGHT_GLOBAL,
+    maxStream: mergedEnv.MAX_IN_FLIGHT_STREAM,
+    maxNonStream: mergedEnv.MAX_IN_FLIGHT_NON_STREAM,
+    maxPerChannel: mergedEnv.MAX_IN_FLIGHT_PER_CHANNEL,
+    maxQueueDepth: mergedEnv.MAX_QUEUE_DEPTH,
+    maxQueueWaitMs: mergedEnv.MAX_QUEUE_WAIT_MS,
+  }).filter(([, v]) => v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v))).map(([k, v]) => [k, Number(v)])),
   ...(faultFetchImpl ? { fetchImpl: faultFetchImpl } : {}),
   updateChecker,
   onSaveConfig: (nextConfig) => writeJsonFile(configFilePath, nextConfig),

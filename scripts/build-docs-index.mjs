@@ -116,7 +116,8 @@ function chunkMarkdown(relPath, rawContent) {
   const pushUnique = (baseId, heading, parentHeading, kind, text) => {
     const body = normLf(text).trim();
     if (!body) return;
-    if (body.length < MIN_CHUNK_CHARS && kind === 'heading' && !isStructuredTableRow(body)) return;
+    // A short FAQ entry is a complete answer, so it is never dropped.
+    if (body.length < MIN_CHUNK_CHARS && kind === 'heading' && relPath !== 'docs/faq.md' && !isStructuredTableRow(body)) return;
     const count = (usedIds.get(baseId) || 0) + 1;
     usedIds.set(baseId, count);
     const chunkId = count === 1 ? baseId : `${baseId}-${count}`;

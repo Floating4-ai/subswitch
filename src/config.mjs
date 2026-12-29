@@ -227,6 +227,7 @@ export function normalizeTaskRule(raw, idx = 0) {
     lane: String(raw.lane || '').trim(),
     label: String(raw.label || '').trim(),
     matchField,
+    ...(raw.regex === true ? { regex: true } : {}),
     enabled: raw.enabled !== false,
   };
 }

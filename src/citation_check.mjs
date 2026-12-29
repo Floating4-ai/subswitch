@@ -25,9 +25,28 @@ function canonicalizeChunkId(rawId) {
     .replace(/\s+/g, '');
 }
 
+/**
+ * Small models copy the word "chunkId" or put two ids in one pair of brackets.
+ * That is a spelling matter, not a wrong source, so it is put right before the check.
+ */
+export function normalizeCitations(answer) {
+  return String(answer || '').replace(/\[([^[\]\n]{3,600})\]/g, (whole, inner) => {
+    const ids = inner.split(/\s*[,;]\s*/).map((s) => s.replace(/^\s*chunk[ _-]?ids?\s*[:=]\s*/i, '').replace(/^[`\s]+|[`\s]+$/g, ''));
+    return ids.every((s) => /^[A-Za-z0-9_./-]+#[A-Za-z0-9_./#-]+$/.test(s)) ? ids.map((s) => `[${s}]`).join(' ') : whole;
+  });
+}
+
+/** The model says that it does not know, also when it wraps that in other words. */
+export function saysInsufficient(answer) {
+  return /INSUFFICIENT[_ ]CONTEXT/.test(answer)
+    || /\b(provided|given|supplied|available)\s+(context|chunks?|excerpts?)\s+(does not|doesn['’]t|do not|don['’]t)\b/i.test(answer)
+    || /\bcontext (does not|doesn['’]t) (mention|contain|cover|specify|include|say|state|provide)\b/i.test(answer);
+}
+
 function resolveRetrievedChunk(chunkId, retrievedMap) {
   const exact = retrievedMap.get(chunkId);
   if (exact) return { resolvedId: chunkId, chunk: exact };
+  if (retrievedMap.has(`docs/${chunkId}`)) return { resolvedId: `docs/${chunkId}`, chunk: retrievedMap.get(`docs/${chunkId}`) };
   const prefix = `${chunkId}#part-`;
   const candidates = [];
   for (const [key, val] of retrievedMap.entries()) {
@@ -55,14 +74,15 @@ function resolveRetrievedChunk(chunkId, retrievedMap) {
  * }}
  */
 export function verifyCitations(answer, retrievedChunks = [], index = null) {
-  const raw = String(answer || '').trim();
-  if (!raw || raw === 'INSUFFICIENT_CONTEXT') {
+  const raw = normalizeCitations(answer).trim();
+  const unknown = saysInsufficient(raw);
+  if (!raw || unknown) {
     return {
       verified: false,
-      insufficient: raw === 'INSUFFICIENT_CONTEXT',
-      unverifiedReason: raw === 'INSUFFICIENT_CONTEXT' ? 'insufficient_context' : 'empty_answer',
+      insufficient: unknown,
+      unverifiedReason: unknown ? 'insufficient_context' : 'empty_answer',
       citations: [],
-      strippedAnswer: raw === 'INSUFFICIENT_CONTEXT' ? '' : raw,
+      strippedAnswer: '',
     };
   }
 
@@ -121,7 +141,7 @@ export function verifyCitations(answer, retrievedChunks = [], index = null) {
     }
 
     citations.push({ chunkId: resolvedId, valid: true, reason: 'ok' });
-    combinedValidText.push(normalizeWhitespace(retChunk.text).toLowerCase());
+    combinedValidText.push(normalizeWhitespace(`${retChunk.heading || ''} ${retChunk.text}`).toLowerCase());
   }
 
   let strippedAnswer = raw;
@@ -133,7 +153,8 @@ export function verifyCitations(answer, retrievedChunks = [], index = null) {
 
   const validCitations = citations.filter((c) => c.valid);
   const validCorpus = combinedValidText.join(' ');
-  const answerHeaders = raw.match(HEADER_ID_RE) || [];
+  // A header name inside a citation ID is part of the ID, not a claim.
+  const answerHeaders = raw.replace(/\[[^\]\n]*#[^\]\n]*\]/g, ' ').match(HEADER_ID_RE) || [];
   let headerMismatch = false;
   let mismatchedHeader = '';
   if (validCitations.length > 0 && answerHeaders.length > 0) {

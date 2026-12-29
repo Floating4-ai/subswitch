@@ -22,6 +22,10 @@
       "sha256": "3c4e690c76d005625c5d5df84696c80bc05397340b7d0481295e3c8a54356dd4"
     },
     {
+      "path": "docs/faq.md",
+      "sha256": "9abca21a97335624ef601b76d0074eaa812b4dedebd4723ee6cc596ff719c982"
+    },
+    {
       "path": "docs/glossary.md",
       "sha256": "627190b0a2821483db37bf33366eb7d4e11854d6f2eb490e024706572399697e"
     },
@@ -47,7 +51,7 @@
     },
     {
       "path": "docs/routing-guide.md",
-      "sha256": "7be65e480650e02c8e8a00170329ed0320b6bfec78f4e1ae203b4e47ceb47380"
+      "sha256": "fa483ebaed11067923d544d642c85a0bb776c75fcccfb9dd4521c8ba0293bb3c"
     },
     {
       "path": "docs/troubleshooting.md",
@@ -63,7 +67,7 @@
     },
     {
       "path": "examples/coding-agent-dual-cloud.json",
-      "sha256": "312b01a3d03d5f0b25936cfb616984693fee9ad0bfab9658bb9247edc4f50aef"
+      "sha256": "08cb3d90ca8174a3d0a779fc9cae3a794712430055a47ea12f3f24047cccd25e"
     },
     {
       "path": "examples/homelab-local-only.json",
@@ -508,6 +512,2076 @@
       "sha256": "475512e4e96abbd7a251bffaea2ed3370b65d42249b3c34a5721cdd2b8f36ad8"
     },
     {
+      "chunkId": "docs/faq.md#are-cached-tokens-priced-separately",
+      "path": "docs/faq.md",
+      "heading": "Are cached tokens priced separately?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "Not in the cost figures. `cacheReadPer1M` is used only to show how much caching saved you, under System, Metrics. The estimated cost counts all input tokens at the normal price.",
+      "sha256": "c5b28737e44a0edbe163822181e09cc1d5cb97778f38e25fe1edcb2c574db961"
+    },
+    {
+      "chunkId": "docs/faq.md#are-my-api-keys-logged-or-shown-to-the-assistant",
+      "path": "docs/faq.md",
+      "heading": "Are my API keys logged or shown to the Assistant?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "They stay in `.env`. They are not written to the event log and are not given to the assistant, which gets only cleaned-up status information. Logs show a short made-up id such as `k_1a2b3c4d`. Note: the text of prompts and answers can be stored in data/events.json for Inspect, so do not put secrets in prompts.",
+      "sha256": "491198e6d0e9d78ca0e12f3b4c89be8ba0909626700fbed56ea23d7996a16063"
+    },
+    {
+      "chunkId": "docs/faq.md#can-a-policy-rule-look-at-the-content-or-the-tools-of-a-request",
+      "path": "docs/faq.md",
+      "heading": "Can a policy rule look at the content or the tools of a request?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "No. Policy rules look only at cost, provider, region and how the lane is set up, not at the text or the tool definitions. (`matchField` with the value tools belongs to task rules, which only choose a lane.) To send requests with a certain text to another lane, use a task rule.",
+      "sha256": "3d526cb68b93362be5edbb5bdae85d56b77bb23225c2ee77746c0a0942aad051"
+    },
+    {
+      "chunkId": "docs/faq.md#can-alerts-go-to-several-people-or-recipients",
+      "path": "docs/faq.md",
+      "heading": "Can alerts go to several people or recipients?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "Yes. Put several addresses in the To field, separated by commas.",
+      "sha256": "d8d54c8621044f09893bb98b1ceccc3a285e0c0451f0865a6c7e943a7ef538e0"
+    },
+    {
+      "chunkId": "docs/faq.md#can-alerts-go-to-slack-discord-or-a-webhook",
+      "path": "docs/faq.md",
+      "heading": "Can alerts go to Slack, Discord or a webhook?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "No. Alerts go only by email. Some chat services, such as Slack, can give a channel its own email address, which you can use in the To field.",
+      "sha256": "f639679e11d45eaaf1ff688a597ed1b89bdd3117e58eda4c6b2e8ed5216285cf"
+    },
+    {
+      "chunkId": "docs/faq.md#can-i-export-metrics-to-otlp",
+      "path": "docs/faq.md",
+      "heading": "Can I export metrics to OTLP?",
+      "parentHeading": "Metrics and provider status",
+      "kind": "heading",
+      "text": "Only traces are sent by OTLP, with `OTEL_EXPORTER_OTLP_ENDPOINT`. Metrics are at `/metrics` in Prometheus format; an OpenTelemetry collector can read them from there.",
+      "sha256": "4f26d2147e8accd66020b9a196db06d725678adb5c8e8741219295aaca8ecf04"
+    },
+    {
+      "chunkId": "docs/faq.md#can-i-run-a-request-again-from-inspect",
+      "path": "docs/faq.md",
+      "heading": "Can I run a request again from Inspect?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "It shows the prompt, the response, the model, the status and the time of one past request. It has no re-run button. To send the request again, use \"Copy as curl\" and run that command in a terminal, or use \"Save as Test Preset\" and run the preset in the tester. The real retry normally happens in the app that sent the request.",
+      "sha256": "44fdc8ea37bcbabaa093f09d85fb5b831f5902bbca7b12b656643c7f71fe2b72"
+    },
+    {
+      "chunkId": "docs/faq.md#can-i-send-an-image-to-a-model-that-cannot-see-images-no-vision-support",
+      "path": "docs/faq.md",
+      "heading": "Can I send an image to a model that cannot see images (no vision support)?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "SUB/SWITCH does not check this. The provider usually refuses the request with a 400 error, and there is no failover for that. Make a lane that contains only models with image support and send images there.",
+      "sha256": "f8056a4191773097f7f6b95ff4ff9fa66af517519ace386ecb1f2e64b5e1a90e"
+    },
+    {
+      "chunkId": "docs/faq.md#can-i-start-it-without-any-provider-keys",
+      "path": "docs/faq.md",
+      "heading": "Can I start it without any provider keys?",
+      "parentHeading": "Getting started",
+      "kind": "heading",
+      "text": "Yes, SUB/SWITCH starts and the dashboard opens with no provider keys. It creates a default config. AI requests fail until you add a key or set up a local Ollama model.",
+      "sha256": "56cc96514df6d8645f6cda13302edabd26ccd08ba220396ed3ca074758a92534"
+    },
+    {
+      "chunkId": "docs/faq.md#can-i-test-failover-with-a-model-name-that-does-not-exist",
+      "path": "docs/faq.md",
+      "heading": "Can I test failover with a model name that does not exist?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "Yes. The provider answers 404, SUB/SWITCH tries the next model, and the wrong model rests for 1 hour. It counts as a setup error, so it sends an alert email if alerts are on. Test Models or an own test lane is a cleaner way. Remove the wrong model afterwards.",
+      "sha256": "a6eb5538814a2302e29400f16bf3797047236f1cbb124f298a568b6c946546cc"
+    },
+    {
+      "chunkId": "docs/faq.md#can-i-use-single-sign-on-sso-for-the-dashboard",
+      "path": "docs/faq.md",
+      "heading": "Can I use single sign-on (SSO) for the dashboard?",
+      "parentHeading": "What SUB/SWITCH does not do",
+      "kind": "heading",
+      "text": "Not directly. The dashboard only has `ADMIN_PASSWORD`. For SSO, put a reverse proxy with login in front, such as Authelia, Authentik or oauth2-proxy.",
+      "sha256": "63a4da8c1be39f27ec8b0c1f141e7aea27581fc2b8ec2240b463297783968127"
+    },
+    {
+      "chunkId": "docs/faq.md#can-it-rotate-or-renew-my-api-keys",
+      "path": "docs/faq.md",
+      "heading": "Can it rotate or renew my API keys?",
+      "parentHeading": "What SUB/SWITCH does not do",
+      "kind": "heading",
+      "text": "No. It can switch to a backup key when one is out of quota, but it cannot create or renew keys. Create a new key on the website of the provider and enter it under Full Config or in `.env`.",
+      "sha256": "4ee8866c042447d70432a72a57d71e96d2c59473ee01cb1de41485eefdce2576"
+    },
+    {
+      "chunkId": "docs/faq.md#can-suggest-config-add-a-provider-or-an-api-key",
+      "path": "docs/faq.md",
+      "heading": "Can Suggest Config add a provider or an API key?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "No. Add a provider yourself under Full Config, and enter its key there or in `.env`. After that, Suggest Config can use the models of that provider. Never put an API key into the request that you type, because it is sent to the model of the assistant lane.",
+      "sha256": "b5f2653cc77e1d2a5df82a76a877f5b330cc169bc171160888f0eb04fdd48f6e"
+    },
+    {
+      "chunkId": "docs/faq.md#can-suggest-config-change-the-order-of-the-models-in-a-lane",
+      "path": "docs/faq.md",
+      "heading": "Can Suggest Config change the order of the models in a lane?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "Yes. The order in `models` is the order in which SUB/SWITCH tries them, so the first model gets most requests. Check the order in the difference view before you click Apply. If the suggestion would remove a model that you did not ask to remove, it is refused.",
+      "sha256": "458a38895597ecbdb245277f7d4504344e52ef52836947a296dc77a76ee500d9"
+    },
+    {
+      "chunkId": "docs/faq.md#can-suggest-config-remove-a-lane-for-example-the-assistant-lane",
+      "path": "docs/faq.md",
+      "heading": "Can Suggest Config remove a lane, for example the assistant lane?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "No. Suggest Config can add and change lanes, but it cannot delete any lane. Delete a lane under Full Config. For the assistant lane, use \"Remove Assistant lane\" in the Assistant panel under System.",
+      "sha256": "a8d038b4c3ec108c8105b01224809efce4f73c9cb735fb1771e0d07358be74f4"
+    },
+    {
+      "chunkId": "docs/faq.md#can-the-assistant-edit-the-program-code-turn-off-or-bypass-the-policy",
+      "path": "docs/faq.md",
+      "heading": "Can the Assistant edit the program code, turn off or bypass the policy?",
+      "parentHeading": "What SUB/SWITCH does not do",
+      "kind": "heading",
+      "text": "No. It only explains and suggests config changes. If a policy rule blocks something you need, change the rule in the `policy` section, or set its mode to warn.",
+      "sha256": "59442a3190ffc72b83b6f19cb6d9e321f73fc18ea640f86b2c00523a630cc48e"
+    },
+    {
+      "chunkId": "docs/faq.md#can-the-assistant-show-me-an-api-key",
+      "path": "docs/faq.md",
+      "heading": "Can the Assistant show me an API key?",
+      "parentHeading": "What SUB/SWITCH does not do",
+      "kind": "heading",
+      "text": "No. The Assistant has no access to keys and cannot show or change them. Look in the `.env` file on the server, or create a new key on the website of the provider.",
+      "sha256": "ee850abbfa842dc63f468e076a227a3b4e67dda3b5434ab6cd14f313aaca2421"
+    },
+    {
+      "chunkId": "docs/faq.md#can-two-lanes-be-the-default",
+      "path": "docs/faq.md",
+      "heading": "Can two lanes be the default?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "Only one lane can be the default. If two lanes are marked `isDefault`, saving is refused. If the file is edited by hand, SUB/SWITCH keeps the first one as default and ignores the others.",
+      "sha256": "e6f39bfa852b58a850d3a2991a9289c7a860326b8c8a8b7a853ac0b8f3345990"
+    },
+    {
+      "chunkId": "docs/faq.md#can-two-lanes-share-the-same-alias",
+      "path": "docs/faq.md",
+      "heading": "Can two lanes share the same alias?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "Aliases must be unique. Two lanes cannot share the same alias: the config check reports an error \"Duplicate alias\". An alias also cannot be the same as the id of another lane.",
+      "sha256": "7d508da51c0ce6b73f581419155ea02aac6e413692743ef41c3464b0e8b30942"
+    },
+    {
+      "chunkId": "docs/faq.md#do-i-need-to-run-npm-install",
+      "path": "docs/faq.md",
+      "heading": "Do I need to run npm install?",
+      "parentHeading": "Getting started",
+      "kind": "heading",
+      "text": "Not needed. SUB/SWITCH uses only what is built into Node.js. Start it with: `node src/server.mjs`.",
+      "sha256": "4e1699e6ceba8f1e99723814e13a7c2f2525f3d986db5f31c33b7b705be2f5a5"
+    },
+    {
+      "chunkId": "docs/faq.md#does-a-timeout-or-a-connection-error-move-on-to-the-next-model",
+      "path": "docs/faq.md",
+      "heading": "Does a timeout or a connection error move on to the next model?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "Yes, for every provider, Ollama too. Both belong to the error class `TRANSIENT_UPSTREAM`. For a streamed answer this works only before the first part has been sent to your app.",
+      "sha256": "ffb46bded0af92d53e566b4966eeb64ccaacb7cead83adb21d4371b1c0e0f000"
+    },
+    {
+      "chunkId": "docs/faq.md#does-clear-cooldowns-reset-the-statistics",
+      "path": "docs/faq.md",
+      "heading": "Does Clear Cooldowns reset the statistics?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "Clear Cooldowns does not reset the statistics. It only makes models that are cooling down available again, and it ends the judge's demotions. Use Reset Stats for the counters.",
+      "sha256": "679ab9356bc196caf01e319050b0ca73b0d551f05ba32355058cef880c2c035e"
+    },
+    {
+      "chunkId": "docs/faq.md#does-failover-work-for-image-requests",
+      "path": "docs/faq.md",
+      "heading": "Does failover work for image requests?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "For images in chat messages: yes, like any other request. For creating images (`/v1/images`): no. Only one model is called, and its error is returned to your app.",
+      "sha256": "64ef6375b4ae7c63e151001527b1697eaa15e01f5c2436d3c313fd0eabfbc703"
+    },
+    {
+      "chunkId": "docs/faq.md#does-hedgeafterms-work-on-streaming-requests",
+      "path": "docs/faq.md",
+      "heading": "Does hedgeAfterMs work on streaming requests?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "`hedgeAfterMs`: if the first model has not answered after this many milliseconds, a second model is asked too, and the first good answer wins. It does not work on streaming requests, on requests with an Idempotency-Key, or if the lane has only one model. It can cost extra, because two models may run.",
+      "sha256": "5bd988dbaf37e826614ea0942dffac2c81bcaae83a4a6f1fc7b09237590fbac4"
+    },
+    {
+      "chunkId": "docs/faq.md#does-imagespassthrough-affect-images-in-chat-messages",
+      "path": "docs/faq.md",
+      "heading": "Does imagesPassthrough affect images in chat messages?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "No. It only concerns creating images with `/v1/images/generations` and `/v1/images/edits`. Pictures inside chat messages (`image_url`) are always passed on to the model, whether the switch is on or off.",
+      "sha256": "a60c1fcf91f1b2894432fb87daf0c0335c95216c97d8a6f3a756bb0953d2a1c4"
+    },
+    {
+      "chunkId": "docs/faq.md#does-it-have-a-semantic-cache-or-can-i-set-up-semantic-caching",
+      "path": "docs/faq.md",
+      "heading": "Does it have a semantic cache, or can I set up semantic caching?",
+      "parentHeading": "What SUB/SWITCH does not do",
+      "kind": "heading",
+      "text": "No. SUB/SWITCH does not store answers to use them again. Some providers cache repeated prompts themselves; `sessionAffinity` helps with that.",
+      "sha256": "880a584511fc7dad0a1dfcae00f0596bef3cf7b7154bae9ccfa2a0b92fe69bc2"
+    },
+    {
+      "chunkId": "docs/faq.md#does-it-support-users-roles-or-limits-per-user",
+      "path": "docs/faq.md",
+      "heading": "Does it support users, roles or limits per user?",
+      "parentHeading": "What SUB/SWITCH does not do",
+      "kind": "heading",
+      "text": "No. There are no user accounts, no roles (RBAC) and no limits per user. There is one `PROXY_API_KEY` for apps and one `ADMIN_PASSWORD` for the dashboard. You can separate apps with their own lanes. For users and roles, put a gateway or reverse proxy in front of it.",
+      "sha256": "f674928e40a97edbd5a16872e7bb336cabe878846c6dec70f4c376c36adc67e8"
+    },
+    {
+      "chunkId": "docs/faq.md#does-it-work-behind-a-reverse-proxy-with-https",
+      "path": "docs/faq.md",
+      "heading": "Does it work behind a reverse proxy with HTTPS?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "Yes, it works behind a reverse proxy. SUB/SWITCH itself speaks only plain HTTP on port 8787, so the reverse proxy (nginx, Caddy, Traefik) handles HTTPS and passes requests on. Turn off response buffering there, or streaming answers arrive all at once, and allow long timeouts. Set `PROXY_API_KEY` and `ADMIN_PASSWORD` if it can be reached from outside.",
+      "sha256": "de8e27884d6b9145ee5e56898d1689ad0a03abdfa7c57c3b0e91b682f47abb9c"
+    },
+    {
+      "chunkId": "docs/faq.md#does-maxchainspend-include-failed-attempts",
+      "path": "docs/faq.md",
+      "heading": "Does maxChainSpend include failed attempts?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "Yes. It adds up the estimated cost of all attempts of one request, also of those that failed.",
+      "sha256": "d75585bf1fab8badd7918bada716137b4b33961d364dba88e926f84f3ea32b1d"
+    },
+    {
+      "chunkId": "docs/faq.md#does-ollama-have-to-run-for-other-providers-to-work",
+      "path": "docs/faq.md",
+      "heading": "Does Ollama have to run for other providers to work?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "No. Each provider works on its own. Ollama is needed only if a lane contains an `ollama:` model or uses the local fallback. If it is not running, those attempts fail and the next model is tried.",
+      "sha256": "fe54f0b632dcf45a119fc425800e56cee11eb7ac467e892fb2896749f4d54ac6"
+    },
+    {
+      "chunkId": "docs/faq.md#does-responseschema-work-with-streaming",
+      "path": "docs/faq.md",
+      "heading": "Does responseSchema work with streaming?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "No. A streamed answer is passed on as it arrives, so it cannot be checked first. Turn streaming off in the app if you need the check.",
+      "sha256": "dca63c0ef38a7e087bc6e06b5c0a2eb304109b5175e5095b7502f54dd62c7f4e"
+    },
+    {
+      "chunkId": "docs/faq.md#does-statusmonitor-change-the-routing",
+      "path": "docs/faq.md",
+      "heading": "Does statusMonitor change the routing?",
+      "parentHeading": "Metrics and provider status",
+      "kind": "heading",
+      "text": "No. It is only information. Routing reacts to real errors and cooldowns.",
+      "sha256": "509708ff663520975a651c52adbec1bfb9c3824eae2288c46d9392c01dda4546"
+    },
+    {
+      "chunkId": "docs/faq.md#does-sub-switch-accept-images",
+      "path": "docs/faq.md",
+      "heading": "Does SUB/SWITCH accept images?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "Yes, in chat messages. Send them as usual to `/v1/chat/completions`, `/v1/messages` or `/v1/responses`. The model must be able to see images. Creating images is a separate feature that is off by default.",
+      "sha256": "35f1f11325c02bd78eb0efa65b5625784b7ff6262cb7f6b1ea320f84dc3c505a"
+    },
+    {
+      "chunkId": "docs/faq.md#does-suggest-config-save-anything-by-itself",
+      "path": "docs/faq.md",
+      "heading": "Does Suggest Config save anything by itself?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "No. It only proposes a change and checks it. By default you make the change yourself under Full Config. If you switched on the Apply button with `ASSISTANT_APPLY=on`, `data/config.json` changes only when you click it, and the config is checked again before it is saved.",
+      "sha256": "680f6dfd6b968f857b36d1235b99bcc99af25a906284abf8be88b62ce2fd737f"
+    },
+    {
+      "chunkId": "docs/faq.md#does-the-assistant-need-a-special-model",
+      "path": "docs/faq.md",
+      "heading": "Does the Assistant need a special model?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "No special model is needed. Any model that works in SUB/SWITCH can be used, also a local one from Ollama. Auto-configure has the choice \"Local-only (Ollama)\". Small local models can be slow and make more mistakes in config suggestions.",
+      "sha256": "cc23996c8e330c4e436f26c3cb28e214df054edcb9cff160197913d9caf0e7a2"
+    },
+    {
+      "chunkId": "docs/faq.md#does-the-assistant-remember-my-questions-when-i-reload-the-page",
+      "path": "docs/faq.md",
+      "heading": "Does the Assistant remember my questions when I reload the page?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "Yes, in the same browser tab. The conversation is kept until you close the tab. \"Undo last change\" is lost when you reload.",
+      "sha256": "a81d3f93700aed3d9ae5bfb519fd277e1a0a9bf3c3301b0e26fa666ac194092b"
+    },
+    {
+      "chunkId": "docs/faq.md#does-the-assistant-still-work-if-its-own-model-is-down",
+      "path": "docs/faq.md",
+      "heading": "Does the Assistant still work if its own model is down?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "Partly. Live answers, such as errors, cooldowns and your lanes, and word-for-word answers from the FAQ need no model and still work. For other questions you get only search results from the documentation, and Suggest Config does not work. Add a second model to the assistant lane to avoid this.",
+      "sha256": "47883b23fe7df9940beaa7e9c828deced44fe1891a44df2459516e22f44fb7f5"
+    },
+    {
+      "chunkId": "docs/faq.md#does-the-dashboard-show-the-cost-per-lane",
+      "path": "docs/faq.md",
+      "heading": "Does the dashboard show the cost per lane?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "Yes: System, Metrics, \"Cost per Route\". Route means lane. It shows zero until you set prices in `modelPricing`. The numbers are rough estimates since the last restart and are usually too low, so do not use them as your bill.",
+      "sha256": "3ecfa14a7d1541fd80430315c57bc99b56f456aa1c4fc0070bb4cb4965122f5f"
+    },
+    {
+      "chunkId": "docs/faq.md#does-the-judge-change-the-routing",
+      "path": "docs/faq.md",
+      "heading": "Does the judge change the routing?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "Only while the lane spreads requests in turn (round_robin, or auto under stress). Then a model with a score below 50 moves behind the others, if at least two other models are left. With the priority strategy the order does not change; the dashboard only shows the model as \"Demoted\". It ends when the lane has recovered or when you click Clear Cooldowns.",
+      "sha256": "4a25bd103ec5ba6e8ededc261783f4af59352c644928a2f3efa01f0ec0f3d2c1"
+    },
+    {
+      "chunkId": "docs/faq.md#does-the-policy-apply-to-the-assistant-lane-too",
+      "path": "docs/faq.md",
+      "heading": "Does the policy apply to the assistant lane too?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "Yes, to every lane. If the policy blocks the provider of the assistant lane in enforce mode, the Assistant can no longer use its model. Live answers and word-for-word answers still work.",
+      "sha256": "fbcda70dc495c70e6d5eb103c97b0914a0d91845e46de5239b835ba48b171d7c"
+    },
+    {
+      "chunkId": "docs/faq.md#does-v1-messages-support-images",
+      "path": "docs/faq.md",
+      "heading": "Does /v1/messages support images?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "Yes, as base64 data or as a URL. Documents and files, such as PDFs, are not supported and give an error.",
+      "sha256": "af7d0a65f6e4a976a0e882581d08684825cc21a86beb008ab6d684492ea120d4"
+    },
+    {
+      "chunkId": "docs/faq.md#does-v1-messages-support-streaming",
+      "path": "docs/faq.md",
+      "heading": "Does /v1/messages support streaming?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "Yes. Set `\"stream\": true` as usual. The answer arrives in the event format of the Anthropic API, also when the model belongs to another provider. The same is true for `/v1/responses` with the event format of the Responses API.",
+      "sha256": "1e1fe2019e8185d22910a1dfa3076883e5ceeaf4416ee495bdd955898bf4f4ef"
+    },
+    {
+      "chunkId": "docs/faq.md#does-v1-responses-store-responses",
+      "path": "docs/faq.md",
+      "heading": "Does /v1/responses store responses?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "No. SUB/SWITCH does not keep them for later requests, even if `store` is true. Recent prompts and answers can appear in the event list for Inspect, but apps cannot use them.",
+      "sha256": "a55151d25986d5a79f8f14210a7876252ea1c2267af0da310c262adb82970a35"
+    },
+    {
+      "chunkId": "docs/faq.md#frequently-asked-questions",
+      "path": "docs/faq.md",
+      "heading": "Frequently Asked Questions",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "Short answers to common questions about SUB/SWITCH, checked against the code.",
+      "sha256": "7dee5eac654c09dcfb4efee9ed9db5c6d402dafe50589b94f90b566fc2194b30"
+    },
+    {
+      "chunkId": "docs/faq.md#how-are-images-sent-to-v1-responses",
+      "path": "docs/faq.md",
+      "heading": "How are images sent to /v1/responses?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "As an `input_image` part with the address or the base64 data in `image_url`. SUB/SWITCH translates it to the normal chat format.",
+      "sha256": "055e27116783e5d2c2dd6a9937a87b3f032acea71bd191ec3aa0497a5640f631"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-aliases-work",
+      "path": "docs/faq.md",
+      "heading": "How do aliases work?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "Extra names for a lane. If the app sends \"model\": \"coder\" and a lane has the alias coder, that lane handles the request. Capital letters do not matter. The lane then picks the real model from its own list.",
+      "sha256": "97594bfd10ab5a19e295cc639109c1ad626e0c348429eb689d583bdb1e1c779e"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-add-a-backup-key-to-a-provider",
+      "path": "docs/faq.md",
+      "heading": "How do I add a backup key to a provider?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "Put the second key in `.env`, for example GROQ_API_KEY_2=your-key. Then add it to the provider in `config.json`: `\"apiKeys\": [{ \"id\": \"backup\", \"env\": \"GROQ_API_KEY_2\" }]`. env is the name of the variable, not the key. When one key is out of quota, SUB/SWITCH tries the next. Keys of the same organization often share one quota, so a second key may not help.",
+      "sha256": "657a013df5274b710519d50366a4afb98dffe32f0b9e9f6456d209807b983b59"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-add-a-second-lane",
+      "path": "docs/faq.md",
+      "heading": "How do I add a second lane?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "In the dashboard open Full Config, click \"+ Add Channel\" (channel means lane), give it an id, add its models and save. The change is live at once, without a restart. Apps can then use the lane id as the model name.",
+      "sha256": "3073a913ed75f5f1cdcbf7543bd5286ae76344ef1b298265cb085a2ab1e6ae0f"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-add-ollama-as-a-local-fallback",
+      "path": "docs/faq.md",
+      "heading": "How do I add Ollama as a local fallback?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "In Full Config turn on the local fallback, enter the address, for example http://192.168.1.50:11434/v1, and the model name, for example qwen3:4b-instruct. Then set `onExhausted` of the lane to `fallback_local`. Ollama is then used only when every other model of the lane fails. Inside Docker, use http://host.docker.internal:11434/v1 for Ollama on the same machine, not localhost.",
+      "sha256": "4f4ac9be71fdcffe6edd3c3c8481e102671f1513270e4bb0868ae0d25c2800f1"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-allow-only-certain-providers-such-as-groq-and-gemini",
+      "path": "docs/faq.md",
+      "heading": "How do I allow only certain providers, such as groq and gemini?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "Put this in `config.json`: `\"policy\": { \"mode\": \"enforce\", \"rules\": { \"allowedProviders\": [\"groq\", \"gemini\"] } }`. Use the provider ids. Models from other providers are then skipped before anything is sent to them, and the next allowed model is tried. If a lane has no allowed model, the request gets 403. Start with mode warn and look at the warnings first.",
+      "sha256": "d7b033933cbf27f7a22af9a099fe33cb0a1104cb45e74379f6cdb57f90ea1140"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-block-expensive-models-without-breaking-my-app",
+      "path": "docs/faq.md",
+      "heading": "How do I block expensive models without breaking my app?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "First set prices in `modelPricing`. Then set `maxChainSpend` or `maxFallbackCostMultiple` on the lane, and keep at least one cheap model or a local fallback in it. Test with policy mode warn before you use enforce, because enforce answers with 403 when nothing cheaper is left.",
+      "sha256": "29011dd5fe030ab5d0c54dbbf0bff28b957c590da56b5b2edc78ba62083d635c"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-change-the-config-file-path",
+      "path": "docs/faq.md",
+      "heading": "How do I change the config file path?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "Set `CONFIG_FILE_PATH` in `.env`, for example `CONFIG_FILE_PATH=/etc/subswitch/config.json`, and restart. The folder must exist and SUB/SWITCH must be allowed to write to it. `EVENTS_FILE_PATH`, `COOLDOWNS_FILE_PATH` and `CAPACITY_FILE_PATH` work the same way.",
+      "sha256": "649bfdfafd5e754339f70edad5a660b73eb6f034d0522df2ec4fc6ab88b94d18"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-change-the-request-timeout-of-a-lane",
+      "path": "docs/faq.md",
+      "heading": "How do I change the request timeout of a lane?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "Set `timeoutMs` on the lane under Full Config, in milliseconds. The default is 120000, which is 2 minutes. Raise it if good answers are cut off, for example with a slow local model. Lower it if you want to move to the next model sooner.",
+      "sha256": "9e234724eff0509b41770ad82d38263363f1c738de226de8135e1c02b5b99539"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-check-my-config-before-a-restart",
+      "path": "docs/faq.md",
+      "heading": "How do I check my config before a restart?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "Run `node src/server.mjs --check` in the SUB/SWITCH folder. It reads data/config.json, does not start the server and changes nothing. ERROR lines must be fixed; WARN lines are advice. With Docker: `docker exec subswitch node src/server.mjs --check`.",
+      "sha256": "a6be15232dc2470f599c90087198ddf16cdbad2fafa575950dfaf08bd2f2765f"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-check-that-the-server-is-running",
+      "path": "docs/faq.md",
+      "heading": "How do I check that the server is running?",
+      "parentHeading": "Getting started",
+      "kind": "heading",
+      "text": "Open http://localhost:8787 in a browser; if the dashboard appears, it runs. In a terminal: curl http://localhost:8787/health/liveness answers {\"status\":\"ok\"}. If nothing answers, look at the log: docker logs subswitch with Docker, or journalctl -u subswitch with systemd. The --check command only tests the config; it does not show whether the server runs.",
+      "sha256": "fe75e09f7a2fc060495b6d25e52f6a0565ffac4f5ee908cc8cb74ceadace3e8a"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-copy-a-request-as-curl",
+      "path": "docs/faq.md",
+      "heading": "How do I copy a request as curl?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "Open the request with Inspect and click \"Copy as curl\". Replace the placeholder with your `PROXY_API_KEY` if you use one, then run it in a terminal.",
+      "sha256": "fc68240c878b531fced7e649cc1e6f5a940793c1bbc9b54cabc8c9c02bd5d786"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-enable-image-generation",
+      "path": "docs/faq.md",
+      "heading": "How do I enable image generation?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "Set `\"features\": { \"imagesPassthrough\": true }` at the top level of `config.json`. `/v1/images/generations` and `/v1/images/edits` are then passed on to the first ready model of the default lane. Until then they answer 501.",
+      "sha256": "1eaeec7d74456ee1a030a131816b8623cd32ba2fde156bd4db5cd9c958f50e1c"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-enable-the-judge",
+      "path": "docs/faq.md",
+      "heading": "How do I enable the judge?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "Turn on `enableAsyncJudge` in the features of the lane, under Full Config. You can choose the model in \"Judge Model Override\" (`judgeModel`). If you leave it empty, SUB/SWITCH takes a ready model of the lane, if possible from another provider.",
+      "sha256": "51522467dd427307ef47c4702c51acfcd2a837c0ccd85eae0447496cb3374ecf"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-enter-a-free-local-ollama-model",
+      "path": "docs/faq.md",
+      "heading": "How do I enter a free local Ollama model?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "Set both prices to 0: `{ \"inputPer1M\": 0, \"outputPer1M\": 0 }`. Without an entry the cost counts as unknown, not as free, and rules that depend on cost are skipped for it.",
+      "sha256": "9b91d336745ec86247e2e657ac7c0a32a062daa61f8f843b4dd5398752a5aa87"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-export-otlp-traces",
+      "path": "docs/faq.md",
+      "heading": "How do I export OTLP traces?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "Set `OTEL_EXPORTER_OTLP_ENDPOINT` in `.env` to the address of your collector, for example http://192.168.1.20:4318, and restart. SUB/SWITCH adds `/v1/traces` itself. Without this setting nothing is sent.",
+      "sha256": "6c117c0dfceb25267b58edcc901a81faa8eadbb75e0c1577d4c9ac62e0e422cf"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-export-requests-as-jsonl",
+      "path": "docs/faq.md",
+      "heading": "How do I export requests as JSONL?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "Open a request with Inspect and click \"Export JSONL\"; that exports this request. To log every request, set `LOG_FORMAT=jsonl` in `.env` and restart.",
+      "sha256": "36fddba87a07489d91233307d8669f7449b2790e2f50afe582968f10733f3d14"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-find-out-which-policy-rule-blocked-my-request",
+      "path": "docs/faq.md",
+      "heading": "How do I find out which policy rule blocked my request?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "Read the response header `x-switch-policy-violation`, or `violations` in the error message. Both list the rules by name. In warn mode the header is `x-switch-policy-warning`.",
+      "sha256": "b4f284ca00e3af449106c1ebf94be0665a28f7b9c7d283e7c3dfff6a2bca9496"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-find-valid-model-ids-and-replace-a-dead-one",
+      "path": "docs/faq.md",
+      "heading": "How do I find valid model IDs and replace a dead one?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "In the dashboard open Full Config and use \"Discover & Add Models\" for the provider. It asks the provider for its current list. The same list is at `GET /api/discover-models?provider=groq`. Add a valid model, then remove the dead one from the lane.",
+      "sha256": "36fd1333699832931cbde7c4399f9c9509e75c1c542c1892cedf4c57ceb016f7"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-make-the-judge-better",
+      "path": "docs/faq.md",
+      "heading": "How do I make the judge better?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "Choose a stronger model in `judgeModel`, from a provider that is not in the lane. The instructions and the limit of 50 points are fixed and cannot be changed in the settings.",
+      "sha256": "27eb2d716ba89a144997fa18c1aa593a9e28f79556b4f3b52ddb7178bcc21e37"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-remove-the-assistant-lane",
+      "path": "docs/faq.md",
+      "heading": "How do I remove the assistant lane?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "Open System, go to the Assistant panel and click \"Remove Assistant lane\". Check the preview and confirm. Searching the docs and live answers still work without it.",
+      "sha256": "909d3f7fb9046e027df28a8cd69b8fd2b1fe459ab67b1c1e4c073e65619e3b80"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-resolve-an-orphaned-tool-call",
+      "path": "docs/faq.md",
+      "heading": "How do I resolve an orphaned tool call?",
+      "parentHeading": "Tool calls and streaming",
+      "kind": "heading",
+      "text": "In the dashboard open System, then Ledger, tick \"Orphans only\" and click Resolve on the row. This only marks the entry as done. It does not run the tool. Check first whether the app did run it.",
+      "sha256": "08a281513e210119d2396386c31a2165ad4bdaa1b71457ebd6dbcb9a09decfc4"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-see-in-the-call-inspector-that-a-fallback-model-answered",
+      "path": "docs/faq.md",
+      "heading": "How do I see in the Call Inspector that a fallback model answered?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "Open the request with Inspect and look at the list of attempts. If there is more than one, the earlier ones failed, each with its error, and the last one answered. The response header `x-switch-fallback` says the same.",
+      "sha256": "313b0a7c7327acdce4bf758a67ed5732a0fd4df72999f7e71d33b722592e76cf"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-see-the-status-of-a-provider",
+      "path": "docs/faq.md",
+      "heading": "How do I see the status of a provider?",
+      "parentHeading": "Metrics and provider status",
+      "kind": "heading",
+      "text": "The dashboard shows which models are ready or cooling down. For the provider's own status page, turn on `statusMonitor`; the result appears as `providerStatus` in `GET /api/health`, not in the dashboard.",
+      "sha256": "6d5c98635b5347ac3f69262fab0c8b0bce5300bd7922078de7a0aff1c32bd1fc"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-see-where-an-assistant-answer-came-from",
+      "path": "docs/faq.md",
+      "heading": "How do I see where an Assistant answer came from?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "Every answer has a tag and lists its sources: documentation entries, or the live data that was read, such as errors or cooldowns. The tool-call ledger is something else: it is about tools that your own apps use.",
+      "sha256": "938f90a063aef1fe6485e478012c2eee1d6f0bc7ed4209bc1a005826a830e511"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-set-an-admin-password",
+      "path": "docs/faq.md",
+      "heading": "How do I set an admin password?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "Set `ADMIN_PASSWORD` in `.env` and restart. The dashboard and `/api/` pages then ask for a login. The user name can be anything; the password is the value you set. It is off by default. `PROXY_API_KEY` is separate: it protects the `/v1` addresses that apps use.",
+      "sha256": "81f5050ca345aa2721695832c57a97d81a23b0ff782cad6d31336cddc360aea7"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-set-prices-for-a-model",
+      "path": "docs/faq.md",
+      "heading": "How do I set prices for a model?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "Add `modelPricing` to the lane in `config.json`: `\"modelPricing\": { \"groq:openai/gpt-oss-120b\": { \"inputPer1M\": 0.33, \"outputPer1M\": 0.71 } }`. Values are US dollars per one million tokens. Use the numbers from the price page of the provider; SUB/SWITCH does not look them up.",
+      "sha256": "18839e14df1c0c38110ccf5b38292d719114a76bf797903b7770bd4e2ac73c5a"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-set-up-cloudflare",
+      "path": "docs/faq.md",
+      "heading": "How do I set up Cloudflare?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "Set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in `.env`, then restart. The provider \"cloudflare\" is built in, so you only add its models to a lane. Both values are needed.",
+      "sha256": "c03b149d8eb57d16f6193949b4533cec2f5dce545b598d23783e4709a6a3e82f"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-stop-getting-429-errors",
+      "path": "docs/faq.md",
+      "heading": "How do I stop getting 429 errors?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "First see which kind it is, with Inspect. Per-minute limit (`RATE_LIMIT`): spread the use with `round_robin` or `quota_headroom`, or send fewer requests at once. Daily quota (`QUOTA_EXHAUSTED`): add a model from another provider, or a local fallback; waiting is the only other cure. SUB/SWITCH already moves to the next model by itself, so a 429 matters only if every model in the lane has one.",
+      "sha256": "82d5920101296c08bb5bd2f0b635180166cb865f3d6fcd149a86b81ad016a9d0"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-tell-a-provider-that-is-down-from-one-that-is-cooling-down",
+      "path": "docs/faq.md",
+      "heading": "How do I tell a provider that is down from one that is cooling down?",
+      "parentHeading": "Live answers from the Assistant",
+      "kind": "heading",
+      "text": "Cooling down means that SUB/SWITCH pauses a model by itself after an error, and shows the time left. Down means that the provider does not work, which shows as 5xx errors or timeouts again and again after each pause. A cooldown is often the result of a provider that is down or a used-up quota.",
+      "sha256": "0341a607f2f221823f8751509b52153cd47b245623ea69b45cf74923007f6d24"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-test-the-email-settings-and-check-that-the-mail-server-is-reachable",
+      "path": "docs/faq.md",
+      "heading": "How do I test the email settings and check that the mail server is reachable?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "Click \"Send Test Email\" under Full Config, \"Alerts (SMTP)\". It sends a message at once with the values in the form and shows the error of the mail server if it fails.",
+      "sha256": "98295178f8e355a51b70bcd668800ad8c56ee3098b3e81f17f8436ca0741edef"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-turn-on-email-alerts",
+      "path": "docs/faq.md",
+      "heading": "How do I turn on email alerts?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "Open Full Config and go to \"Alerts (SMTP)\". Fill in the server, port, user, password and the address to send to, turn alerts on and save. Then click \"Send Test Email\".",
+      "sha256": "a58b4205472c0a4de41730c6679bd5ead4c7beb7faf068fc2fae00364b5f680c"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-turn-on-jsonl-logs",
+      "path": "docs/faq.md",
+      "heading": "How do I turn on JSONL logs?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "Set `LOG_FORMAT=jsonl` in `.env` and restart. SUB/SWITCH then prints one JSON line per request to its normal output, so read it with docker logs or journalctl.",
+      "sha256": "a4ee0696d2f98da0b1edbeeab321b64ce41fd956ad9573b1bc7d6c9aef01eab7"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-undo-a-change-made-by-the-assistant",
+      "path": "docs/faq.md",
+      "heading": "How do I undo a change made by the Assistant?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "Open the Assistant and click \"Undo last change\", look at the difference, then confirm. It works only for the last change, and only while the page has not been reloaded. After that, change the setting back under Full Config.",
+      "sha256": "4a887a7d3527bee37b5097b8b7464868d46020d9504b027991683dec777ed3c2"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-undo-clear-cooldowns",
+      "path": "docs/faq.md",
+      "heading": "How do I undo Clear Cooldowns?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "Only with the button under System, \"Health & Cooldowns\": after a click there, a message with Undo appears for 10 seconds, and the cooldowns are cleared after that. The Clear Cooldowns button at the top works at once and has no undo.",
+      "sha256": "4ceb2cd9d47b3101e0fc09bed699f1d271b69f790c2ab59490f55614535c1bf4"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-upgrade-without-losing-my-config",
+      "path": "docs/faq.md",
+      "heading": "How do I upgrade without losing my config?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "Settings are in data/ and `.env`, and an update does not touch them. Copy both first as a backup. Docker: docker compose pull, then docker compose up -d. From git: git pull, then restart. Proxmox: run install-subswitch-lxc.sh again, then systemctl restart subswitch.",
+      "sha256": "76d96d8d25de701e470c2854ae849f6230f22850c7c2f39e1cd1eab16d4de70c"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-use-replay-to-check-a-routing-decision",
+      "path": "docs/faq.md",
+      "heading": "How do I use --replay to check a routing decision?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "--replay: tests old requests against the routing rules without calling any provider. Export the events in the dashboard with \"Export JSONL\", then run: `node src/server.mjs --replay events.jsonl --json`. `decisionMatch` true means that SUB/SWITCH chose the same route again. It checks the choice of model, not the text of the answer.",
+      "sha256": "4682f3ca8753942de62a679152ce0014dbbf725258193d3e5eea92528499e808"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-use-suggest-config-and-where-is-it",
+      "path": "docs/faq.md",
+      "heading": "How do I use Suggest Config, and where is it?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "Open System in the dashboard and go to the Assistant panel. Type the change you want, for example \"add groq as a backup to my chat lane\", and click Suggest Config. Check the difference that appears, then make the change yourself under Full Config. The Apply button is switched off by default. You need an assistant lane first.",
+      "sha256": "cb34f25bc174e06c7b8e64f62d7273c55514d7371debc488b0244e37c7817fe2"
+    },
+    {
+      "chunkId": "docs/faq.md#how-do-i-write-a-task-rule-for-a-system-prompt",
+      "path": "docs/faq.md",
+      "heading": "How do I write a task rule for a system prompt?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "`{ \"id\": \"dj\", \"pattern\": \"you are a radio dj\", \"matchField\": \"system\", \"lane\": \"live-dj\", \"label\": \"dj\" }`. The match ignores capital letters. Add it in the dashboard under Full Config with \"+ Add Rule\". It is used only when the request did not name a lane itself.",
+      "sha256": "e8249804f1e609d738eeb200a6daa941b85131f9f1cc24dbdff3ccf279435485"
+    },
+    {
+      "chunkId": "docs/faq.md#how-far-back-do-error-counts-go",
+      "path": "docs/faq.md",
+      "heading": "How far back do error counts go?",
+      "parentHeading": "Live answers from the Assistant",
+      "kind": "heading",
+      "text": "Only as far as the event list. SUB/SWITCH keeps the last 80 events by default, and a busy system can fill that in minutes. Raise `maxEvents` to at most 500 to keep more. For longer periods, write JSONL logs or collect `/metrics`.",
+      "sha256": "f3fbb0cda30562461fe06c8c15f770a201714c6e337b7969c792368437ad7825"
+    },
+    {
+      "chunkId": "docs/faq.md#how-many-tokens-or-how-much-quota-do-i-have-left",
+      "path": "docs/faq.md",
+      "heading": "How many tokens or how much quota do I have left?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "SUB/SWITCH does not know the real balance. The exact number is in your account on the website of each provider. SUB/SWITCH can only estimate: if you enter `quotaLimits` for a provider (requests or tokens per minute or per day), it subtracts the requests it sent itself. It does not see use of the same key by other apps. The estimate is in `GET /api/health` under capacity. To check the real number: log in to the website of the provider (for example console.groq.com, aistudio.google.com or dash.cloudflare.com) and open its usage or limits page. To estimate it by hand: take the daily limit and subtract what you used today; 100 English words are about 130 tokens.",
+      "sha256": "08a881985ccedfe33f63685483534e48818d6ae19c6711cb6ec335d973cc9a5c"
+    },
+    {
+      "chunkId": "docs/faq.md#how-much-does-the-judge-cost",
+      "path": "docs/faq.md",
+      "heading": "How much does the judge cost?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "One extra request to the judge model for each check, at most every 5 minutes and only while a lane has problems. The prompt contains short pieces of up to 6 requests and answers. This text goes to the provider of the judge model, so choose one that you trust.",
+      "sha256": "1604ad878630d1acbd5a34cca5c90cd2a029eb8858117187081380ddf8dc1126"
+    },
+    {
+      "chunkId": "docs/faq.md#is-maxchainspend-per-attempt-per-request-or-per-day",
+      "path": "docs/faq.md",
+      "heading": "Is maxChainSpend per attempt, per request or per day?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "`maxChainSpend`: a limit in US dollars for one request, counting all its attempts together. It is not per attempt and not per day. The cost is an estimate. When the next model would go over the limit, it is skipped with the reason `fallback_cost_limit_exceeded`.",
+      "sha256": "ff0a7fced6b0cffd05e17d0df9ce39e523dddcc846a3b2eca69f65009e12e15e"
+    },
+    {
+      "chunkId": "docs/faq.md#is-proxy-api-key-required",
+      "path": "docs/faq.md",
+      "heading": "Is PROXY_API_KEY required?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "No, it is optional. Without it, everyone on your network can use the `/v1` addresses. If you set it, every app must send that value as its API key. It is separate from `ADMIN_PASSWORD`, which protects the dashboard.",
+      "sha256": "342272cb0e82c9d427e84bd26eba1fa1a17fdcef6782b1d5dfd6d1177d53ff6a"
+    },
+    {
+      "chunkId": "docs/faq.md#is-sub-switch-certified-for-example-soc-2",
+      "path": "docs/faq.md",
+      "heading": "Is SUB/SWITCH certified, for example SOC 2?",
+      "parentHeading": "What SUB/SWITCH does not do",
+      "kind": "heading",
+      "text": "No certification is documented. It is open-source software that you run yourself, so the security of your installation is your own responsibility.",
+      "sha256": "1f482b69a2ab16a69368903b0ca2036b91c07c53f085f2da9439c72bdcebc83c"
+    },
+    {
+      "chunkId": "docs/faq.md#is-subswitch-secure",
+      "path": "docs/faq.md",
+      "heading": "Is subswitch secure?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "SUB/SWITCH is made for a trusted home network. By default the dashboard and the API have no password and accept every computer on the network. Set `ADMIN_PASSWORD` and `PROXY_API_KEY` in `.env`, and do not open port 8787 to the internet. For access from outside use a reverse proxy with HTTPS or a VPN. Keys stay in `.env`, and there is no telemetry.",
+      "sha256": "2f2201087ce914cd33bce76c6a60aef6acfeebff15121ec995f68f487c72da91"
+    },
+    {
+      "chunkId": "docs/faq.md#is-the-cost-shown-estimated-or-real",
+      "path": "docs/faq.md",
+      "heading": "Is the cost shown estimated or real?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "Estimated, and usually too low. It is calculated before the request is sent, from the length of the prompt and your prices. The answer is counted only if your app sends `max_tokens`. Use it to compare lanes, not as a bill. The real cost is on the website of the provider.",
+      "sha256": "e461aca43bf68ea756f257b484a3748b707d6f59206f1d842de292df70f13311"
+    },
+    {
+      "chunkId": "docs/faq.md#is-the-daily-summary-sent-on-a-day-without-requests",
+      "path": "docs/faq.md",
+      "heading": "Is the daily summary sent on a day without requests?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "Yes. It is sent once a day after `dailyHour` whenever email alerts are on, also if the counts are zero.",
+      "sha256": "fdc3143cc0d7aab3c35912b7d3000125b66b4a2ac64bfe88615663f67abca473"
+    },
+    {
+      "chunkId": "docs/faq.md#is-the-daily-summary-separate-from-critical-alerts",
+      "path": "docs/faq.md",
+      "heading": "Is the daily summary separate from critical alerts?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "Yes. The summary is sent once a day. Critical alerts are separate emails, sent as soon as a problem happens. Both use the same mail settings.",
+      "sha256": "302bf93e54e79c172b9fdde6c17e592c1d158dcf59fac1fe7c7aee8c41c53ed9"
+    },
+    {
+      "chunkId": "docs/faq.md#is-the-policy-also-checked-for-hedged-and-cascade-models",
+      "path": "docs/faq.md",
+      "heading": "Is the policy also checked for hedged and cascade models?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "Yes. The second model of a hedged request and the next model of a cascade are checked before they are called. In enforce mode a model that breaks a rule is not used.",
+      "sha256": "fb5e54187eac9cd700bc433a03f53e8c677d772b028863365380a54e9c595742"
+    },
+    {
+      "chunkId": "docs/faq.md#is-the-provider-down-or-is-it-me",
+      "path": "docs/faq.md",
+      "heading": "Is the provider down, or is it me?",
+      "parentHeading": "Live answers from the Assistant",
+      "kind": "heading",
+      "text": "Ask \"what is wrong with\" and the lane name, or open the failed request with Inspect. 5xx errors and timeouts point to the provider. 401, 403 and 404 point to your key, address or model ID. \"Connection refused\" or \"not found\" for a host name points to your network or your own server. The status page of the provider gives the final answer.",
+      "sha256": "e6fbc542c9f02e1c65f71b7d2d4c10c5ac80a76de1d42d7aad1fc1a170e54549"
+    },
+    {
+      "chunkId": "docs/faq.md#is-there-a-problem-with-the-config-envelope",
+      "path": "docs/faq.md",
+      "heading": "Is there a problem with the config envelope?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "`GET /api/config` returns the settings inside a wrapper: `{ \"config\": { ... } }`. Only your own scripts need to take that into account: unwrap `config` before you change it. `POST /api/config` accepts both forms. The dashboard and Suggest Config do this for you.",
+      "sha256": "150ce00a29d8d82792b555d8b5b9a9dd4a4872eb4d30b6d25d6cf19cca9e7a9a"
+    },
+    {
+      "chunkId": "docs/faq.md#is-there-a-prometheus-endpoint",
+      "path": "docs/faq.md",
+      "heading": "Is there a Prometheus endpoint?",
+      "parentHeading": "Metrics and provider status",
+      "kind": "heading",
+      "text": "Yes: `GET /metrics`. It needs no setting. If `ADMIN_PASSWORD` is set, Prometheus must log in with basic auth, with any user name and that password. There is also a link under System, Metrics.",
+      "sha256": "9b4a86f3e5feb34e3a25727cd92461438fbc5c8241bf3a5f8fbd5213249e3692"
+    },
+    {
+      "chunkId": "docs/faq.md#is-there-any-telemetry",
+      "path": "docs/faq.md",
+      "heading": "Is there any telemetry?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "No, there is none. The update checker is off by default. If you turn it on, it asks the address in `SUBSWITCH_UPDATE_URL` once every 24 hours for the newest version. It sends no usage data and no instance id.",
+      "sha256": "9994ebf84fc6aabb649f32c9fd13440bec87f249d3dfca0e61d3986444e6e18b"
+    },
+    {
+      "chunkId": "docs/faq.md#my-suggested-config-looks-wrong-what-now",
+      "path": "docs/faq.md",
+      "heading": "My suggested config looks wrong. What now?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "Do not click Apply. Nothing has been saved. Ask again and name the lane, the model and the position, for example \"in lane chat, put groq:openai/gpt-oss-120b last\". If it is still wrong, make the change by hand under Full Config.",
+      "sha256": "7a10b0d3802ef897bdd6147158f91d43336bfb83b2353100edb34cf82cbfd16c"
+    },
+    {
+      "chunkId": "docs/faq.md#should-an-api-key-ever-be-in-config-json",
+      "path": "docs/faq.md",
+      "heading": "Should an API key ever be in config.json?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "No. Keys belong in `.env`. The config holds only the name of the variable, in `apiKeyEnv` or in the env field of `apiKeys`. Suggest Config never writes keys.",
+      "sha256": "fbfabcbb044a61e143b0104a242d79c8bdadbf03230386927ed11faade14a0d4"
+    },
+    {
+      "chunkId": "docs/faq.md#should-the-assistant-use-the-same-model-as-my-other-lanes",
+      "path": "docs/faq.md",
+      "heading": "Should the Assistant use the same model as my other lanes?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "Better not. A model that is paused after an error is paused in every lane, and both lanes use up the same quota. Give the assistant lane a model that your important lanes do not use, and a second model from another provider as a backup.",
+      "sha256": "a36f78ea46f4edf25b949ed112e7b3ba9edb45cc16503cceaa34c58f90953162"
+    },
+    {
+      "chunkId": "docs/faq.md#the-assistant-gave-me-a-wrong-answer-what-can-i-do",
+      "path": "docs/faq.md",
+      "heading": "The Assistant gave me a wrong answer. What can I do?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "Open the source under the answer and check it there. Ask again with the exact name of the setting or the error text. Do not click Apply if a suggested change looks wrong. If the documentation itself is wrong, please report it on the Discord.",
+      "sha256": "e7c01fb3432328df9ad801a0112a45b72293e0b7431bca67910d5d512027f5c1"
+    },
+    {
+      "chunkId": "docs/faq.md#what-are-529-errors-and-x-switch-shed",
+      "path": "docs/faq.md",
+      "heading": "What are 529 errors and x-switch-shed?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "SUB/SWITCH itself is too busy and refuses the request, to protect the ones already running. The response has `x-switch-shed: true` and a Retry-After time. It happens only if you set limits with `MAX_IN_FLIGHT_GLOBAL`, `MAX_IN_FLIGHT_STREAM`, `MAX_IN_FLIGHT_NON_STREAM` or `MAX_IN_FLIGHT_PER_CHANNEL` in `.env`. Wait and try again, or raise the limit. `MAX_QUEUE_DEPTH` lets requests wait in line instead of being refused. You can also set them under `admission` in `config.json`; a value in `.env` wins. Restart after a change.",
+      "sha256": "282b77ae1e65d36f7c4068fd200f6c9c4da5d2b42c76501818a7337744d96cdf"
+    },
+    {
+      "chunkId": "docs/faq.md#what-are-the-first-steps-after-cloning-the-repo",
+      "path": "docs/faq.md",
+      "heading": "What are the first steps after cloning the repo?",
+      "parentHeading": "Getting started",
+      "kind": "heading",
+      "text": "1) Copy `.env.example` to `.env`. 2) Put at least one provider key in `.env`. 3) Run: `node src/server.mjs`. 4) Open http://localhost:8787 in a browser. There is no npm install step.",
+      "sha256": "c6a65c35a834ded2406ddaa8b7200eb5b9f8be31b0fad326c58fec0adcb150e6"
+    },
+    {
+      "chunkId": "docs/faq.md#what-are-the-small-latency-charts",
+      "path": "docs/faq.md",
+      "heading": "What are the small latency charts?",
+      "parentHeading": "Metrics and provider status",
+      "kind": "heading",
+      "text": "Sparklines: the response times of the last 15 minutes. A rising line means that answers are getting slower. Point at it to see the average.",
+      "sha256": "ff62149387ea32c31ec2c786ce356f130749c777ff57b55556099a6a0ee3f944"
+    },
+    {
+      "chunkId": "docs/faq.md#what-base-url-api-key-and-model-name-do-i-give-my-app",
+      "path": "docs/faq.md",
+      "heading": "What Base URL, API key and model name do I give my app?",
+      "parentHeading": "Getting started",
+      "kind": "heading",
+      "text": "Base URL is `http://<address>:8787/v1`. Do not add /chat/completions. API key is your `PROXY_API_KEY`, or any text if you did not set one. Model is a lane ID or an alias.",
+      "sha256": "d3956fc323b03a35bfdec343981933ca50b10f82c756e760fb320a4b77c73cdd"
+    },
+    {
+      "chunkId": "docs/faq.md#what-can-i-ask-about-the-current-state",
+      "path": "docs/faq.md",
+      "heading": "What can I ask about the current state?",
+      "parentHeading": "Live answers from the Assistant",
+      "kind": "heading",
+      "text": "For example: \"last 5 errors on live-dj\", \"how many errors today\", \"which lane has the most errors\", \"active cooldowns\", \"what is wrong with live-dj\" or \"is anything queued\". These answers come directly from SUB/SWITCH, without an AI model. Then you can continue with \"only 503\", \"count by lane\" or \"why did that happen\".",
+      "sha256": "ac08f3cd164cb7e23bdc877fabb5ff053a26ac80f8a7f995a7a407904e3ff3c2"
+    },
+    {
+      "chunkId": "docs/faq.md#what-can-suggest-config-change",
+      "path": "docs/faq.md",
+      "heading": "What can Suggest Config change?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "It can change lanes, task rules, the policy, model capabilities, the local fallback, request limits, cooldown settings, `imagesPassthrough` and `maxEvents`. It cannot change providers, API keys, email alerts or the status monitor. Use Full Config for those.",
+      "sha256": "c2cb1d42490e0ceafd165c527b2c152861aba5fd067d1ea1bfb63e4222a2408f"
+    },
+    {
+      "chunkId": "docs/faq.md#what-do-preserve-and-best-effort-mean-in-continuitypolicy",
+      "path": "docs/faq.md",
+      "heading": "What do preserve and best-effort mean in continuityPolicy?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "`continuityPolicy`: it matters only for requests that depend on state kept at one provider. preserve = do not move such a request to another provider; if that would be needed, answer 409 `continuity_unportable`. best-effort (the default) = move it anyway, drop the state id and mark the answer as degraded.",
+      "sha256": "8db118272b7a1f14b77bef373729e54682cf51c28ef3cb40727d2b5bb60a8906"
+    },
+    {
+      "chunkId": "docs/faq.md#what-do-the-tags-on-assistant-answers-mean",
+      "path": "docs/faq.md",
+      "heading": "What do the tags on Assistant answers mean?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "Provenance tags in the Assistant say where an answer came from. \"Live state · 0 tokens\" = read directly from the running SUB/SWITCH, such as recent errors or cooldowns, with no AI model. \"Grounded docs\" = written by the model from the documentation. \"Hybrid (live + docs)\" = both.",
+      "sha256": "e2dea281d73844548e40ece57f0c81c7bf83710add85958dec74a4d87bdcbf92"
+    },
+    {
+      "chunkId": "docs/faq.md#what-do-the-unverifiedreason-values-mean",
+      "path": "docs/faq.md",
+      "heading": "What do the unverifiedReason values mean?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "`unverifiedReason` values: `empty_answer`, `insufficient_context`, `no_citations_present` (the model named no source), `not_in_retrieved_set` (it named a source that was not given to it), `not_in_index`, sha256_mismatch (the docs index is out of date), `quote_not_found` (the quoted words are not in the source), `header_mismatch` (it named an x-switch header that the source does not have). Unverified means: check the answer yourself.",
+      "sha256": "7380f9efab58f3aadb90ccf426ad4550f9a27d66fc4234c0c924a8bf4857db7f"
+    },
+    {
+      "chunkId": "docs/faq.md#what-do-the-v1-images-addresses-return-when-imagespassthrough-is-off",
+      "path": "docs/faq.md",
+      "heading": "What do the /v1/images addresses return when imagesPassthrough is off?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "HTTP 501 with the type `not_implemented`. This is normal; turn the feature on if you need it.",
+      "sha256": "91668f3c1fe3970ed0cd8b5e60371c33e11e5bce9e70ddf7ce82eda8ac3bc4ed"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-clear-cooldowns-do",
+      "path": "docs/faq.md",
+      "heading": "What does Clear Cooldowns do?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "Every model that is cooling down, in all lanes, becomes ready again at once, so SUB/SWITCH tries it on the next request. It does not fix the cause. If the quota is still used up or the key is still wrong, the model fails again and starts a new cooldown. Use it after you fixed the problem. It also clears Judge penalties and restarts the round-robin order. It does not change settings, Bypass switches or counters.",
+      "sha256": "aba130daa0e0edbc8683bbb8e92f897cdc41d99dca297acdd631ab0e93fab1d7"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-costpreview-contain",
+      "path": "docs/faq.md",
+      "heading": "What does costPreview contain?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "`minCostUsd` and `maxCostUsd` for the models in the lane, `cacheAwareHint`, which says whether cache prices are set, and `estimated: true`. The costs are null if no prices are set.",
+      "sha256": "52ad3d0727ff5233e46eacc91401c794f62cdebc08c79aab15b22d7dbd12511e"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-reset-stats-reset",
+      "path": "docs/faq.md",
+      "heading": "What does Reset Stats reset?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "The Reset Stats button resets the counters: requests, successes, failures, failovers, rate limits and tokens, for all lanes and models. It does not touch cooldowns, quota counts, costs, the event list or settings. The button is on the dashboard next to the totals. There is no undo.",
+      "sha256": "1bc728a4ff3c59c0ee08435582a12e8f4f802e7f12359a666439646bde6d316e"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-subswitch-not-guarantee",
+      "path": "docs/faq.md",
+      "heading": "What does subswitch not guarantee?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "SUB/SWITCH does not run your tools and cannot promise that a tool action happens exactly once; your app must take care of that. It cannot promise that two runs give the same answer text, because the models vary; only the choice of model can be repeated. It does no billing and has no separate user accounts.",
+      "sha256": "9c4edb8d604e0fce19307f7233ff328b55109fcced9507dd8bbdf7fabd7653e5"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-the-bar-at-the-top-of-the-dashboard-show",
+      "path": "docs/faq.md",
+      "heading": "What does the bar at the top of the dashboard show?",
+      "parentHeading": "Metrics and provider status",
+      "kind": "heading",
+      "text": "Whether all models are ready, or how many are cooling down, plus the number of lanes and models. Green means that all are ready. Amber means that at least one is cooling down. Click it to see which lanes are affected and how many requests are running or waiting.",
+      "sha256": "70acdca9b0230596cb4c42a36926dac16fdeab5791f09b009d53e49c40c74c5a"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-the-bypass-button-do",
+      "path": "docs/faq.md",
+      "heading": "What does the Bypass button do?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "SUB/SWITCH stops sending requests to that model and uses the next one in the lane. It applies to that model in every lane, not only the one shown. Nothing is deleted and the saved config does not change. The button then says Enable; click it to use the model again. Bypass is kept in memory only, so a restart of SUB/SWITCH turns the model back on. If every model in a lane is bypassed or cooling down, requests to that lane fail with 503, unless a local fallback is available.",
+      "sha256": "eaf3c1df20b0ce93783d2d2778f1110f428f8367b6e6d98dd6c915fe08282324"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-the-daily-summary-email-contain",
+      "path": "docs/faq.md",
+      "heading": "What does the daily summary email contain?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "The number of requests, successes, failures, rate limits and failovers, the tokens used, the models with the most errors, and the warnings of the day. It covers the time since the last summary or the last restart.",
+      "sha256": "6e1f74e1f92b7198cd3f50391ad6326310ac9ead9c57306c1754e5f4e32b7e79"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-the-difference-lcs-diff-in-the-suggest-config-preview-show",
+      "path": "docs/faq.md",
+      "heading": "What does the difference (LCS diff) in the Suggest Config preview show?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "The exact lines of the config that would change. Lines with - go away, lines with + are added, and lines without a sign stay. LCS is only the name of the method that compares the two texts. Nothing is saved until you click Apply.",
+      "sha256": "cab373384a3b18957c1f6b1b24aeb8165ebfd8261d1005ee9c0a67bf860982fe"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-the-error-message-of-a-policy-block-look-like",
+      "path": "docs/faq.md",
+      "heading": "What does the error message of a policy block look like?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "It has the usual `error` object with `message` and `type`, as in the OpenAI format. The type is `policy_violation`. It also contains `violations`, `policyHash` and `request_id`.",
+      "sha256": "4cf34d264fdeef82d334a72eb80f70ac75cfcaf49f52960e5487e2bce2d1395d"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-the-judge-check",
+      "path": "docs/faq.md",
+      "heading": "What does the judge check?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "Up to 6 recent answers of the lane. It gives each a score from 0 to 100 for following the instructions, making sense and clean format. It runs only when cooldowns build up in the lane, and at most once in 5 minutes.",
+      "sha256": "0632ef7468b356aade2a3a36b39464ae186d659e9f012363743090efa3b66172"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-the-judge-judge",
+      "path": "docs/faq.md",
+      "heading": "What does the judge judge?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "Recent answers of a lane, not live requests: whether they follow the instructions, make sense and are cleanly formatted. See \"What does the judge check?\" for the details.",
+      "sha256": "e8a2b3c0696581240072dae1b8120bae54eb5fd61d988af4dc36473878454453"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-the-orphans-only-filter-show",
+      "path": "docs/faq.md",
+      "heading": "What does the \"Orphans only\" filter show?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "Only tool calls for which no result came back within 2 minutes. It is under System, Ledger.",
+      "sha256": "180ab36c0703005caab98ae340880ea7153735e51271e567c7ab6bf3a136d033"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-undo-do-after-apply",
+      "path": "docs/faq.md",
+      "heading": "What does Undo do after Apply?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "It matters only if you switched Apply on with `ASSISTANT_APPLY=on`. It puts back the settings from before the last change that you applied in the Assistant. It shows the difference first and asks you to confirm. It works only for the last change, and only until you reload the page. It restores the whole earlier config, so changes that you made elsewhere since then, for example under Routes, go back too.",
+      "sha256": "2290a853239001ff33d1e7ae37751985c8b9bdf524af6393c0da1165921f1340"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-verify-audit-do",
+      "path": "docs/faq.md",
+      "heading": "What does --verify-audit do?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "--verify-audit: run `node src/server.mjs --verify-audit` to test whether the audit log was changed afterwards. Result 0 = fine, 1 = changed or broken, 2 = the file cannot be read. It needs an audit log file, so `AUDIT_LOG_PATH` must be set.",
+      "sha256": "9e6db89a9fc7eab6fc261dfd502eea5b2008847a5be91e7c76bd32497fe3a3fb"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-verify-chain-do",
+      "path": "docs/faq.md",
+      "heading": "What does Verify chain do?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "It checks that nobody changed the audit log afterwards. The button is under System, Audit Log. It does the same as `node src/server.mjs --verify-audit`.",
+      "sha256": "82878b02473df305ed6acb2255e90d7ab28ebe9942b7671143977cf507c08973"
+    },
+    {
+      "chunkId": "docs/faq.md#what-does-x-switch-matched-by-tell-me",
+      "path": "docs/faq.md",
+      "heading": "What does x-switch-matched-by tell me?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "`x-switch-matched-by`: a response header that says why this lane was chosen. path = lane in the URL. header = `x-switch-lane`. `body_model` = the model name was a lane id or alias. `task_rule` = a task rule matched. default = nothing matched, so the default lane was used.",
+      "sha256": "3fcd6eb2edd668e113acdd94cd9c4e82d0ee6027eeaa69d59a17e4a18899df4c"
+    },
+    {
+      "chunkId": "docs/faq.md#what-happens-if-a-lane-has-only-one-model-and-it-is-down",
+      "path": "docs/faq.md",
+      "heading": "What happens if a lane has only one model and it is down?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "The request fails, because there is no other model to try. If the server does not answer at all, for example because Ollama is not running, each request fails with an error and works again as soon as the server is back. After a 429, a used-up quota, a key error or a 503 the model also cools down, and the lane answers 503 until the pause is over. If `onExhausted` is `fallback_local` and the local fallback is set up, that model is used. Add a model from another provider to protect the lane.",
+      "sha256": "bbdede7f255c61492ac353b22c13dc55f2bd3a8527e06988abc30d418076a168"
+    },
+    {
+      "chunkId": "docs/faq.md#what-happens-if-an-answer-does-not-match-the-schema",
+      "path": "docs/faq.md",
+      "heading": "What happens if an answer does not match the schema?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "Your app gets status 502 with the type `response_schema_mismatch`, or `response_invalid_json` if it was not JSON. SUB/SWITCH does not try another model for this. If you want that, use the cascade strategy.",
+      "sha256": "e256e25908a82fc060cdd955b011d1d14928852df16e59c4b741a1c3787a5376"
+    },
+    {
+      "chunkId": "docs/faq.md#what-happens-if-my-app-sends-a-real-model-name-such-as-gpt-4o",
+      "path": "docs/faq.md",
+      "heading": "What happens if my app sends a real model name such as gpt-4o?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "If the model name in the request, such as gpt-4o, is not a lane id or an alias, SUB/SWITCH ignores it. Task rules are tried next, then the default lane. The answer comes from a model of that lane, not from gpt-4o. To send such requests to a certain lane, add that name as an alias of the lane.",
+      "sha256": "3333214d60893d2c33b2e1a167f5c87de52d40b1264c4c5b5bcbfa800fc8ddd7"
+    },
+    {
+      "chunkId": "docs/faq.md#what-happens-if-the-mail-server-cannot-be-reached",
+      "path": "docs/faq.md",
+      "heading": "What happens if the mail server cannot be reached?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "Requests are not affected. The email is lost and is not sent again; a warning with the reason is written to the log. Use \"Send Test Email\" to check the settings.",
+      "sha256": "283f3383e0f6ace627870d48644be405d4542ed271722dce2550ff5d49fbbacc"
+    },
+    {
+      "chunkId": "docs/faq.md#what-happens-on-shutdown",
+      "path": "docs/faq.md",
+      "heading": "What happens on shutdown?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "On SIGTERM or Ctrl+C SUB/SWITCH takes no new requests, lets running ones finish for up to 10 seconds, then stops. `DRAIN_TIMEOUT_MS` in `.env` changes that time. `/health/ready` answers 503 meanwhile.",
+      "sha256": "7c436469dc11c2609b641abed1e23ee1ef8defdc1414859ecb55ba911c40d112"
+    },
+    {
+      "chunkId": "docs/faq.md#what-happens-to-an-image-inside-a-tool-result",
+      "path": "docs/faq.md",
+      "heading": "What happens to an image inside a tool result?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "Tool results are passed on as text. An image inside one is not seen as an image by the model. Send the image in a normal user message instead.",
+      "sha256": "79e84a0c9ba2619ef6fb4f68ed735ade5c54247d8aefad83e8474ba734a5b853"
+    },
+    {
+      "chunkId": "docs/faq.md#what-happens-to-previous-response-id-without-input",
+      "path": "docs/faq.md",
+      "heading": "What happens to previous_response_id without input?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "The request fails with 409 `previous_response_id_unresolvable`. SUB/SWITCH stores no earlier responses, so it cannot look up what the id means. Send the full conversation in `input` instead.",
+      "sha256": "acd2064dd4fae76e8f63b2845669c2851943841fe2a089b09d7114ec71eadb55"
+    },
+    {
+      "chunkId": "docs/faq.md#what-happens-when-tool-calls-index-numbers-collide",
+      "path": "docs/faq.md",
+      "heading": "What happens when tool_calls index numbers collide?",
+      "parentHeading": "Tool calls and streaming",
+      "kind": "heading",
+      "text": "`tool_calls` index collisions: some providers give two parallel tool calls the same index number while streaming, which mixes them up in the app. SUB/SWITCH gives each call its own index before it passes them on.",
+      "sha256": "a327fad5b6d66e39fc847585c2ab33f4a21b410ccd3f3c6129740f97d6d8b13c"
+    },
+    {
+      "chunkId": "docs/faq.md#what-http-status-does-a-blocked-request-get-in-enforce-mode",
+      "path": "docs/faq.md",
+      "heading": "What HTTP status does a blocked request get in enforce mode?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "403. The error type is `policy_violation`, and the header `x-switch-policy-violation` lists the rules that blocked the request. In warn mode the request goes through.",
+      "sha256": "b6c728f6cd3d841d173f906993d33aa89b55549ced16f1fd403b24c34f7b1b42"
+    },
+    {
+      "chunkId": "docs/faq.md#what-if-a-provider-is-both-allowed-and-denied",
+      "path": "docs/faq.md",
+      "heading": "What if a provider is both allowed and denied?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "Deny wins. Both rules are checked, and the deny rule fails, so in enforce mode the provider is blocked. Remove it from one of the lists to avoid confusion.",
+      "sha256": "cee49bf8d5dc6b93ba4db7e34360f047915ca4807a67cb43832def60aff346f3"
+    },
+    {
+      "chunkId": "docs/faq.md#what-if-i-ask-suggest-config-for-a-lane-that-does-not-exist",
+      "path": "docs/faq.md",
+      "heading": "What if I ask Suggest Config for a lane that does not exist?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "It says that there is no such lane and lists the lanes you have. Nothing changes. To create a new lane, say so and name at least one model for it.",
+      "sha256": "9c67e92235786e3f2af59809dea74489b72f0a8a1bdf4adf656f0010f0293974"
+    },
+    {
+      "chunkId": "docs/faq.md#what-if-the-local-fallback-names-a-model-that-ollama-does-not-have",
+      "path": "docs/faq.md",
+      "heading": "What if the local fallback names a model that Ollama does not have?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "The fallback fails too, because Ollama answers that the model does not exist, and the request fails. There is no other model after the local fallback. Check the name with `ollama list`, and download it with `ollama pull`.",
+      "sha256": "3b2e3db9aacdbad2acf95320153917b4c9397b4796281984e399e39acad64b66"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-a-policy-rule",
+      "path": "docs/faq.md",
+      "heading": "What is a policy rule?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "A limit that SUB/SWITCH checks for each request, such as which providers may be used or how much a request may cost. Rules are in the `policy` section of the config. There are eight of them. The mode decides whether a broken rule only warns or blocks.",
+      "sha256": "3e099970360108d9e90cd232ee9e50e6ae4b771d25c094de027997941fece25d"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-a-test-preset-and-how-do-i-save-one",
+      "path": "docs/faq.md",
+      "heading": "What is a Test Preset, and how do I save one?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "A saved request that you can send again in Test Models. To save one, open a request with Inspect, type a name and click \"Save as Test Preset\". To remove one, choose it in Test Models and click Delete Preset.",
+      "sha256": "8493ac2c943c8b6f87ae8b4f5ffe3ffde6dc9d9e83b90590ae481252209bd538"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-allowedregions",
+      "path": "docs/faq.md",
+      "heading": "What is allowedRegions?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "A policy rule that lists the regions that may be used. It works only if the region of the provider is known. If the region is not known, the rule is skipped and the request passes, so do not rely on it alone for legal requirements.",
+      "sha256": "217661dfbee5d2f449f223c22a25fed9a5d8cf5ff7506234b623d5cac047f0c0"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-applyscopedconfigpatch",
+      "path": "docs/faq.md",
+      "heading": "What is applyScopedConfigPatch?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "An internal function that puts a suggested change into a copy of the current config and checks the result. It never touches the running config. Administrators do not need to call it.",
+      "sha256": "9e0ea09d4a8861afbc38d5765bc86f875b49814a7e8a5beace3c6773ff379a7b"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-argsschema-in-toolpolicy",
+      "path": "docs/faq.md",
+      "heading": "What is argsSchema in toolPolicy?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "A JSON schema for the arguments of one tool: `\"toolPolicy\": [{ \"name\": \"play_song\", \"argsSchema\": { ... } }]`. If the model calls the tool with wrong arguments, the call is stopped with `MALFORMED_TOOL_ARGS` and does not reach your app.",
+      "sha256": "033ecb984d60b555e4ed6cd7b859b68e2eede31e856f1e4230dfed901acfc978"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-catalogprovenance",
+      "path": "docs/faq.md",
+      "heading": "What is catalogProvenance?",
+      "parentHeading": "Metrics and provider status",
+      "kind": "heading",
+      "text": "A record of where your model catalog came from, with a checksum. `--check` warns if it does not match. It does not change routing, and most users do not need it.",
+      "sha256": "a0cc8cc33f73f53baa03d1974cedd73780ba8b8cf16287e54f50df71c3c0196d"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-checked-before-a-config-is-saved",
+      "path": "docs/faq.md",
+      "heading": "What is checked before a config is saved?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "The same check as `node src/server.mjs --check`: for example that lane ids and aliases are unique, that there is only one default lane, that every model belongs to a provider that exists, and that numbers are within their limits. Errors stop the save. Warnings do not.",
+      "sha256": "c1ffeebc099a598fd7ba770aaa20f83f0122699b3c8bdab713bc11cae21a9489"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-contextfloor",
+      "path": "docs/faq.md",
+      "heading": "What is contextFloor?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "`contextFloor`: the largest prompt, in tokens, that every model in the lane can take. SUB/SWITCH works it out from the smallest `contextWindow` in the lane and shows it to apps. Set it by hand only if that number is missing or wrong. It is information; it does not make a model accept longer prompts.",
+      "sha256": "f694b3db3f17fe67554b164ac0a1d630837aa2eda7bb4f883fe585197b234592"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-criticaldebouncemin",
+      "path": "docs/faq.md",
+      "heading": "What is criticalDebounceMin?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "The shortest time, in minutes, between two alerts about the same problem. The default is 30 and the lowest value is 1. A different problem still sends its own alert at once.",
+      "sha256": "1157596d1974403274c5719fafe20dbedb7763a37c191a7260a9a28aa9dea123"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-dailyhour-and-which-timezone-does-it-use",
+      "path": "docs/faq.md",
+      "heading": "What is dailyHour, and which timezone does it use?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "`dailyHour` is the hour, 0 to 23, after which the daily summary is sent. The default is 8. It uses the clock of the machine that runs SUB/SWITCH. Docker containers normally use UTC, so set the TZ variable, for example `TZ=America/Chicago`, if you want local time.",
+      "sha256": "f13914e55774d89221e46e8b4fcbcbe64868a393c545b1932031b2280927b1d5"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-maxabandonedcostratio",
+      "path": "docs/faq.md",
+      "heading": "What is maxAbandonedCostRatio?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "A policy rule, from 0 to 1: how much of the total cost may go to attempts whose answer was not used, for example with hedging or cascade. With 0.25, at most a quarter may be wasted. Without cost data the rule is skipped.",
+      "sha256": "66c3a00bb2e718f187bc629a8fb67e31ddf3d709d01ae596e5c4da18325d6f85"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-maxchainspend",
+      "path": "docs/faq.md",
+      "heading": "What is maxChainSpend?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "A limit on a lane, in US dollars, for the estimated cost of one request with all its attempts. If the next model would go over it, that model is not called. It needs prices in `modelPricing`.",
+      "sha256": "c3675fc80bddfee463edcbc7922e39fbe3b1c80417b5b0875a3af7e5bd1c7071"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-maxcostperrequestusd",
+      "path": "docs/faq.md",
+      "heading": "What is maxCostPerRequestUsd?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "A policy rule: the highest estimated cost of one request in US dollars, all attempts together. It needs prices in `modelPricing`; without prices the rule is skipped. It is checked after the answer has arrived, so it does not save the money of that request. To stop an expensive model before it is called, use `maxChainSpend` on the lane.",
+      "sha256": "fb4a7aa84c2c2b03cff30b7ce7b93c6103f6ebfddd10a60cfd097d026a04fab0"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-maxfallbackcostmultiple",
+      "path": "docs/faq.md",
+      "heading": "What is maxFallbackCostMultiple?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "How many times more than the first model a fallback may cost. With 3, a fallback that costs over three times as much is not used. It needs prices for both models. You can set it on a lane, or as a policy rule.",
+      "sha256": "411a664db805f34e19485c9d13817ceaef916a0d8b56433db66b451cddceac4b"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-requiredeterministiccascadeonly",
+      "path": "docs/faq.md",
+      "heading": "What is requireDeterministicCascadeOnly?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "A policy rule for lanes with the cascade strategy. It fails if the cascade uses an AI judge or another check that can give a different result each time. Fixed checks, such as a JSON schema, are allowed.",
+      "sha256": "e747057602a5e3f6921fe3bb728860b78f93d0ada1f0b5fc6bb5a80ae3df700a"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-requirediversity",
+      "path": "docs/faq.md",
+      "heading": "What is requireDiversity?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "A policy rule that fails if the models of a lane depend on the same thing: the same server, the same key or the same vendor. Such a lane looks safe but can fail all at once. Fix it by adding a model from another provider.",
+      "sha256": "d248b7576099cfa5d38d07cfe80854f1ece4ab447fe890a682ea95c3355de7ee"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-responseschema",
+      "path": "docs/faq.md",
+      "heading": "What is responseSchema?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "A JSON schema on a lane. SUB/SWITCH checks each answer against it before your app gets it. It works only for answers that are not streamed.",
+      "sha256": "413396467da00cd219e5ffbf1b9044b65b1ea8ef61eecef8d9022056fab36499"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-sessionaffinity",
+      "path": "docs/faq.md",
+      "heading": "What is sessionAffinity?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "`sessionAffinity`: keeps one conversation on the same model as long as it works, which helps the prompt cache of the provider. It is off by default. Turn it on for the lane, and let the app send the header `x-switch-session-id`, or `prompt_cache_key` in the request.",
+      "sha256": "a37cd51a279bedea6824b5c1fc81589b132100804dfc12988707bb51f53bccf2"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-statusmonitor-and-how-often-does-it-check",
+      "path": "docs/faq.md",
+      "heading": "What is statusMonitor, and how often does it check?",
+      "parentHeading": "Metrics and provider status",
+      "kind": "heading",
+      "text": "An optional check of the status pages of your providers. It is off by default. Turn it on with `\"statusMonitor\": { \"enabled\": true, \"endpoints\": { \"groq\": \"<address of the status JSON>\" } }`. It checks every 5 minutes. You can change that with `intervalMs`; the shortest allowed time is 10 seconds.",
+      "sha256": "ebb3c5def8842f9f4457fcf52d963a1c8cf5007617329594b583cf6bb52ea8f2"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-suggest-config",
+      "path": "docs/faq.md",
+      "heading": "What is Suggest Config?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "A button in the Assistant. You describe a change in words, and the assistant lane proposes a config change. You see the difference first; nothing is saved. In this beta the Apply button is switched off, so you make the change yourself under Full Config. It needs the assistant lane.",
+      "sha256": "fcfdeee50e8e46bc710993867ff472f450ba0f0af9093cc831bb028e469c77c8"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-taskoverrides-and-how-does-it-work-with-priority",
+      "path": "docs/faq.md",
+      "heading": "What is taskOverrides, and how does it work with priority?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "A map on the lane from a task name to a model: `\"taskOverrides\": { \"summary\": \"groq:openai/gpt-oss-120b\" }`. If a request has that task name, that model is tried first. The other models stay as backups in their order. The task name comes from the label of a task rule, or from the lane name or alias that the app used.",
+      "sha256": "cb598c69480abde93997400ac5aa0ef4cd29460c04b092fabf29780519108256"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-test-models",
+      "path": "docs/faq.md",
+      "heading": "What is Test Models?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "A button at the top of the dashboard. It sends a small test request to a model that you choose, so you can check the key, the address and the model ID. It is a real request and uses a little quota.",
+      "sha256": "e0ce78a323373a8c7fd707a3e3f5be748135d5c822962d7de98bfa3d27da1c3e"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-audit-log",
+      "path": "docs/faq.md",
+      "heading": "What is the audit log?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "A record of administrator changes in SUB/SWITCH, not of AI requests. It records settings being saved, API keys being changed (the names only, never the values), cooldowns being cleared and tool-ledger entries being resolved. Hash chain: each entry carries a fingerprint of the entry before it, so a later change or removal is detected. Check it with: `node src/server.mjs --verify-audit`. It is kept after a restart only if `AUDIT_LOG_PATH` is set.",
+      "sha256": "ee01e6623131f60d57387b979ab20517671d4af1ef2930683ea634d34b639571"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-call-inspector",
+      "path": "docs/faq.md",
+      "heading": "What is the Call Inspector?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "The window that opens when you click Inspect on a line in Monitor. It shows the prompt, the answer, the model, the time, and each attempt with its error. Use it first when a request failed.",
+      "sha256": "63caa0868795c19cefb6c460ebce2ef8d6019c0b3fc15e73b99a19935ae3148d"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-claude-style-endpoint",
+      "path": "docs/faq.md",
+      "heading": "What is the Claude-style endpoint?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "`POST /v1/messages`. It accepts requests in the format of the Anthropic API, so tools such as Claude Code can use SUB/SWITCH. `/v1/lanes/<id>/messages` does the same for one lane. The request is translated if the model belongs to another provider.",
+      "sha256": "f54f32144e96fc910662d88d75565479a96968e8273be01ccd9651d37f26ccf1"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-difference-between-matchfield-system-and-messages",
+      "path": "docs/faq.md",
+      "heading": "What is the difference between matchField system and messages?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "`matchField` says where a task rule looks for its text. system = only the system prompt. messages = all messages, the system prompt and the chat text together. tools = the tool names. any = messages and tools. If a rule matches too often, use system. The first rule that matches wins, so order matters.",
+      "sha256": "ebfa4e7905ffa3a02c1f405f0ca2138e732ab5598842429a0f99810ef3e0b936"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-difference-between-the-suggested-change-and-the-applied-config",
+      "path": "docs/faq.md",
+      "heading": "What is the difference between the suggested change and the applied config?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "The suggestion is a proposal that exists only on your screen. The applied config is what SUB/SWITCH uses, saved in `data/config.json`. The difference view shows what would change: lines with - go away and lines with + are added. A change to one lane leaves all other lanes as they are.",
+      "sha256": "c1cd42812ec256bcfad130d712d8df8b18fd01f22990a798c5ba77d8b842846b"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-difference-between-warn-and-enforce",
+      "path": "docs/faq.md",
+      "heading": "What is the difference between warn and enforce?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "warn is the default: the request goes through, and the response carries `x-switch-policy-warning`. enforce blocks. For provider rules, a forbidden model is skipped before it is called. Rules about cost or diversity are checked after the answer has arrived, so the answer is withheld but the provider still charges for it. If nothing is left, the answer is HTTP 403 with the type `policy_violation` and the header `x-switch-policy-violation`.",
+      "sha256": "2c198771adbec0b27716bef38878860aa5e5acf9fc6679df1ce8ba726edab0d2"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-gemini-baseurl",
+      "path": "docs/faq.md",
+      "heading": "What is the Gemini baseUrl?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "https://generativelanguage.googleapis.com/v1beta/openai. It is already set for the built-in gemini provider, so you normally only add `GOOGLE_GENERATIVE_AI_API_KEY`.",
+      "sha256": "37309891743408ca91b2e8ebe4885bf12cb6caa0d05ff8c07db5bfe5d0c1376c"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-idempotency-token-event-for",
+      "path": "docs/faq.md",
+      "heading": "What is the idempotency_token event for?",
+      "parentHeading": "Tool calls and streaming",
+      "kind": "heading",
+      "text": "`idempotency_token`: an extra event at the end of a stream with tool calls, sent when the app gave no Idempotency-Key. The app can send that token with a retry, so that the same work is not done twice. Apps that do not use it can ignore it.",
+      "sha256": "048ae13257a5546ec943f49feec31a5e3f4db338371b1f2bc3cd42c2c608c592"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-judge-model",
+      "path": "docs/faq.md",
+      "heading": "What is the judge model?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "An optional AI model that scores recent answers of a lane when models start to fail. It is off by default. It does not check normal requests and does not delay them.",
+      "sha256": "bcfaa968a12606cc598958159bccb36ffae13d3de63d3d62c19d8656711bc572"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-patch-panel",
+      "path": "docs/faq.md",
+      "heading": "What is the Patch Panel?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "Another name for Full Config: the place in the dashboard where you change lanes, providers, keys, alerts and task rules. Changes are saved in `data/config.json` and `.env`.",
+      "sha256": "1873fed2481fc662964ed417cd79f24a8226b52b523c78af6f2bb5ed5cd3ed42"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-the-tool-call-ledger-and-what-is-an-orphaned-tool-call",
+      "path": "docs/faq.md",
+      "heading": "What is the tool-call ledger, and what is an orphaned tool call?",
+      "parentHeading": "Tool calls and streaming",
+      "kind": "heading",
+      "text": "A list of the tool calls that models asked for, and whether the result came back. A call is orphaned when no result was seen after 2 minutes (`toolLedgerOrphanThresholdMs`). SUB/SWITCH only watches; your app runs the tools.",
+      "sha256": "51bdcc7786aea8f524e947931858a4d50431ee2d9e92b434c90d4bc64bec8029"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-using-up-my-quota",
+      "path": "docs/faq.md",
+      "heading": "What is using up my quota?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "Look at Monitor in the dashboard; the client label and the lane show which app sends the most requests. Typical causes: an app that retries in a loop, a scheduled job, long prompts, or the same key used by another program, which SUB/SWITCH cannot see. Give each app its own lane to tell them apart.",
+      "sha256": "a8d36eb69b7de9393055e9a9f422c7368e44165759f59991745faea70613addd"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-x-switch-degraded-reason",
+      "path": "docs/faq.md",
+      "heading": "What is x-switch-degraded-reason?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "`x-switch-degraded-reason`: a response header with a short code for why the request did not go as planned, for example 429, timeout or `all_cooling_down`. You see it in the response headers in your app or curl, and in the dashboard when you open the request with Inspect.",
+      "sha256": "5431dff997461e07474069288baf8a6f79a5c4254ce5ce5dfed5978d6a2a6f29"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-x-switch-inbound-dialect",
+      "path": "docs/faq.md",
+      "heading": "What is x-switch-inbound-dialect?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "A response header that names the format your app used, for example `openai-responses` for `/v1/responses`. It is only information.",
+      "sha256": "136d773315fc38bbecdd75f61681dcafcdcb4cfc57315f8483cf2998f95847f9"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-x-switch-lane-and-where-do-i-put-it",
+      "path": "docs/faq.md",
+      "heading": "What is x-switch-lane and where do I put it?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "`x-switch-lane`: an HTTP request header that your app sends to pick a lane, with the id or alias of the lane as its value: `x-switch-lane: <lane id>`. Put it in the \"custom headers\" setting of the app. If the app has no such setting, use the lane id as the model name instead. A lane in the URL path wins over this header.",
+      "sha256": "092357af77ef9e90d5646258f911e67f9b3e32eface69543472b0d6716eaac2f"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-x-switch-policy-violation",
+      "path": "docs/faq.md",
+      "heading": "What is x-switch-policy-violation?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "A response header in enforce mode. It lists the rules that blocked the request. The status is 403.",
+      "sha256": "fa2f36aaf8686a83cb400ef491789afa945a16c3c0b9cce77fb93612eecd54eb"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-x-switch-policy-warning",
+      "path": "docs/faq.md",
+      "heading": "What is x-switch-policy-warning?",
+      "parentHeading": "Policy rules",
+      "kind": "heading",
+      "text": "A response header in warn mode. It lists the rules that the request broke, separated by commas. The request was still answered.",
+      "sha256": "ce72c7e95f21a22b73e1d9f1e56c313b7a5d6cb0256e86d9f94147edf979f457"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-x-switch-translated",
+      "path": "docs/faq.md",
+      "heading": "What is x-switch-translated?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "A response header. true means that the request was converted from one API format to another, for example from Claude style to OpenAI style. It is only information.",
+      "sha256": "0b29ad8f05276795b9884d55800d6f08187c8370f8db31961c968a6ec7bbbf0a"
+    },
+    {
+      "chunkId": "docs/faq.md#what-is-x-switch-ttft-ms",
+      "path": "docs/faq.md",
+      "heading": "What is x-switch-ttft-ms?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "`x-switch-ttft-ms`: time to first token, in milliseconds: how long it took until the first piece of a streaming answer arrived. It is sent only for streaming requests. A lower number is better.",
+      "sha256": "8394d144d9e65a91fcd0a12b27d0bceb43c654f914afa706d743c49f2d9c57b5"
+    },
+    {
+      "chunkId": "docs/faq.md#what-s-the-difference-between-a-provider-and-a-lane",
+      "path": "docs/faq.md",
+      "heading": "What's the difference between a provider and a lane?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "A provider is a company or server that runs models, with its address and key, such as Gemini, Groq or Ollama. A lane is a named route that your apps call. It holds an ordered list of models, and those models can come from several providers.",
+      "sha256": "e435cfd9746c2730c443f23c1b16b7b11a454dadd58f1d3ee2217f5f7ee47c99"
+    },
+    {
+      "chunkId": "docs/faq.md#what-s-the-difference-between-apikeyenv-and-apikeys",
+      "path": "docs/faq.md",
+      "heading": "What's the difference between apiKeyEnv and apiKeys?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "`apiKeyEnv` and `apiKeys`: `apiKeyEnv` is the name of the environment variable that holds the one main key of a provider. `apiKeys` is a list of extra keys for the same provider; if one key is out of quota, SUB/SWITCH tries the next. Use env in each entry, not key, so the real key stays in `.env`.",
+      "sha256": "c3b67d6814064c0e9eb0da59f0be6ee1182978d33450915259d0ef0ff8cdd39b"
+    },
+    {
+      "chunkId": "docs/faq.md#what-s-the-difference-between-cascade-and-priority",
+      "path": "docs/faq.md",
+      "heading": "What's the difference between cascade and priority?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "Both start with the first model. priority moves on only when a request fails. cascade also checks the answer, and moves to the next model if the answer is empty, has broken tool arguments or does not match the requested JSON schema. By default it moves up at most 2 times.",
+      "sha256": "5ad0275675147cf3504ccad15e20e3efae71740699c81869b3dc3f7f4c1421fe"
+    },
+    {
+      "chunkId": "docs/faq.md#what-s-the-difference-between-health-liveness-and-health-ready",
+      "path": "docs/faq.md",
+      "heading": "What's the difference between /health/liveness and /health/ready?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "`/health/liveness` only says that the program runs; it always answers 200. `/health/ready` says whether it should get requests: it answers 503 while shutting down or when the ledger cannot be written. Neither checks whether providers work; see `/api/health` for that.",
+      "sha256": "ad419e1f6c7daea21f7e96016a479f203e7aef649b2b588260437dc26b67e15a"
+    },
+    {
+      "chunkId": "docs/faq.md#what-s-the-difference-between-rate-limit-and-quota-exhausted",
+      "path": "docs/faq.md",
+      "heading": "What's the difference between RATE_LIMIT and QUOTA_EXHAUSTED?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "`RATE_LIMIT` means too many requests in a short time, such as a minute. The model rests for about a minute, or as long as the provider asks. `QUOTA_EXHAUSTED` means the allowance of the day or the plan is used up, or the account has no credit. The model rests for 1 hour or longer. In both cases SUB/SWITCH moves to the next model.",
+      "sha256": "3d42deadd25901c30f2400062845426be52a2ce24d682017aa01f2b7abfe0851"
+    },
+    {
+      "chunkId": "docs/faq.md#what-should-i-check-for-a-401-error",
+      "path": "docs/faq.md",
+      "heading": "What should I check for a 401 error?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "The error class is `AUTH_CONFIG`. The provider refused the key. The model rests for 1 hour and the next model is used. Check that the key in `.env` is right, has no spaces or quotes around it, and belongs to this provider. Restart after editing `.env` by hand, then click Clear Cooldowns. If the 401 says \"Invalid or missing `PROXY_API_KEY`\", the key of your app is wrong, not the key of the provider.",
+      "sha256": "48ef64914c82b0e6361a5399f761e399efc8fbb729730004af41c9a2743cb191"
+    },
+    {
+      "chunkId": "docs/faq.md#what-smtp-settings-do-i-need",
+      "path": "docs/faq.md",
+      "heading": "What SMTP settings do I need?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "The server name, the port, the user name, the password and a To address. Port 587 uses STARTTLS and port 465 uses TLS from the start. Your mail provider lists these values. Many need an app password instead of your normal one. From is optional; without it the user name is used.",
+      "sha256": "e768d0eec0023ee41b39ea34e174b50a98ce5ee5f484f8e900ddc40d2f655526"
+    },
+    {
+      "chunkId": "docs/faq.md#what-survives-a-restart",
+      "path": "docs/faq.md",
+      "heading": "What survives a restart?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "KEPT, in files in the data folder: settings (`config.json`), the API keys in `.env`, recent events with their inspect details (`events.json`), active cooldowns (`cooldowns.json`) and counted quota usage (`capacity.json`). LOST: Bypass switches, and the hit, error and speed counters for each model. The audit log and the ledgers are kept only if `AUDIT_LOG_PATH`, `TOOL_LEDGER_PATH` and `IDEMPOTENCY_LEDGER_PATH` are set. In Docker, the data folder must be on a volume, or everything in it is lost when the container is replaced.",
+      "sha256": "7fd317e1394ab16eef111539d421df0342f294fec5efd2ba9f3490ff95f518a3"
+    },
+    {
+      "chunkId": "docs/faq.md#when-should-i-turn-on-aligndailyquotatoutcreset",
+      "path": "docs/faq.md",
+      "heading": "When should I turn on alignDailyQuotaToUtcReset?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "`alignDailyQuotaToUtcReset`: off by default. If on, a model whose daily quota is used up rests until the provider's reset time, or until midnight UTC if the provider gives none. Turn it on only if your provider resets its quota at midnight UTC. Leave it off for limits that refill bit by bit, because the model would rest too long.",
+      "sha256": "b56ac746a2774bf8f5ba7b6823096f4069d7dae4c054a871011b0b726fc9393d"
+    },
+    {
+      "chunkId": "docs/faq.md#when-should-i-use-round-robin-instead-of-priority",
+      "path": "docs/faq.md",
+      "heading": "When should I use round_robin instead of priority?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "`round_robin` or priority: use priority when one model is clearly your favorite and the others are backups. Use `round_robin` when the models are about equally good and you want to spread the use, so that each free quota lasts longer.",
+      "sha256": "872baecdbdf1fa5853848c283faa835b2567e0a65ff32e803bb1a7682c9f6ba1"
+    },
+    {
+      "chunkId": "docs/faq.md#where-do-i-click-to-fix-a-problem",
+      "path": "docs/faq.md",
+      "heading": "Where do I click to fix a problem?",
+      "parentHeading": "Live answers from the Assistant",
+      "kind": "heading",
+      "text": "Find the red line in Monitor and click Inspect to see the cause. Wrong key or address: Full Config. Dead model: Full Config, \"Discover & Add Models\". Cause fixed: click Clear Cooldowns. Wrong order of models: Routes.",
+      "sha256": "28fb79d0c7e8cc98191bd5089da2b13c5a0eb89bfb72e0c666e9c8d8bbd3cfe1"
+    },
+    {
+      "chunkId": "docs/faq.md#where-do-i-put-my-api-keys",
+      "path": "docs/faq.md",
+      "heading": "Where do I put my API keys?",
+      "parentHeading": "Getting started",
+      "kind": "heading",
+      "text": "API keys go in the `.env` file in the SUB/SWITCH folder: `GOOGLE_GENERATIVE_AI_API_KEY` for Gemini, `GROQ_API_KEY` for Groq, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`. Restart SUB/SWITCH after you edit `.env` by hand. You can also enter keys in the dashboard under Full Config, which needs no restart. Do not put keys in `config.json`.",
+      "sha256": "669964bf53bd3db2961abc5bec59fdede71d89257bfb49e04646f81ee4f66232"
+    },
+    {
+      "chunkId": "docs/faq.md#where-do-i-see-how-many-tokens-were-used",
+      "path": "docs/faq.md",
+      "heading": "Where do I see how many tokens were used?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "On the Live page, each lane shows its requests and tokens. System, Metrics, Explore shows tokens per lane, provider or model, and has Export CSV. The counters start again after a restart or Reset Stats. The provider's website has the exact totals.",
+      "sha256": "e589ffb4bd32be7a488f05aeb9c1ea3c993e0621bf104f1178246f14aeec5d8e"
+    },
+    {
+      "chunkId": "docs/faq.md#where-do-i-see-the-cost-of-a-request-before-i-send-it",
+      "path": "docs/faq.md",
+      "heading": "Where do I see the cost of a request before I send it?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "Call `POST /api/debug/route` with the same request body. It sends nothing to a provider. `costPreview` shows the lowest and the highest estimated cost for the models of the lane.",
+      "sha256": "6a86770f533dff232370c63d915dc158773a4925aa176f2b82bac1245e584e2c"
+    },
+    {
+      "chunkId": "docs/faq.md#where-do-i-see-when-a-cooldown-ends",
+      "path": "docs/faq.md",
+      "heading": "Where do I see when a cooldown ends?",
+      "parentHeading": "Dashboard tools",
+      "kind": "heading",
+      "text": "Next to the model in the dashboard, with the time left. You can also ask the Assistant \"show active cooldowns\". The model is used again by itself when the time is over.",
+      "sha256": "818eadce20066a464996597e7bec321dffc81be6313299a25197c2d72f3e836b"
+    },
+    {
+      "chunkId": "docs/faq.md#where-do-i-set-judgemodel",
+      "path": "docs/faq.md",
+      "heading": "Where do I set judgeModel?",
+      "parentHeading": "Judge, task overrides and schemas",
+      "kind": "heading",
+      "text": "Under Full Config, open the lane and fill in \"Judge Model Override\". In `config.json` it is `judgeModel` directly in the lane, not in its `features`. It has an effect only if `enableAsyncJudge` is on.",
+      "sha256": "ac6e5e88f155353dbd64ae7a5e91ba921e0e8f81bad76f2639bb666930f174c6"
+    },
+    {
+      "chunkId": "docs/faq.md#where-does-the-smtp-password-go",
+      "path": "docs/faq.md",
+      "heading": "Where does the SMTP password go?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "In `.env` as `SMTP_PASS`, or in the password field under \"Alerts (SMTP)\", which stores it in `.env` for you. It is never stored in `config.json`.",
+      "sha256": "8fd9d424962abc205b63f79237119b32e8ae0ed53b222be4494554e2aec1af30"
+    },
+    {
+      "chunkId": "docs/faq.md#where-is-data-stored",
+      "path": "docs/faq.md",
+      "heading": "Where is data stored?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "In the data folder inside the SUB/SWITCH folder (/app/data in Docker, /opt/subswitch/data with the Proxmox installer). `config.json` = settings, `events.json` = recent events, `cooldowns.json` = active cooldowns, `capacity.json` = quota counts. Keys are in `.env`, outside that folder.",
+      "sha256": "1f32f44423b5b160308046c36365c38730d7b8a35a0301a72c7a4bc8ace6dae6"
+    },
+    {
+      "chunkId": "docs/faq.md#which-docker-volumes-do-i-mount",
+      "path": "docs/faq.md",
+      "heading": "Which Docker volumes do I mount?",
+      "parentHeading": "Operations and logs",
+      "kind": "heading",
+      "text": "Mount one folder, ./data to /app/data. It holds the config, events, cooldowns and quota counts. The `.env` file is given with `env_file`, not as a volume. Without the data volume all settings are lost when the container is replaced.",
+      "sha256": "ef99b02f9de8e1ca70f5b62d60a138020a9c8db0ce87624394454766974c798c"
+    },
+    {
+      "chunkId": "docs/faq.md#which-errors-send-an-email-alert",
+      "path": "docs/faq.md",
+      "heading": "Which errors send an email alert?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "A refused key, missing permission or unknown model (401, 403, 404), a lane in which every model is cooling down or bypassed, a request for which every model failed, and the use of the local Ollama fallback. A single rate limit, quota error, timeout or 5xx error does not send an alert.",
+      "sha256": "c2db5826a819692c555b266179c0de9331292923f7557c423c2f38d18fb67215"
+    },
+    {
+      "chunkId": "docs/faq.md#which-example-config-should-i-pick",
+      "path": "docs/faq.md",
+      "heading": "Which example config should I pick?",
+      "parentHeading": "Getting started",
+      "kind": "heading",
+      "text": "chat-cloud-plus-ollama uses Gemini with a local Ollama model as backup; pick it for general chat. coding-agent-dual-cloud uses Gemini with Groq as backup; pick it for coding tools. homelab-local-only uses only a local Ollama model, no cloud keys; pick it to keep everything at home. Load one with: `node src/server.mjs --init <name>`. Add --force to replace an existing config.",
+      "sha256": "e19b80e40892c1276a09b4be3d941668a3ae05c3965b9d4ad11fdbb9ae0fc28f"
+    },
+    {
+      "chunkId": "docs/faq.md#which-fields-does-modelpricing-accept",
+      "path": "docs/faq.md",
+      "heading": "Which fields does modelPricing accept?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "`inputPer1M` and `outputPer1M`, and optionally `cacheReadPer1M` and `cacheWritePer1M`. All are US dollars per one million tokens.",
+      "sha256": "2faea5a4b123193fe91f404f92bdb202923b83a74b84269c5d9e529d268eaa19"
+    },
+    {
+      "chunkId": "docs/faq.md#which-model-answered-my-last-request",
+      "path": "docs/faq.md",
+      "heading": "Which model answered my last request?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "Open the request in Monitor with Inspect. It shows the model and the provider that answered, and each attempt before it with its error. The same is in the response headers `x-switch-model-used`, `x-switch-provider` and `x-switch-fallback`.",
+      "sha256": "c7eb34e4fab3d811bcdd35c0885b2421ce8f5e238b488ba690a0a339ffdfeb31"
+    },
+    {
+      "chunkId": "docs/faq.md#which-node-version-do-i-need",
+      "path": "docs/faq.md",
+      "heading": "Which Node version do I need?",
+      "parentHeading": "Getting started",
+      "kind": "heading",
+      "text": "SUB/SWITCH needs Node 20 or newer, and Node 22 or newer is recommended. Node 18 is too old and is not supported. Update Node first, or use Docker, which brings its own Node.",
+      "sha256": "02ba3c0d23d7e8fded6a2b502af7d26d920a8fc369172befaffea8caa3d77a4d"
+    },
+    {
+      "chunkId": "docs/faq.md#which-port-does-it-use-and-how-do-i-change-it",
+      "path": "docs/faq.md",
+      "heading": "Which port does it use, and how do I change it?",
+      "parentHeading": "Getting started",
+      "kind": "heading",
+      "text": "SUB/SWITCH listens on port 8787 by default. To change it, set PORT in `.env` and restart. With Docker, change the left number of the ports line in `docker-compose.yml` instead, for example \"9000:8787\".",
+      "sha256": "eb715638dd697fd2a75ed4b4d3ad75a5634d51ef4c5addb4600cf46c2d38fa01"
+    },
+    {
+      "chunkId": "docs/faq.md#which-questions-can-the-assistant-answer-without-an-ai-model",
+      "path": "docs/faq.md",
+      "heading": "Which questions can the Assistant answer without an AI model?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "Questions about the live state are answered from SUB/SWITCH itself, with no AI model, for example \"last 5 errors\", \"how many 503s\", \"active cooldowns\" or \"how many routes do I have configured?\". This works even without the assistant lane.",
+      "sha256": "7b58ae4bfbf21f825d14d727c2fd9ec5dfc14b5bcdac8098ada9a8a032c5fcfe"
+    },
+    {
+      "chunkId": "docs/faq.md#which-settings-are-for-one-lane-and-which-for-all-lanes",
+      "path": "docs/faq.md",
+      "heading": "Which settings are for one lane and which for all lanes?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "For one lane: models, strategy, timeout, aliases, `onExhausted`, spending limits, prices, hedging, schema and the lane features. For all lanes: the policy with all its rules, all cooldown settings, `maxEvents`, request limits, the local fallback and `imagesPassthrough`. A setting for all lanes cannot be changed for one lane or one provider only.",
+      "sha256": "fd9c4d31ee1f363ac624d6976d56831b360a07bf4d142380f4a0d39a9d09f2fb"
+    },
+    {
+      "chunkId": "docs/faq.md#which-smtp-port-is-the-default",
+      "path": "docs/faq.md",
+      "heading": "Which SMTP port is the default?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "587, which uses STARTTLS. For port 465, change the port under \"Alerts (SMTP)\".",
+      "sha256": "d7a393e702a29591c1c75c0260e6efbaac49d12b19513c5de0cf968137dda896"
+    },
+    {
+      "chunkId": "docs/faq.md#which-strategy-should-i-use",
+      "path": "docs/faq.md",
+      "heading": "Which strategy should I use?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "Not sure = auto, the default. One favorite model with backups = priority. Several equal free quotas = `round_robin`. Speed matters = `fastest_healthy`. Cost matters = `cheapest_healthy`. Quota limits are entered and you want to use the emptiest one = `quota_headroom`. Cheap model first and a better one only if the answer is bad = cascade.",
+      "sha256": "870cb4803b776b184561054eae254f4d0553ce0f8e5c43df9d675533d8f1e32c"
+    },
+    {
+      "chunkId": "docs/faq.md#why-am-i-not-getting-emails",
+      "path": "docs/faq.md",
+      "heading": "Why am I not getting emails?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "Click \"Send Test Email\" and read the message. Then check that alerts are turned on, that server, user, password and To are all filled in, and that the port is 587 or 465. Look in the spam folder. Remember that normal rate limits and timeouts do not send alerts, and that the same alert is not repeated within 30 minutes.",
+      "sha256": "7b8c4ce675a7f88794771a86c3b1309443863fee2ecdec2b3eee357495214df9"
+    },
+    {
+      "chunkId": "docs/faq.md#why-are-answers-slow",
+      "path": "docs/faq.md",
+      "heading": "Why are answers slow?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "Open a slow request with Inspect and look at the attempts. If the first model waited a long time and failed, lower `timeoutMs` of the lane or move that model down. If one attempt was slow by itself, the model or the provider is slow; try `fastest_healthy`. A local model without a graphics card is always slow.",
+      "sha256": "4eed8027b361735ec5deee1943b2a9aec2b347a48a27adda39b5074c5733ee47"
+    },
+    {
+      "chunkId": "docs/faq.md#why-did-apply-fail-although-the-suggestion-was-valid",
+      "path": "docs/faq.md",
+      "heading": "Why did Apply fail although the suggestion was valid?",
+      "parentHeading": "Suggest Config",
+      "kind": "heading",
+      "text": "Apply checks the whole config again. It fails if the config was changed in the meantime, if you are no longer logged in, or if `data/config.json` cannot be written. The message next to the button gives the reason. Ask for the suggestion again and retry.",
+      "sha256": "370fc35f7299058c8ed4f7653b6f766daca8a17ddffbb255f4ac9ac55c3a73ae"
+    },
+    {
+      "chunkId": "docs/faq.md#why-did-i-get-fallback-cost-limit-exceeded",
+      "path": "docs/faq.md",
+      "heading": "Why did I get fallback_cost_limit_exceeded?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "The next model would have gone over `maxChainSpend` or `maxFallbackCostMultiple`, so it was not called. Raise the limit, put a cheaper model first, or add a free local fallback.",
+      "sha256": "41e788e4414843f25b03b298ab70c3267b3b4b33fd9abf22a68f303c97f81353"
+    },
+    {
+      "chunkId": "docs/faq.md#why-did-i-get-two-alert-emails-for-the-same-problem",
+      "path": "docs/faq.md",
+      "heading": "Why did I get two alert emails for the same problem?",
+      "parentHeading": "Email alerts",
+      "kind": "heading",
+      "text": "The same problem is reported again after `criticalDebounceMin`, 30 minutes by default. Different problems, for example another lane or another error, each send their own email at once. After a restart the waiting time starts again from zero.",
+      "sha256": "8a50b0ad7df556261fd1699a142a64eb4bf4e75a48ed96cb2d04a7302f2667ba"
+    },
+    {
+      "chunkId": "docs/faq.md#why-did-it-use-the-wrong-model",
+      "path": "docs/faq.md",
+      "heading": "Why did it use the wrong model?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "Usually an earlier model failed, was cooling down or was bypassed, so the next one answered. Other reasons: the strategy of the lane is not priority, or the request went to another lane. Open the request with Inspect: it shows the lane, \"matched via\", and each attempt with its error.",
+      "sha256": "d4f29fc8167bcaf86c79b0860c45ce173e263d71c3be83411627e5d2fc18bcfe"
+    },
+    {
+      "chunkId": "docs/faq.md#why-did-my-request-not-fail-over-to-the-next-model",
+      "path": "docs/faq.md",
+      "heading": "Why did my request not fail over to the next model?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "1) The request itself was bad (other 4xx errors) or was refused for safety, so another model is not tried. 2) The streaming answer had already started. 3) The lane has only one model, or the others are cooling down or bypassed. 4) A limit stopped it: `maxAttempts`, `maxChainSpend` or a policy. 5) `continuityPolicy` is preserve. Open the request with Inspect to see each attempt and its reason.",
+      "sha256": "ac43033e557c0072ee3b5087d37a279cca0c25b50d8007c9e68b79f13a36278b"
+    },
+    {
+      "chunkId": "docs/faq.md#why-do-requests-go-to-the-wrong-lane",
+      "path": "docs/faq.md",
+      "heading": "Why do requests go to the wrong lane?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "Open the request with Inspect and read \"matched via\". The order is: lane in the URL path, `x-switch-lane` header, model name that is a lane id or alias, task rules, default lane. \"default\" means that nothing matched; check the spelling of the lane id. \"task_rule\" means that the text matched a rule; make the pattern more exact or set `matchField` to system.",
+      "sha256": "eb9ff6fa1ff29488a0bf8ec2224bcbd9c0ae55b0a1b1676e9763c90d8c6a1c58"
+    },
+    {
+      "chunkId": "docs/faq.md#why-does-a-gemini-model-need-no-provider-prefix",
+      "path": "docs/faq.md",
+      "heading": "Why does a Gemini model need no provider prefix?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "A model name without `provider:` always goes to Gemini. Models of every other provider need the prefix, for example `groq:openai/gpt-oss-120b`. So a Groq model written without `groq:` would be sent to Gemini and fail.",
+      "sha256": "9be76aa05a7914e8fbb6b004f18aba810b72b9e1322fb1f301cd4a9bdf90df19"
+    },
+    {
+      "chunkId": "docs/faq.md#why-does-fastest-healthy-behave-like-auto-at-first",
+      "path": "docs/faq.md",
+      "heading": "Why does fastest_healthy behave like auto at first?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "`fastest_healthy`: its score is the middle response time (p50, not p95) x (1 + error rate); the lowest score goes first. It needs 10 finished requests for every active model in the lane. Until then it works like auto. This is the cold start. The counts are lost in a restart, so it starts again after one.",
+      "sha256": "f86e4948d66c950f2a39cd423ec2d9160de2958792ba504163393e5fa4f30af7"
+    },
+    {
+      "chunkId": "docs/faq.md#why-does-it-say-404-assistant-not-configured",
+      "path": "docs/faq.md",
+      "heading": "Why does it say 404 assistant_not_configured?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "There is no lane with the id \"assistant\" yet. Open the Assistant in the dashboard and click Auto-configure, check the preview, then \"Confirm & Save\". Searching the docs works without that lane.",
+      "sha256": "f943ec41240a8a2cd7c2e0addccc6b65e24140ef29aa49cbdf9c180a5a0c5b63"
+    },
+    {
+      "chunkId": "docs/faq.md#why-does-my-image-request-fail",
+      "path": "docs/faq.md",
+      "heading": "Why does my image request fail?",
+      "parentHeading": "Images, Claude-style requests and the Responses API",
+      "kind": "heading",
+      "text": "Creating an image and status 501: turn on `imagesPassthrough`. Sending an image and status 400: the model probably cannot see images, or the format is wrong. Status 413 or a timeout: the image is too large. Open the request with Inspect to see the message of the provider.",
+      "sha256": "0981fbdebe56e2b0e31b222ce7c934aab2e40616b1bfd8e4affa749e270b105c"
+    },
+    {
+      "chunkId": "docs/faq.md#why-does-my-lane-return-503",
+      "path": "docs/faq.md",
+      "heading": "Why does my lane return 503?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "No model in the lane could answer. The usual reason is that all of them are cooling down or bypassed (`all_cooling_down`). Look at `x-switch-degraded-reason`, or open the request with Inspect. Then wait for the Retry-After time, fix the cause and click Clear Cooldowns, or add another provider or a local fallback. If one provider has a 503 of its own, SUB/SWITCH normally moves to the next model.",
+      "sha256": "37f5d9f8d2bddebb936ca2c0c164f0efbfd3454c863b01ecaa88fdb0282692d7"
+    },
+    {
+      "chunkId": "docs/faq.md#why-does-my-lane-take-turns-instead-of-using-my-order",
+      "path": "docs/faq.md",
+      "heading": "Why does my lane take turns instead of using my order?",
+      "parentHeading": "Routing",
+      "kind": "heading",
+      "text": "The strategy is `auto`. It follows your order only while things are healthy. When two or more models are cooling down, or one is paused for more than 5 minutes, it takes turns through all ready models, also through your last resort. The dashboard shows \"Auto · Stressed\". Models that use up a small daily quota every day keep the lane in this state. To keep your order always, set the strategy to priority, and remove models that are almost always paused.",
+      "sha256": "0e42b6a466f701301e782a23c9b9ab097957f40f7675bfa565c97026e3c3225e"
+    },
+    {
+      "chunkId": "docs/faq.md#why-is-a-cooldown-24-hours",
+      "path": "docs/faq.md",
+      "heading": "Why is a cooldown 24 hours?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "24 hours is the longest wait allowed (`maxQuotaCooldownMs`), not the normal one. It happens when the provider says the daily quota is used up and asks for a long wait. Without a wait time from the provider, the cooldown is 1 hour (`quotaCooldownMs`). Set `maxQuotaCooldownMs` lower, for example 3600000 for 1 hour, if you want earlier tries. Trying early does no harm, but fails while the quota is still empty.",
+      "sha256": "ab9caa152980a97933e3285a7879df2a81aadbfd06ef090e2ebb315c79dc8868"
+    },
+    {
+      "chunkId": "docs/faq.md#why-is-apply-disabled-in-the-assistant",
+      "path": "docs/faq.md",
+      "heading": "Why is Apply disabled in the Assistant?",
+      "parentHeading": "Assistant",
+      "kind": "heading",
+      "text": "It is switched off by default while Suggest Config is in beta: a wrong change could break a lane. Make the change yourself under Full Config. To switch the button on, set `ASSISTANT_APPLY=on` in `.env` and restart. If it is switched on but still disabled: 1) The suggested change failed the config check. 2) The model did not answer, so only search results are shown (`search_only`). 3) The answer has citations that could not be verified. The message above the suggestion says which one. Ask again with a more exact request, or make the change under Full Config.",
+      "sha256": "5ab6cde890e801f21c9d2fc59823af0fbd022b8326c351222e842322679db36b"
+    },
+    {
+      "chunkId": "docs/faq.md#why-is-content-filter-not-retried-on-another-model",
+      "path": "docs/faq.md",
+      "heading": "Why is CONTENT_FILTER not retried on another model?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "The provider refused the request for safety reasons. This is on purpose not sent to another model: a refusal is a decision, not a fault, and SUB/SWITCH does not help to get around it. No cooldown starts. Change the prompt or the input.",
+      "sha256": "9276f4d0a07dd4ef2247413b907fb78330c37e6c20161884e3ed54bc2d4efd30"
+    },
+    {
+      "chunkId": "docs/faq.md#why-is-my-bill-higher-than-expected",
+      "path": "docs/faq.md",
+      "heading": "Why is my bill higher than expected?",
+      "parentHeading": "Costs and tokens",
+      "kind": "heading",
+      "text": "The dashboard shows only a rough estimate that mostly leaves out the answers, so the real bill is normally higher. Other causes: failed attempts that the provider still charges, hedging or cascade calling two models for one request, an expensive fallback, long prompts, or the same key used by another program. Compare with the usage page of the provider, and set a spending limit there.",
+      "sha256": "dc3c307d9923a5f8f62caae20460aafda09369402db34acdf627387bbb69f4f8"
+    },
+    {
+      "chunkId": "docs/faq.md#why-is-the-bar-at-the-top-of-the-dashboard-amber",
+      "path": "docs/faq.md",
+      "heading": "Why is the bar at the top of the dashboard amber?",
+      "parentHeading": "Errors and cooldowns",
+      "kind": "heading",
+      "text": "The bar at the top turns amber when at least one model is cooling down. SUB/SWITCH still works if other models are ready. Click the bar to see which lanes are affected and how many models are ready. A banner that says \"Durability compromised\" is more serious: SUB/SWITCH cannot write its ledger, so check that the disk is not full, then restart.",
+      "sha256": "f071e632c2aec8f0486bc3f92e613fcf4211e76a68fa81f33a86d2a2a088028a"
+    },
+    {
+      "chunkId": "docs/faq.md#will-an-old-config-still-load",
+      "path": "docs/faq.md",
+      "heading": "Will an old config still load?",
+      "parentHeading": "Providers, lanes and models",
+      "kind": "heading",
+      "text": "`schemaVersion` is the version number of the config format, now 2. An older config that has lanes still loads: SUB/SWITCH fills in missing settings and sets the number to 2.",
+      "sha256": "e94f6645770f0b5a592b48277d2bbc8fd05b880d50f6df368d959f6315795cf2"
+    },
+    {
       "chunkId": "docs/glossary.md#glossary#part-1",
       "path": "docs/glossary.md",
       "heading": "Glossary",
@@ -882,8 +2956,8 @@
       "heading": "Example: Cheap Primary with Anthropic Fallback",
       "parentHeading": "Routing Decision Guide",
       "kind": "heading",
-      "text": "Route simple requests to a cheap model first and fall back to Anthropic only when the primary fails, cools down, or is rejected by cascade checks:",
-      "sha256": "027f72a4deb1ef12f6110fed7144b7e4cff9e7dbcfb187bbf1afa5290e0f7385"
+      "text": "Route simple requests to a cheap model first and fall back to Anthropic only when the primary fails, cools down, or is rejected by cascade checks. `anthropic` is not a built-in provider: add it under Full Config first, with its `baseUrl` and key.",
+      "sha256": "30c2169169f3e59d146999914516ac339c3392beab7d150dd3ba40e1078ffb9a"
     },
     {
       "chunkId": "docs/routing-guide.md#example-cheap-primary-with-anthropic-fallback#code-1",
@@ -891,8 +2965,8 @@
       "heading": "Example: Cheap Primary with Anthropic Fallback (json)",
       "parentHeading": "Example: Cheap Primary with Anthropic Fallback",
       "kind": "code",
-      "text": "```json\n{\n  \"lanes\": [\n    {\n      \"id\": \"simple-with-anthropic-fallback\",\n      \"label\": \"Simple + Anthropic Fallback\",\n      \"isDefault\": true,\n      \"aliases\": [\"cheap-fast\"],\n      \"models\": [\"groq:llama-3.3-70b-versatile\", \"anthropic:claude-sonnet-4-20250514\"],\n      \"strategy\": \"priority\",\n      \"onExhausted\": \"return_503\",\n      \"maxChainSpend\": 0.05,\n      \"maxAttempts\": 2,\n      \"timeoutMs\": 30000\n    }\n  ]\n}\n```",
-      "sha256": "388d016022a72495908d441314221ea90e6121106300f69f0baabd2a6fa4b379"
+      "text": "```json\n{\n  \"lanes\": [\n    {\n      \"id\": \"simple-with-anthropic-fallback\",\n      \"label\": \"Simple + Anthropic Fallback\",\n      \"isDefault\": true,\n      \"aliases\": [\"cheap-fast\"],\n      \"models\": [\"groq:openai/gpt-oss-120b\", \"anthropic:claude-sonnet-4-20250514\"],\n      \"strategy\": \"priority\",\n      \"onExhausted\": \"return_503\",\n      \"maxChainSpend\": 0.05,\n      \"maxAttempts\": 2,\n      \"timeoutMs\": 30000\n    }\n  ]\n}\n```",
+      "sha256": "83fcb20228160499e71806025a8c61cd9736e38b8f805bde4b5d8664ecae951c"
     },
     {
       "chunkId": "docs/routing-guide.md#example-cheap-primary-with-anthropic-fallback#code-2",
@@ -1035,8 +3109,8 @@
       "heading": "coding-agent-dual-cloud.json",
       "parentHeading": "examples",
       "kind": "example",
-      "text": "{\n  \"schemaVersion\": 2,\n  \"defaultCooldownMs\": 60000,\n  \"cooldownOn503\": true,\n  \"cooldown503Ms\": 30000,\n  \"maxEvents\": 80,\n  \"providers\": [\n    {\n      \"id\": \"gemini\",\n      \"label\": \"Gemini\",\n      \"type\": \"gemini\",\n      \"baseUrl\": \"https://generativelanguage.googleapis.com/v1beta/openai\",\n      \"apiKeyEnv\": \"GOOGLE_GENERATIVE_AI_API_KEY\"\n    },\n    {\n      \"id\": \"groq\",\n      \"label\": \"Groq\",\n      \"type\": \"openai\",\n      \"baseUrl\": \"https://api.groq.com/openai/v1\",\n      \"apiKeyEnv\": \"GROQ_API_KEY\"\n    }\n  ],\n  \"localFallback\": { \"enabled\": false, \"baseUrl\": \"\", \"model\": \"\" },\n  \"lanes\": [\n    {\n      \"id\": \"coding-agents\",\n      \"label\": \"Coding Agents\",\n      \"isDefault\": true,\n      \"aliases\": [\"coder\", \"agent\"],\n      \"models\": [\"gemini-2.5-flash\", \"groq:llama-3.3-70b-versatile\"],\n      \"strategy\": \"priority\",\n      \"onExhausted\": \"return_503\",\n      \"capabilityPolicy\": \"best-effort\",\n      \"continuityPolicy\": \"best-effort\",\n      \"timeoutMs\": 120000\n    }\n  ],\n  \"taskRules\": []\n}",
-      "sha256": "acdc6614a28da3d4875ae2336e34b367e7ba78de8080f9900e235468b4781792"
+      "text": "{\n  \"schemaVersion\": 2,\n  \"defaultCooldownMs\": 60000,\n  \"cooldownOn503\": true,\n  \"cooldown503Ms\": 30000,\n  \"maxEvents\": 80,\n  \"providers\": [\n    {\n      \"id\": \"gemini\",\n      \"label\": \"Gemini\",\n      \"type\": \"gemini\",\n      \"baseUrl\": \"https://generativelanguage.googleapis.com/v1beta/openai\",\n      \"apiKeyEnv\": \"GOOGLE_GENERATIVE_AI_API_KEY\"\n    },\n    {\n      \"id\": \"groq\",\n      \"label\": \"Groq\",\n      \"type\": \"openai\",\n      \"baseUrl\": \"https://api.groq.com/openai/v1\",\n      \"apiKeyEnv\": \"GROQ_API_KEY\"\n    }\n  ],\n  \"localFallback\": { \"enabled\": false, \"baseUrl\": \"\", \"model\": \"\" },\n  \"lanes\": [\n    {\n      \"id\": \"coding-agents\",\n      \"label\": \"Coding Agents\",\n      \"isDefault\": true,\n      \"aliases\": [\"coder\", \"agent\"],\n      \"models\": [\"gemini-2.5-flash\", \"groq:openai/gpt-oss-120b\"],\n      \"strategy\": \"priority\",\n      \"onExhausted\": \"return_503\",\n      \"capabilityPolicy\": \"best-effort\",\n      \"continuityPolicy\": \"best-effort\",\n      \"timeoutMs\": 120000\n    }\n  ],\n  \"taskRules\": []\n}",
+      "sha256": "532ead49a75353d228efb36f73f645579e01a25566b4f1276b1bf564c9925f33"
     },
     {
       "chunkId": "examples/homelab-local-only.json#homelab-local-only-json",

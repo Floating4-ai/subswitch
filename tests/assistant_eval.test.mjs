@@ -74,6 +74,8 @@ test('v4.0 eval gate: retrieval recall >= 80%, citation validity = 100%, refusal
   }
 
   const baseCfg = buildDefaultConfig();
+  // anthropic is not built in, so the lane example needs it as a provider.
+  baseCfg.providers.push({ id: 'anthropic', label: 'Anthropic', type: 'openai', baseUrl: 'https://api.anthropic.com/v1', apiKeyEnv: 'ANTHROPIC_API_KEY' });
   const validPatches = [
     { lanes: [{ id: 'cheap-anthropic', label: 'Cheap + Anthropic', models: ['groq:llama-3.3-70b-versatile', 'anthropic:claude-sonnet-4-20250514'], strategy: 'priority', onExhausted: 'return_503' }] },
     { alignDailyQuotaToUtcReset: true, defaultCooldownMs: 60000 },

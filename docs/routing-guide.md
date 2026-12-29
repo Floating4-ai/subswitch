@@ -28,7 +28,7 @@ For prompt-based classification rules in `taskRules`, prefer `"matchField": "sys
 
 ## Example: Cheap Primary with Anthropic Fallback
 
-Route simple requests to a cheap model first and fall back to Anthropic only when the primary fails, cools down, or is rejected by cascade checks:
+Route simple requests to a cheap model first and fall back to Anthropic only when the primary fails, cools down, or is rejected by cascade checks. `anthropic` is not a built-in provider: add it under Full Config first, with its `baseUrl` and key.
 
 ```json
 {
@@ -38,7 +38,7 @@ Route simple requests to a cheap model first and fall back to Anthropic only whe
       "label": "Simple + Anthropic Fallback",
       "isDefault": true,
       "aliases": ["cheap-fast"],
-      "models": ["groq:llama-3.3-70b-versatile", "anthropic:claude-sonnet-4-20250514"],
+      "models": ["groq:openai/gpt-oss-120b", "anthropic:claude-sonnet-4-20250514"],
       "strategy": "priority",
       "onExhausted": "return_503",
       "maxChainSpend": 0.05,
