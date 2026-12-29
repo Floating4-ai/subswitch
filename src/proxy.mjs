@@ -6930,10 +6930,13 @@ ${V3_MARKUP}
       const laneColorMap = new Map((data.lanes || []).map(l => [l.id, l.color || '#64748b']));
       const formatEvMsg = (ev) => {
         const msg = String(ev.message || '');
-        const m = msg.match(/^\[([^\]]+)\]\s*(.*)$/);
-        if (!m) return esc(msg);
+        if (!msg.startsWith('[')) return esc(msg);
+        const endIdx = msg.indexOf(']');
+        if (endIdx <= 1) return esc(msg);
+        const prefix = msg.slice(1, endIdx);
+        const rest = msg.slice(endIdx + 1).trimStart();
         const col = (ev.lane && laneColorMap.get(ev.lane)) || '#64748b';
-        return '<span class="badge" style="background:' + esc(col) + '22;color:' + esc(col) + ';border:1px solid ' + esc(col) + '55;border-radius:4px;padding:0 5px;margin-right:5px;font-size:0.78em;font-weight:600;">' + esc(m[1]) + '</span>' + esc(m[2]);
+        return '<span class="badge" style="background:' + esc(col) + '22;color:' + esc(col) + ';border:1px solid ' + esc(col) + '55;border-radius:4px;padding:0 5px;margin-right:5px;font-size:0.78em;font-weight:600;">' + esc(prefix) + '</span>' + esc(rest);
       };
       const filtered = (data.recentEvents || []).filter(ev => {
         if (clientFilter && ev.client !== clientFilter) return false;
