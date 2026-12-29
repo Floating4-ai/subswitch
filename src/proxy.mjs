@@ -3283,7 +3283,7 @@ export function createSwitchProxy({
           const hasRetryAfterHeader = Boolean(upstreamRes.headers.get('retry-after'));
           const retryMs = (isQuota && cls.quotaWindow === 'daily')
             ? (resetHintMs !== null
-                ? Math.min(maxQuotaCd, Math.max(120_000, resetHintMs))
+                ? Math.min(maxQuotaCd, Math.max(120_000, resetHintMs, hasRetryAfterHeader ? rawRetryMs : 0))
                 : (!hasRetryAfterHeader && rawUtcResetMs > 20 * 3_600_000
                     ? Math.max(dailyFloorMs, utcResetMs)
                     : Math.max(rawRetryMs, dailyFloorMs, utcResetMs)))
@@ -5029,6 +5029,7 @@ export function createSwitchProxy({
   }
 
   const server = http.createServer(async (req, res) => {
+    try {
     const [urlPath, queryString = ''] = (req.url || '/').split('?');
     const wantsJson = queryString.includes('format=json');
     const acceptsHtml = (req.headers.accept || '').includes('text/html');
@@ -6048,6 +6049,18 @@ export function createSwitchProxy({
 
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: `Not found: ${req.method} ${urlPath}` } }));
+    } catch (err) {
+      const detail = formatErrorDetail(err);
+      if (logger && typeof logger.error === 'function') {
+        logger.error(`[subswitch] Unhandled request error (${req.method} ${req.url || '/'}): ${detail}`);
+      }
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Internal server error', type: 'internal_error' } }));
+      } else if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    }
   });
 
   let shutdownPromise = null;
