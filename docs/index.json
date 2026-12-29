@@ -10,12 +10,16 @@
       "sha256": "7cc17d1a4730755295bc19fadb3d79b10f813d13ee7b6cee2a65609e03200c9c"
     },
     {
+      "path": "docs/continuity-heuristic.md",
+      "sha256": "5944d518fe8f330f3104e4d7c722f12c821d920a8abb583ed7fd92a880cdc105"
+    },
+    {
       "path": "docs/determinism.md",
       "sha256": "f97d832a70f399a310dda582a0ed5e3198b8502d12b5aded554a209ab1648ee3"
     },
     {
       "path": "docs/evidence-report.md",
-      "sha256": "01e80763de6d42b8c49fe76166a9ae0c8edb049ab23ba9de0f5ef2caba545e74"
+      "sha256": "3c4e690c76d005625c5d5df84696c80bc05397340b7d0481295e3c8a54356dd4"
     },
     {
       "path": "docs/glossary.md",
@@ -51,7 +55,7 @@
     },
     {
       "path": "docs/v381-regression-audit.md",
-      "sha256": "b12320b071a3ba0e987954832be5355214a8e93ab87ff5be984902f3f9b966f2"
+      "sha256": "f2dc41853f4e37be86a5f5d56df3180d1b06e016b8d4d2fba513df1928f4976d"
     },
     {
       "path": "examples/chat-cloud-plus-ollama.json",
@@ -315,6 +319,42 @@
       "sha256": "9c0d73136e244dd7047de34205ddacf1162de3d165ad298bc5397aab52989879"
     },
     {
+      "chunkId": "docs/continuity-heuristic.md#algorithm",
+      "path": "docs/continuity-heuristic.md",
+      "heading": "Algorithm",
+      "parentHeading": "Structural Continuity Heuristic (CPR)",
+      "kind": "heading",
+      "text": "For each failover request (non-failover direct hits record `cpr_score: null`):\n\n1. **Extract salient token set `A`** from prior turns (first **500 characters**).\n2. **Extract salient token set `B`** from the post-failover answer (first **500 characters**).\n3. A token is considered salient if it matches any of:\n   - Capitalized multi-character words\n   - Quoted strings\n   - Code identifiers matching `[A-Za-z_][A-Za-z0-9_]{3,}`\n   - Numbers with **≥ 4 digits**\n4. Compute Jaccard similarity:\n   - `cpr_score = |A ∩ B| / |A ∪ B|` (`0` if either set is empty).\n5. Classify against the per-lane `cprThreshold` (default **`0.5`**):\n   - `cpr_score >= cprThreshold` → `cpr_outcome: \"preserved\"`\n   - `cpr_score < cprThreshold` → `cpr_outcome: \"degraded\"`",
+      "sha256": "78dac9fd03fe35a64777a5aff018998f53cd086743e6d312cc3a438344ed8f0d"
+    },
+    {
+      "chunkId": "docs/continuity-heuristic.md#metrics",
+      "path": "docs/continuity-heuristic.md",
+      "heading": "Metrics",
+      "parentHeading": "Structural Continuity Heuristic (CPR)",
+      "kind": "heading",
+      "text": "| Metric | Type | Description |\n|---|---|---|\n| `subswitch_continuity_preservation_rate_structural{route}` | `gauge` | Fraction of failover requests whose post-failover answer shares salient tokens with prior turns at or above the per-lane `cprThreshold`. |\n| `subswitch_continuity_threshold_info{route}` | `gauge` | Configured `cprThreshold` for the route (default `0.5`). Use this to normalize or compare CPR values across routes with different thresholds. |\n| `subswitch_continuity_latency_overhead_seconds_total{route}` | `counter` | Cumulative latency of failed attempts preceding a winning failover attempt (**CLO** — real measured latency, not a heuristic). |",
+      "sha256": "a9447a3857a9763a2f64fe1764c4f01691dbb7b0f2ed23430beb6a6fb684e6e2"
+    },
+    {
+      "chunkId": "docs/continuity-heuristic.md#structural-continuity-heuristic-cpr",
+      "path": "docs/continuity-heuristic.md",
+      "heading": "Structural Continuity Heuristic (CPR)",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "`subswitch` exposes a zero-dependency **Continuity Preservation Rate (CPR)** heuristic on failover requests to quantify whether a post-failover response stayed anchored to prior conversation context—without running an LLM-as-a-judge or external oracle.",
+      "sha256": "133b003141bee8f7e5d9f0393b8a8505cd49247c9d4162c0e3a841c39e434f78"
+    },
+    {
+      "chunkId": "docs/continuity-heuristic.md#what-it-catches-vs-what-it-misses",
+      "path": "docs/continuity-heuristic.md",
+      "heading": "What It Catches vs. What It Misses",
+      "parentHeading": "Structural Continuity Heuristic (CPR)",
+      "kind": "heading",
+      "text": "- **Catches:** Gross continuity loss—e.g., a fallback target ignoring prior turns entirely, resetting context, or answering an unrelated generic prompt.\n- **Misses (explicit non-claim):** Subtle semantic drift—e.g., an answer that echoes one or two prior identifiers or numbers while misinterpreting the user's actual instruction or constraint.\n\n> **CPR is a structural proxy for continuity, NOT a semantic equivalence judgement.**",
+      "sha256": "4b6c187eca7eeca3fd1a77a0ca74b2775c8ad29ac31d6409fbb9cd5f2fe46c6f"
+    },
+    {
       "chunkId": "docs/determinism.md#determinism-replay-guarantee",
       "path": "docs/determinism.md",
       "heading": "Determinism & Replay Guarantee",
@@ -421,6 +461,33 @@
       "kind": "code",
       "text": "```bash\nnode src/server.mjs --replay tests/fixtures/evidence_report_sample.jsonl --report\n```",
       "sha256": "4d8cdfc2a2ac4e521cd2fe6a3739857cbdd54771c86531d3274fa5f9689007e4"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#quickstart-example",
+      "path": "docs/evidence-report.md",
+      "heading": "Quickstart Example",
+      "parentHeading": "SUB/SWITCH Evidence Report",
+      "kind": "heading",
+      "text": "The command prints the deterministic 5-section Markdown report (Decision Evidence, Cost Evidence, Outcome Evidence, Integrity & Capacity, and reproducibility metadata) with credential identifiers scrubbed via `safeCredentialId()`.",
+      "sha256": "6418189a7f56dad33cd5299e6e0996914fcb66db4af766bbcb6ffe1ade54e1f4"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#quickstart-example#code-2",
+      "path": "docs/evidence-report.md",
+      "heading": "Quickstart Example (jsonl)",
+      "parentHeading": "Quickstart Example",
+      "kind": "code",
+      "text": "```jsonl\n{\"id\":\"req-1\",\"status\":\"ok\",\"provider\":\"groq\",\"model\":\"llama-3.3-70b\",\"latency_ms\":120}\n{\"id\":\"req-2\",\"status\":\"ok\",\"provider\":\"gemini\",\"model\":\"gemini-2.5-flash\",\"latency_ms\":240,\"failover\":true}\n```",
+      "sha256": "5787e59eaf76ac279c39b895a3740627f4ee65a84e725ccd3908d048d300744d"
+    },
+    {
+      "chunkId": "docs/evidence-report.md#quickstart-example#code-3",
+      "path": "docs/evidence-report.md",
+      "heading": "Quickstart Example (bash)",
+      "parentHeading": "Quickstart Example",
+      "kind": "code",
+      "text": "```bash\nnode src/server.mjs --replay sample-ledger.jsonl --report\n```",
+      "sha256": "35d2ae8e840183237206e0525b6846ab02bcbd7864542291506ca2c42fce95da"
     },
     {
       "chunkId": "docs/evidence-report.md#scope-non-claims",
@@ -918,40 +985,40 @@
       "sha256": "879a93d262d8cd554d48297d907cf87f4c3a80966ad78f80eeb1355ef9b1574f"
     },
     {
-      "chunkId": "docs/v381-regression-audit.md#sub-switch-v3-8-1-regression-audit-remediation-status",
+      "chunkId": "docs/v381-regression-audit.md#10-item-regression-audit-matrix#part-1",
       "path": "docs/v381-regression-audit.md",
-      "heading": "SUB/SWITCH v3.8.1 — Regression Audit & Remediation Status",
+      "heading": "10-Item Regression Audit Matrix",
+      "parentHeading": "SUB/SWITCH v3.8.1 — Regression Audit & Final Hardening Status",
+      "kind": "heading",
+      "text": "| # | Item | Verdict | Resolution in v3.8.1 |\n|---|---|---|---|\n| 1 | `alignDailyQuotaToUtcReset` midnight boundary | Fixed | `23:59:59 UTC` floored to `15m` (`dailyFloorMs`). Added `parseResetHeaderMs()` for `x-ratelimit-reset-requests` / `x-ratelimit-reset-tokens` (`120s` floor, capped at `maxQuotaCd`). Without a reset header, `utcResetMs > 20h` is capped to `dailyFloorMs * 2` (`30m` default) instead of cooling ~24h at `00:00:01 UTC`. |\n| 2 | Hedged deadline: both fail / primary wins | Fixed + Tested | Primary-wins aborts secondary, accrues abandoned cost, records `recordPromHedge(false)`. Both-fail path now records hedge loss and `recordPromHedge(false)` once via guarded `recordHedgeLoss()`. |\n| 3 | Cascade `finish_reason: \"length\"` & `malformed_tool_args` | Tested | End-to-end proxy escalation tests added for both `finish_reason: \"length\"` (structured JSON) and `malformed_tool_args` + Outcome v2 Prometheus assertions. |\n| 4 | Cascade streaming empty content | Fixed + Tested | `!sseState.committed` on `strategy: \"cascade\"` lanes records `subswitch_cascade_attempts_total{reason=\"empty_output\"}` and `decision.inputs.cascade`, fails over pre-commit, and skips cooldown on `empty_stream`. |\n| 5 | Policy headers in `EXPOSE_SWITCH_HEADERS` | Fixed + Tested | Added `x-switch-policy-warning`, `x-switch-policy-violation`, and `x-switch-handoff-note` to `EXPOSE_SWITCH_HEADERS`; added `Access-Control-Expose-Headers` on early `403` `policy_violation` responses. |\n| 6 | Policy enforcement across dialects | Tested | All 3 dialects (`/v1/chat/completions`, `/v1/messages`, `/v1/responses`) route through `executeLaneRequest()`. Multi-dialect `403` regression test added. |\n| 7 | Policy + cascade interaction | Fixed + Tested | Added pre-flight `evaluatePolicy()` check on `nextCandidate` before cascade escalation (`nextAllowedByPolicy`), matching hedge behavior so policy-denied secondaries are skipped without incurring upstream spend. |\n| 8 | Policy + hedged deadline interaction | Fi",
+      "sha256": "0548bee97f93bd966753fd3e7a99c2e22e2d292591989d105219fd683f7f4aaa"
+    },
+    {
+      "chunkId": "docs/v381-regression-audit.md#10-item-regression-audit-matrix#part-2",
+      "path": "docs/v381-regression-audit.md",
+      "heading": "10-Item Regression Audit Matrix",
+      "parentHeading": "SUB/SWITCH v3.8.1 — Regression Audit & Final Hardening Status",
+      "kind": "heading",
+      "text": "xed + Tested | Pre-flight `evaluatePolicy()` check on `hedgeCandidate` prevents firing hedges to policy-denied providers. |\n| 9 | `handoffNote` prompt-injection & client surface | Fixed + Pass | Deterministic template string (zero untrusted model text, never injected into any prompt). Now also exposed to clients on failover via `x-switch-handoff-note` (single-line, max 200 chars, CORS-exposed). |\n| 10 | `decision.inputs` size & policy content | Bounded | Carries `policyVersion`, `policyHash`, `mode`, and per-rule `{ id, result, reason }`. Bounded to 50 entries each for `candidates` and `cooldowns`, plus a **16 KB** total byte cap (`Buffer.byteLength > 16_384` trims both to 10 entries and sets `truncated: true`). |",
+      "sha256": "a340ba6abb59f0d1050f62540621d93351777e118320774ebc6cb5dc853be5bb"
+    },
+    {
+      "chunkId": "docs/v381-regression-audit.md#changed-files-in-v3-8-1",
+      "path": "docs/v381-regression-audit.md",
+      "heading": "Changed Files in v3.8.1",
+      "parentHeading": "SUB/SWITCH v3.8.1 — Regression Audit & Final Hardening Status",
+      "kind": "heading",
+      "text": "- `src/proxy.mjs` — Hardening fixes for #1–#10 (including follow-ups A–D) + `APP_VERSION` / UI badge bump to `3.8.1`.\n- `src/server.mjs` — `APP_VERSION` bump to `3.8.1`.\n- `package.json` — `\"version\": \"3.8.1\"`.\n- `tests/v38_pr3_proxy_integration.test.mjs` — Relaxed version check to `/^3\\.8\\.\\d+$/`.\n- `tests/v381_regressions.test.mjs` — 6 regression test blocks covering items #1–#8 (updated #7 for pre-flight cascade policy skip).\n- `docs/v381-regression-audit.md` — Repo copy of this status document.",
+      "sha256": "e130959c30c7733fbfebc0001ad8d4331ed7e601ea9da903e17a6fbf3db287fd"
+    },
+    {
+      "chunkId": "docs/v381-regression-audit.md#sub-switch-v3-8-1-regression-audit-final-hardening-status",
+      "path": "docs/v381-regression-audit.md",
+      "heading": "SUB/SWITCH v3.8.1 — Regression Audit & Final Hardening Status",
       "parentHeading": null,
       "kind": "heading",
-      "text": "**Date:** 2026-12-27  \n**Baseline:** `v3.8.0` (`760d691` on Forgejo) → **Patch:** `v3.8.1`  \n**Scope:** 10 targeted regression & edge-case checks across daily quota cooldowns, hedged deadlines, deterministic cascade, policy-as-code CORS/dialects/interactions, `handoffNote`, and `decision.inputs`.\n\n---",
-      "sha256": "5e53aa8652c0b36a7c0834cc88bc6a76cfded73c2d32114d7303b799b2dc5998"
-    },
-    {
-      "chunkId": "docs/v381-regression-audit.md#summary-table#part-1",
-      "path": "docs/v381-regression-audit.md",
-      "heading": "Summary Table",
-      "parentHeading": "SUB/SWITCH v3.8.1 — Regression Audit & Remediation Status",
-      "kind": "heading",
-      "text": "| # | Item | Initial Audit | v3.8.1 Action |\n|---|---|---|---|\n| 1 | `alignDailyQuotaToUtcReset` midnight boundary | Partial bug (`00:00:01` ignored `x-ratelimit-reset-*`) | Fixed: added `parseResetHeaderMs()`; uses provider reset hint (`min 120s`, `max maxQuotaCd`) instead of blind ~24h fallback. `23:59:59` already floored at 15m (`dailyFloorMs`). |\n| 2 | Hedged deadline: both fail / primary wins | Bug + test gap | Fixed: both-fail path now records hedge loss cost and `recordPromHedge(lane.id, false)` once. Added tests for primary-wins-after-hedge and both-fail. |\n| 3 | Cascade `length` & `malformed_tool_args` | Test gap | Added end-to-end proxy escalation tests for both `finish_reason: \"length\"` (structured JSON) and `malformed_tool_args` + Outcome v2 Prometheus assertions. |\n| 4 | Cascade streaming empty content | Partial bug + test gap | Fixed: `!sseState.committed` on cascade lanes now records `subswitch_cascade_attempts_total{reason=\"empty_output\"}` and `decision.inputs.cascade`, and skips cooldown on `empty_stream`. Added test. |\n| 5 | Policy headers in `EXPOSE_SWITCH_HEADERS` | Bug | Fixed: appended `x-switch-policy-warning` and `x-switch-policy-violation` to `EXPOSE_SWITCH_HEADERS`. |\n| 6 | Policy across `/v1/messages` & `/v1/responses` | Test gap | Verified all 3 dialects route through `executeLaneRequest()`. Added multi-dialect `403` regression test. |\n| 7 | Policy + cascade interaction | Nuance + test gap | Verified post-escalation winning target is rejected with `403` (`policy_violation`). Added regression test. |\n| 8 | Policy + hedged deadline interaction | Bug + test gap | Fixed: pre-flight `evaluatePolicy()` check on `hedgeCandidate` prevents firing hedges to policy-denied providers. Added test. |\n| 9 | `handoffNote` prompt-injection / structure | Pass | No code change needed: deterministic template string stored in event metadata only; never sent to any upstream model. |\n| 10 | `decision.inputs` size & policy content | Partial gap | Verified `decisi",
-      "sha256": "600980c95f5ea1417123a594bbc8325e29ff128a2a8e59cded8ecc488eacca20"
-    },
-    {
-      "chunkId": "docs/v381-regression-audit.md#summary-table#part-2",
-      "path": "docs/v381-regression-audit.md",
-      "heading": "Summary Table",
-      "parentHeading": "SUB/SWITCH v3.8.1 — Regression Audit & Remediation Status",
-      "kind": "heading",
-      "text": "on.inputs.policy` carries `policyVersion`, `policyHash`, `mode`, and per-rule `{ id, result, reason }`. Bounded `candidates` and `cooldowns` arrays to 50 entries each. |",
-      "sha256": "c277c75b07f84881928cc2ee822424d34118b9a62e059487e9d0f7d8c260ec85"
-    },
-    {
-      "chunkId": "docs/v381-regression-audit.md#verification-status",
-      "path": "docs/v381-regression-audit.md",
-      "heading": "Verification Status",
-      "parentHeading": "SUB/SWITCH v3.8.1 — Regression Audit & Remediation Status",
-      "kind": "heading",
-      "text": "- New regression suite: `tests/v381_regressions.test.mjs` (6 test blocks covering items #1–#8).\n- Version bumped to `3.8.1` in `src/proxy.mjs`, `src/server.mjs`, and `package.json`.\n- Zero external npm dependencies added; single-process / zero-DB / zero-telemetry constraints preserved.\n- Pending: run `node --test` on CT 410, restart `subswitch.service`, and push `v3.8.1` to Forgejo staging.",
-      "sha256": "02c93f1ac608fe291af49ab5c3e72bf9e0ed0ae79c0ce3dd8c53ece578136b03"
+      "text": "**Date:** 2026-12-27  \n**Baseline:** `v3.8.0` (`760d691` on Forgejo) → **Patch:** `v3.8.1`  \n**Verification:** Initial v3.8.1 hardening passed **`219/219`** on CT 410 (`Node v20.19.2`, `duration_ms: 28140.663`); final A/B/C/D follow-up fixes are applied locally and ready for final CT 410 `node --test` rerun and Forgejo tag.  \n**Constraints Preserved:** Zero external npm dependencies, single process, zero DB, zero telemetry SDK, full offline replayability via `decision.inputs`.\n\n---",
+      "sha256": "40cd9fe5ca886b659f2a4eeb5b51290f60a49261a8a1ada92854be263d84a3ba"
     },
     {
       "chunkId": "examples/chat-cloud-plus-ollama.json#chat-cloud-plus-ollama-json",

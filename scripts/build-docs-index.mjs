@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 const MIN_CHUNK_CHARS = 80;
 const MAX_CHUNK_CHARS = 2000;
 const FORBIDDEN_PREFIXES = ['data/', '.env', '.git/'];
+const EXCLUDED_FILES = new Set(['docs/launch-article-1.md']);
 const SECRET_RE = /\b(sk-[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-or-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|cf-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{16,})/g;
 const ALLOWLIST_PATTERNS = [/example/i, /placeholder/i, /your[_-]?key/i, /dummy/i, /redacted/i, /synthetic/i];
 
@@ -68,6 +69,7 @@ function collectFilesRecursive(baseDir, ext, rootDir, out = []) {
       if (entry.name === 'data' || entry.name === '.git' || entry.name === 'node_modules') continue;
       collectFilesRecursive(full, ext, rootDir, out);
     } else if (entry.isFile() && entry.name.endsWith(ext)) {
+      if (EXCLUDED_FILES.has(rel)) continue;
       assertNotExcluded(rel);
       out.push(rel);
     }

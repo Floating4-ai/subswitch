@@ -5345,7 +5345,8 @@ export function createSwitchProxy({
       return;
     }
     if (req.method === 'GET' && urlPath === '/api/audit/verify') {
-      const result = auditFilePath ? verifyAuditLogFile(auditFilePath) : { ...auditLog.verifyChain(), exitCode: auditLog.verifyChain().ok ? 0 : 1, count: auditLog.list().length };
+      const chain = auditFilePath ? null : auditLog.verifyChain();
+      const result = auditFilePath ? verifyAuditLogFile(auditFilePath) : { ...chain, exitCode: chain.ok ? 0 : 1, count: auditLog.getEntries().length };
       res.writeHead(result.ok ? 200 : (result.exitCode === 1 ? 409 : 500), { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(result));
       return;
