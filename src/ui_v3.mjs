@@ -1684,11 +1684,20 @@ export const V3_SCRIPT = `
     return '<span class="v3-prov-tag v3-prov-docs">Grounded docs</span>';
   }
 
+  function v3LiveStripText(strip) {
+    if (!strip || typeof strip !== 'object') return String(strip || '');
+    const cooling = Number(strip.coolingCount || 0);
+    const errors = Number(strip.recentErrorCount || 0);
+    const last = errors && Array.isArray(strip.recentErrors) && strip.recentErrors[0] ? String(strip.recentErrors[0].compact || '') : '';
+    return 'Right now: ' + (cooling === 0 ? 'no models' : cooling + (cooling === 1 ? ' model' : ' models')) + ' cooling down. '
+      + (last ? 'Latest error: ' + last : 'No recent errors.');
+  }
+
   function v3RenderTurnHtml(turn) {
     const prov = turn.provenance || (turn.status === 'live_state' ? 'live_state' : 'docs');
     let bodyHtml = '';
     if (turn.liveStateStrip) {
-      bodyHtml += '<div class="v3-live-strip">' + escHtml(turn.liveStateStrip) + '</div>';
+      bodyHtml += '<div class="v3-live-strip">' + escHtml(v3LiveStripText(turn.liveStateStrip)) + '</div>';
     }
     if (turn.summary && typeof turn.summary === 'object') {
       const s = turn.summary;
@@ -1734,6 +1743,8 @@ export const V3_SCRIPT = `
     v3PopoutThread = [];
     v3PopoutSlots = {};
     v3SavePopoutState();
+    const inp = document.getElementById('v3-popout-input');
+    if (inp) { inp.value = ''; inp.focus(); }
     const sEl = document.getElementById('v3-popout-status');
     const oEl = document.getElementById('v3-popout-output');
     const cEl = document.getElementById('v3-popout-citations');
@@ -1748,6 +1759,14 @@ export const V3_SCRIPT = `
     const label = String(text || '').trim();
     if (label === 'Open troubleshooting.md') {
       v3OpenDocViewer('docs/troubleshooting.md', '');
+      return;
+    }
+    if (label === 'Suggest config patch') {
+      const last = v3PopoutThread[v3PopoutThread.length - 1];
+      const target = document.getElementById('v3-assistant-input');
+      v3CloseAssistantPopout();
+      v3GoToAssistant();
+      if (target && last && last.q) target.value = last.q;
       return;
     }
     const inp = document.getElementById('v3-popout-input');
@@ -1929,6 +1948,12 @@ export const V3_SCRIPT = `
       const data = await r.json();
       if (!r.ok) {
         v3SetAssistantState('Error: ' + (data.error || r.status), '', [], '', false, false, '');
+        return;
+      }
+      if (data.status === 'live_state') {
+        const rows = (Array.isArray(data.rows) ? data.rows : []).map((row) => '- ' + (row.compact || [row.statusCode || '', row.lane || '', row.model || ''].filter(Boolean).join(' · ')));
+        const text = data.answer || ('Total errors: ' + Number(data.summary?.total || 0));
+        v3SetAssistantState('Live state (0 LLM tokens)', [text].concat(data.answer ? [] : rows).join('\\n'), [], '', false, true, '');
         return;
       }
       if (data.degraded === 'search_only' || data.status === 'search_only') {

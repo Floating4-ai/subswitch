@@ -2,6 +2,16 @@
 
 All notable changes to **SUB/SWITCH** are documented here.
 
+## [4.2.2] — 2026-12-29
+
+### Fixed
+- The Assistant chat showed `[object Object]` above some answers. It now shows cooldowns and the latest error.
+- **Clear chat** also empties the question box.
+- A request to change a lane that does not exist gets the list of your lanes, not general advice.
+- When the model of the Assistant does not answer, one fitting FAQ entry is shown when there is one, not a list of search results.
+- The **Suggest config patch** button in the chat opens Suggest Config with your last question. Before, it sent the words on the button as a question.
+- Live answers under System no longer say "Citations unverified".
+
 ## [4.2.1] — 2026-12-29
 
 ### Fixed

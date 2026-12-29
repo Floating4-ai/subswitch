@@ -62,6 +62,7 @@ import {
   getAdmissionStats,
   searchDocsTool,
   classifyOperatorQuery,
+  CHANGE_REQUEST_RE,
 } from './assistant_state.mjs';
 import { buildLiveAnswer } from './assistant_live.mjs';
 import { closestFaq, faqText, matchFaq, rankFaq, relatedFaq } from './faq_match.mjs';
@@ -83,7 +84,7 @@ import {
   createChatToResponsesStreamTranslator,
 } from './responses_ir.mjs';
 
-const APP_VERSION = '4.2.1';
+const APP_VERSION = '4.2.2';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -6051,7 +6052,7 @@ export function createSwitchProxy({
         res.end(JSON.stringify({ error: 'docs_index_missing' }));
         return;
       }
-      const isTroubleshootQuery = /\b(503|502|504|429|404|401|cooldown|cooling|timeout|rate limit|error|errors|failing)\b/i.test(q);
+      const isTroubleshootQuery = /\b(503|502|504|429|404|401|cooldown|cooling|timeout|rate limit|error|errors|failing)\b/i.test(q) && !CHANGE_REQUEST_RE.test(q);
       let liveStateStrip = null;
       const liveStateReceipts = [];
       if (isTroubleshootQuery) {
@@ -6088,7 +6089,26 @@ export function createSwitchProxy({
         '',
         { matchedBy: MATCHED_BY.LANE_PATH || 'lane_path', client: 'assistant' },
       );
+      // Without an answer from the model, one fitting FAQ entry helps more than a list of search results.
+      const faqWithoutModel = () => {
+        // Lane names and values are not in the FAQ, so they only get in the way of a match.
+        const topic = CHANGE_REQUEST_RE.test(q)
+          ? knownLaneIds.reduce((t, id) => t.split(new RegExp(`(?<![\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i')).join(' '), q).replace(/\bto \d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)?(?!\w)/gi, ' ')
+          : q;
+        const near = closestFaq(idx, topic);
+        if (!near) return false;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ...shapeAskResponse({ answerText: `The model of the Assistant did not answer, so this is the closest entry in the documentation: **${near.heading.replace(/[*\[\]]/g, '')}**\n\n${faqText(near)} [${near.chunkId}]`, chunks: [near], index: idx, decision: { source: 'faq_closest', chunkId: near.chunkId, status: laneRes?.status || 0 } }),
+          provenance: liveStateStrip ? 'hybrid' : 'docs',
+          liveStateStrip,
+          liveStateReceipts,
+          followUpChips: docFollowUps,
+        }));
+        return true;
+      };
       if (!laneRes || (laneRes.status && laneRes.status >= 400)) {
+        if (faqWithoutModel()) return;
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           ...shapeAskResponse({
@@ -6125,6 +6145,7 @@ export function createSwitchProxy({
         parseReason = `parse_error:${err?.message || 'unknown'}`;
       }
       if (!answerText) {
+        if (faqWithoutModel()) return;
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           ...shapeAskResponse({

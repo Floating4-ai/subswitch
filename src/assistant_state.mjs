@@ -285,6 +285,8 @@ export function searchDocsTool({ index, query, k = 4 } = {}) {
 }
 
 const HOW_TO_RE = /^(?:so |ok |okay |but |and |hi |hey |please )*(?:how (?:do|does|did|can|should|would|to|is|long|often)\b|why\b|where\b|when\b|what (?:does|do|happens|if|kind|should|causes?)\b|(?:can|could|does|do|should|is there|are there any (?:buttons?|settings?|ways?)|explain|tell me|describe)\b)/;
+/** "Change the timeout of ..." asks for a change, not for the current state. */
+export const CHANGE_REQUEST_RE = /^\W*(?:(?:please|can you|could you|i want to|id like to) )*(?:change|set|raise|lower|increase|decrease|reduce|disable|enable|rename|delete)\b/i;
 const NOW_RE = /\b(right now|currently|at the moment|now|today|yesterday|last|latest|recent(?:ly)?|past|active|so far|happening)\b/;
 const IDENTIFIER_RE = /\b[a-z]{2,}[0-9]*(?:[A-Z][a-z0-9]+)+\b|\b[A-Z]{3,}(?:_[A-Z]+)+\b|x-switch-|--[a-z]/;
 const NOT_A_LANE = new Set(['a', 'all', 'any', 'and', 'the', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'each', 'every', 'which', 'what', 'same', 'other', 'another', 'one', 'by', 'per', 'default', 'in', 'on', 'for', 'of', 'to', 'is', 'are', 'has', 'have', 'with', 'from', 'second', 'first', 'new', 'per', 'wrong', 'right', 'whole', 'entire', 'or', 'how', 'many', 'last', 'route', 'show', 'me', 'does', 'do', 'mean', 'down', 'there', 'when', 'if', 'then', 'using', 'per-lane']);
@@ -359,6 +361,12 @@ export function classifyOperatorQuery(query, slots = {}, knownLaneIds = [], know
   };
   const hasScope = Object.keys(scope).length > 0;
   const laneOrAsk = (plan) => (unknownLane ? { tool: 'unknown_lane', args: { name: unknownLane } } : plan);
+
+  // A change to a lane that does not exist. "Set up a new lane" is not one, so "the", "my" or "lane <name>" is needed.
+  if (!lane && CHANGE_REQUEST_RE.test(lower)) {
+    const m = lower.match(/\b(?:the|my) ["“]?([a-z0-9][a-z0-9_-]{1,39})["”]? (?:lane|channel)\b/) || lower.match(/\b(?:of|on|for|in) (?:the )?(?:lane|channel) ["“]?([a-z0-9][a-z0-9_-]{1,39})/);
+    if (m && !NOT_A_LANE.has(m[1])) return { tool: 'unknown_lane', args: { name: m[1] } };
+  }
 
   if (words <= 8 && /\b(what|how) about the other (one|lane)\b|^the other one\W*$/.test(lower)) return { tool: 'clarify_lane', args: {} };
 
