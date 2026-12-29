@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyUpstreamError, ERROR_CLASSES } from '../src/errors.mjs';
+import { classifyUpstreamError, ERROR_CLASSES, extractErrorCode, formatErrorDetail } from '../src/errors.mjs';
 
 test('classifies HTTP 429 as RATE_LIMIT with cooldown and failover', () => {
   const res = classifyUpstreamError({ status: 429, bodyText: '{"error":{"message":"Too many requests"}}' });
@@ -179,4 +179,39 @@ test('truncated JSON preserves status fallbacks and explicit refusal signals', (
     assert.equal(result.errorClass, expected, message);
     assert.equal(result.shouldFailover, failover, message);
   }
+});
+
+test('extractErrorCode and formatErrorDetail handle direct, nested, AggregateError, circular, and plain errors', () => {
+  const direct = Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' });
+  assert.equal(extractErrorCode(direct), 'ECONNREFUSED');
+  assert.equal(formatErrorDetail(direct), 'connect failed [ECONNREFUSED]');
+
+  const oneHop = new Error('fetch failed', { cause: Object.assign(new Error('dns'), { code: 'ENOTFOUND' }) });
+  assert.equal(extractErrorCode(oneHop), 'ENOTFOUND');
+  assert.equal(formatErrorDetail(oneHop), 'fetch failed [ENOTFOUND]');
+
+  const twoHop = new Error('fetch failed', {
+    cause: new Error('socket', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) }),
+  });
+  assert.equal(extractErrorCode(twoHop), 'ECONNRESET');
+  assert.equal(formatErrorDetail(twoHop), 'fetch failed [ECONNRESET]');
+
+  const agg = new AggregateError([
+    Object.assign(new Error('v4'), { code: 'ECONNREFUSED' }),
+    Object.assign(new Error('v6'), { code: 'ENETUNREACH' }),
+  ], 'multiple errors');
+  assert.equal(extractErrorCode(new Error('fetch failed', { cause: agg })), 'ECONNREFUSED');
+  assert.equal(formatErrorDetail(new Error('fetch failed', { cause: agg })), 'fetch failed [ECONNREFUSED]');
+
+  const circ = new Error('loop');
+  circ.cause = circ;
+  assert.equal(extractErrorCode(circ), null);
+  assert.equal(formatErrorDetail(circ), 'loop');
+
+  const plain = new Error('fetch failed');
+  assert.equal(extractErrorCode(plain), null);
+  assert.equal(formatErrorDetail(plain), 'fetch failed');
+
+  const alreadyIncluded = Object.assign(new Error('getaddrinfo ENOTFOUND host.local'), { code: 'ENOTFOUND' });
+  assert.equal(formatErrorDetail(alreadyIncluded), 'getaddrinfo ENOTFOUND host.local');
 });

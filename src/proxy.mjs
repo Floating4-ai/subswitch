@@ -23,7 +23,7 @@ import {
 } from './config.mjs';
 export { deriveCredentialId, safeCredentialId, sanitizeAffinityKey };
 import { LANE_TEMPLATES } from './templates.mjs';
-import { classifyUpstreamError, ERROR_CLASSES } from './errors.mjs';
+import { classifyUpstreamError, ERROR_CLASSES, extractErrorCode, formatErrorDetail } from './errors.mjs';
 import { resolveRoute, inspectRequestCapabilities, MATCHED_BY } from './router.mjs';
 import { validateConfig } from './validate.mjs';
 import { createIdempotencyLedger, deriveAuthIdentity } from './idempotency.mjs';
@@ -2731,8 +2731,10 @@ export function createSwitchProxy({
             idempotencyLedger.update(meta.idempotencyKey, { transportState: 'sent', inferenceState: 'unknown' });
             const ms = now() - attemptStarted;
             const cls = classifyUpstreamError({ status: 0, error: err });
+            const errCode = extractErrorCode(err);
+            const errDetail = formatErrorDetail(err);
             recordModelError(lane.id, credTarget.model);
-            recordEvent('error', `[${laneTag}] ${cls.errorClass} on ${credTarget.model} (${ms}ms) with Idempotency-Key -> state UNKNOWN, not retrying: ${err.message}`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, requestId, errorClass: cls.errorClass });
+            recordEvent('error', `[${laneTag}] ${cls.errorClass} on ${credTarget.model} (${ms}ms) with Idempotency-Key -> state UNKNOWN, not retrying: ${errDetail}`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, requestId, errorClass: cls.errorClass, ...(errCode ? { errorCode: errCode } : {}) });
             return {
               status: 502,
               headers: {
@@ -2744,11 +2746,13 @@ export function createSwitchProxy({
                 'x-switch-degraded': 'true',
                 'x-switch-degraded-reason': 'idempotency_state_unknown',
               },
-              body: JSON.stringify({ error: { message: `Upstream connection failed after send; inferenceState is unknown (${err.message})`, type: 'upstream_state_unknown', request_id: requestId, transportState: 'sent', inferenceState: 'unknown' } }),
+              body: JSON.stringify({ error: { message: `Upstream connection failed after send; inferenceState is unknown (${errDetail})`, type: 'upstream_state_unknown', request_id: requestId, transportState: 'sent', inferenceState: 'unknown' } }),
               sse: false,
             };
           }
           const cls = classifyUpstreamError({ status: 0, error: err });
+          const errCode = extractErrorCode(err);
+          const errDetail = formatErrorDetail(err);
           lastDegradedReason = cls.reason;
           const ms = now() - attemptStarted;
           const netFailCost = targetCost && targetCost.known ? Number(targetCost.estimatedCost) || 0 : 0;
@@ -2756,9 +2760,9 @@ export function createSwitchProxy({
           attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: 0, errorClass: cls.errorClass, latencyMs: ms, cooldownTriggered: false, estimatedCost: netFailCost });
           recordModelError(lane.id, credTarget.model);
           skippedReasons.push(`${credTarget.model}: ${cls.reason}`);
-          recordEvent('error', `[${laneTag}] ${cls.errorClass} on ${credTarget.model} (${ms}ms): ${err.message}`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, requestId, errorClass: cls.errorClass });
+          recordEvent('error', `[${laneTag}] ${cls.errorClass} on ${credTarget.model} (${ms}ms): ${errDetail}`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, requestId, errorClass: cls.errorClass, ...(errCode ? { errorCode: errCode } : {}) });
           lastErrorStatus = 502;
-          lastErrorBody = JSON.stringify({ error: { message: `Upstream error (${credTarget.model}): ${err.message}` } });
+          lastErrorBody = JSON.stringify({ error: { message: `Upstream error (${credTarget.model}): ${errDetail}` } });
           break;
         }
         clearTimeout(timer);
@@ -4843,7 +4847,7 @@ export function createSwitchProxy({
         results.push({ model: target.model, status: up.status, ok: up.ok, ms, body: truncateText(up.ok ? sanitizeJsonResponse(raw, { doStripThought: true }) : raw, 4000) });
         recordEvent(up.ok ? 'request' : 'error', `[${lane.label}] Diagnostic (${preset.label}) on ${target.model}: HTTP ${up.status} in ${ms}ms`, { model: target.model, status: up.status, lane: lane.id });
       } catch (err) {
-        results.push({ model: target.model, status: 0, ok: false, ms: now() - started, body: err.message });
+        results.push({ model: target.model, status: 0, ok: false, ms: now() - started, body: formatErrorDetail(err) });
       }
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -5126,7 +5130,7 @@ export function createSwitchProxy({
         res.end(upText);
       } catch (err) {
         res.writeHead(502, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: `Images passthrough failed: ${err.message}` } }));
+        res.end(JSON.stringify({ error: { message: `Images passthrough failed: ${formatErrorDetail(err)}` } }));
       }
       return;
     }

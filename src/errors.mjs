@@ -223,3 +223,58 @@ export function classifyUpstreamError({
     reason: numStatus >= 400 ? String(numStatus) : 'invalid_request',
   };
 }
+
+/**
+ * Extract the underlying transport/runtime error code from a thrown Error,
+ * walking nested `.cause` chains and `AggregateError.errors[]` with a bounded
+ * depth and visited set to prevent infinite loops on circular references.
+ *
+ * @param {unknown} err
+ * @param {{ maxDepth?: number }} [opts]
+ * @returns {string | null}
+ */
+export function extractErrorCode(err, { maxDepth = 5 } = {}) {
+  const visited = new Set();
+  const limit = Number.isFinite(Number(maxDepth)) && Number(maxDepth) > 0 ? Math.floor(Number(maxDepth)) : 5;
+
+  function walk(node, depth) {
+    if (!node || typeof node !== 'object' || depth > limit || visited.has(node)) return null;
+    visited.add(node);
+
+    if (typeof node.code === 'string' && node.code.trim()) {
+      return node.code.trim();
+    }
+
+    if (Array.isArray(node.errors)) {
+      for (const inner of node.errors) {
+        const found = walk(inner, depth + 1);
+        if (found) return found;
+      }
+    }
+
+    if (node.cause) {
+      const found = walk(node.cause, depth + 1);
+      if (found) return found;
+    }
+
+    return null;
+  }
+
+  return walk(err, 0);
+}
+
+/**
+ * Format an Error message with its extracted cause code appended as `[CODE]`
+ * only when a code is present and not already included in the message.
+ * Never exposes stack traces, credentials, or raw socket objects.
+ *
+ * @param {unknown} err
+ * @returns {string}
+ */
+export function formatErrorDetail(err) {
+  const msg = String(err?.message ?? err ?? 'Unknown error').trim() || 'Unknown error';
+  const code = extractErrorCode(err);
+  if (!code) return msg;
+  if (msg.includes(code)) return msg;
+  return `${msg} [${code}]`;
+}
