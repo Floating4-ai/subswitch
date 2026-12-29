@@ -215,3 +215,18 @@ test('extractErrorCode and formatErrorDetail handle direct, nested, AggregateErr
   const alreadyIncluded = Object.assign(new Error('getaddrinfo ENOTFOUND host.local'), { code: 'ENOTFOUND' });
   assert.equal(formatErrorDetail(alreadyIncluded), 'getaddrinfo ENOTFOUND host.local');
 });
+
+test('classifyUpstreamError labels nested timeout cause codes as timeout', () => {
+  const connectTimeout = new Error('fetch failed', {
+    cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+  });
+  const res = classifyUpstreamError({ status: 0, error: connectTimeout });
+  assert.equal(res.errorClass, ERROR_CLASSES.TRANSIENT_UPSTREAM);
+  assert.equal(res.reason, 'timeout');
+  assert.equal(res.shouldFailover, true);
+
+  const plainNetErr = new Error('fetch failed', {
+    cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }),
+  });
+  assert.equal(classifyUpstreamError({ status: 0, error: plainNetErr }).reason, 'network_error');
+});

@@ -2757,7 +2757,7 @@ export function createSwitchProxy({
           const ms = now() - attemptStarted;
           const netFailCost = targetCost && targetCost.known ? Number(targetCost.estimatedCost) || 0 : 0;
           chainAttemptCosts.push({ provider: credTarget.provider, model: credTarget.model, usd: netFailCost });
-          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: 0, errorClass: cls.errorClass, latencyMs: ms, cooldownTriggered: false, estimatedCost: netFailCost });
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: 0, errorClass: cls.errorClass, ...(errCode ? { errorCode: errCode } : {}), latencyMs: ms, cooldownTriggered: false, estimatedCost: netFailCost });
           recordModelError(lane.id, credTarget.model);
           skippedReasons.push(`${credTarget.model}: ${cls.reason}`);
           recordEvent('error', `[${laneTag}] ${cls.errorClass} on ${credTarget.model} (${ms}ms): ${errDetail}`, { model: credTarget.model, credentialId: cred.id, ms, lane: lane.id, requestId, errorClass: cls.errorClass, ...(errCode ? { errorCode: errCode } : {}) });
@@ -4349,11 +4349,12 @@ export function createSwitchProxy({
         if (sseBuffer) emitLine(sseBuffer);
         flushHeadersAndPending();
       } catch (err) {
-        const errMsg = err?.message || 'Upstream stream interrupted';
+        const errCode = extractErrorCode(err);
+        const errMsg = err?.message ? formatErrorDetail(err) : (errCode ? `Upstream stream interrupted [${errCode}]` : 'Upstream stream interrupted');
         recordModelError(lane.id, target.model);
         cooldownUntil.set(cooldownKey(target), now() + applyCooldownJitter(Math.max(5000, Math.min(30_000, Number(config.cooldown503Ms) || 30_000))));
         persistCooldowns();
-        recordEvent('error', `[${laneBase}] Stream error on ${target.model} (${headersFlushed ? 'mid-stream, terminated without [DONE]' : 'pre-commit'}): ${errMsg}`, { model: target.model, lane: lane.id, requestId, matchedBy });
+        recordEvent('error', `[${laneBase}] Stream error on ${target.model} (${headersFlushed ? 'mid-stream, terminated without [DONE]' : 'pre-commit'}): ${errMsg}`, { model: target.model, lane: lane.id, requestId, matchedBy, ...(errCode ? { errorCode: errCode } : {}) });
         if (!headersFlushed) {
           res.writeHead(502, {
             'Content-Type': 'application/json',

@@ -99,7 +99,8 @@ export function classifyUpstreamError({
   // 1. Network / connection / TTFB timeout errors
   if (numStatus === 0 || error) {
     const errMsg = String(error?.message || error?.name || text || 'network_error');
-    const isTimeout = error?.name === 'AbortError' || /timeout|timed out|etimedout/i.test(errMsg);
+    const errCode = extractErrorCode(error) || '';
+    const isTimeout = error?.name === 'AbortError' || /timeout|timed out|etimedout/i.test(errMsg) || /timeout|etimedout/i.test(errCode);
     return {
       errorClass: ERROR_CLASSES.TRANSIENT_UPSTREAM,
       shouldCooldown: false,
