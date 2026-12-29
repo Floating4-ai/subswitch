@@ -16,7 +16,7 @@ export const ERROR_CLASSES = Object.freeze({
 });
 
 const QUOTA_EXHAUSTED_RE = /\b(free_quota|plan_limit_reached|insufficient_balance|insufficient_quota|quota_exceeded)\b/i;
-const DAILY_QUOTA_RE = /\b(per\s+day|daily\s+(?:limit|quota|cap|allowance)|requests?\s+per\s+day|tokens?\s+per\s+day|rpd|tpd|day\s+quota|billing_hard_limit_reached|monthly\s+(?:limit|quota))\b|generaterequestsperday/i;
+const DAILY_QUOTA_RE = /\b(per\s+day|daily\s+(?:free\s+)?(?:limit|quota|cap|allowance|allocation)|requests?\s+per\s+day|tokens?\s+per\s+day|rpd|tpd|day\s+quota|billing_hard_limit_reached|monthly\s+(?:limit|quota))\b|generaterequestsperday/i;
 const MINUTE_QUOTA_RE = /\b(per\s+minute|per\s+second|requests?\s+per\s+minute|tokens?\s+per\s+minute|rpm|tpm)\b|generaterequestsperminute/i;
 const RATE_LIMIT_RE = /\b(resource_exhausted|rate_limit(?:_exceeded)?|rate limit|quota|too many requests)\b/i;
 const CONTEXT_LENGTH_RE = /\b(context_length_exceeded|context length|maximum context|token limit|too many tokens|prompt is too long|reduce the length|context window)\b/i;
@@ -278,4 +278,43 @@ export function formatErrorDetail(err) {
   if (!code) return msg;
   if (msg.includes(code)) return msg;
   return `${msg} [${code}]`;
+}
+
+/**
+ * Safely extract a provider's short error code from an HTTP error response body
+ * (e.g. Cloudflare `errors[0].code` like `3036`/`3040`, OpenAI/Groq `error.code`,
+ * or Gemini `error.status`).
+ *
+ * Never returns message text, account IDs, or arbitrary free-form strings.
+ *
+ * @param {unknown} bodyText
+ * @returns {string | null}
+ */
+export function extractUpstreamErrorCode(bodyText) {
+  if (!bodyText || typeof bodyText !== 'string') return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return null;
+  }
+  const sanitize = (val) => {
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+    if (typeof val === 'string') {
+      const s = val.trim();
+      if (s && s.length <= 64 && /^[A-Za-z0-9._:-]+$/.test(s)) return s;
+    }
+    return null;
+  };
+  const cfCode = Array.isArray(parsed?.errors) ? sanitize(parsed.errors[0]?.code) : null;
+  if (cfCode) return cfCode;
+  const err = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+  if (!err || typeof err !== 'object') return null;
+  const code = sanitize(err.code);
+  if (code && !/^[1-5]\d\d$/.test(code)) return code;
+  const status = sanitize(err.status);
+  if (status) return status;
+  const type = sanitize(err.type);
+  if (type) return type;
+  return code;
 }

@@ -23,7 +23,7 @@ import {
 } from './config.mjs';
 export { deriveCredentialId, safeCredentialId, sanitizeAffinityKey };
 import { LANE_TEMPLATES } from './templates.mjs';
-import { classifyUpstreamError, ERROR_CLASSES, extractErrorCode, formatErrorDetail } from './errors.mjs';
+import { classifyUpstreamError, ERROR_CLASSES, extractErrorCode, extractUpstreamErrorCode, formatErrorDetail } from './errors.mjs';
 import { resolveRoute, inspectRequestCapabilities, MATCHED_BY } from './router.mjs';
 import { validateConfig } from './validate.mjs';
 import { createIdempotencyLedger, deriveAuthIdentity } from './idempotency.mjs';
@@ -3293,16 +3293,18 @@ export function createSwitchProxy({
           credentialLastFailed.set(credKey, hitAt);
           const promoted = maybePromoteAggregateCooldown(credTarget, hitAt);
           persistCooldowns();
+          const providerErrorCode = extractUpstreamErrorCode(errorText);
           const rlFailCost = targetCost && targetCost.known ? Number(targetCost.estimatedCost) || 0 : 0;
           chainAttemptCosts.push({ provider: credTarget.provider, model: credTarget.model, usd: rlFailCost });
-          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, quotaWindow: cls.quotaWindow, latencyMs: attemptMs, cooldownTriggered: true, estimatedCost: rlFailCost });
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, ...(providerErrorCode ? { errorCode: providerErrorCode } : {}), quotaWindow: cls.quotaWindow, latencyMs: attemptMs, cooldownTriggered: true, estimatedCost: rlFailCost });
           const durLabel = formatDurationSeconds(retryMs / 1000);
           const windowNote = isQuota
             ? (cls.quotaWindow === 'daily' ? 'daily quota reset' : 'quota exhausted')
             : (cls.quotaWindow === 'minute' ? 'per-minute rate limit' : 'rate limit');
+          const codeNote = providerErrorCode ? `, code=${providerErrorCode}` : '';
           const label = isQuota ? 'Quota exhausted' : 'Rate limit';
-          skippedReasons.push(`${credTarget.model}[${cred.id}]: ${upstreamRes.status} (${durLabel}, ${windowNote})`);
-          recordEvent('rate_limit', `[${laneTag}] ${label} (${upstreamRes.status}, ${windowNote}) on ${credTarget.model} [${cred.id}] → cooldown ${durLabel}${promoted ? ' (all creds cooling)' : ''}`, { model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, lane: lane.id, ...(clientLabel ? { client: clientLabel } : {}), requestId, errorClass: cls.errorClass, quotaWindow: cls.quotaWindow });
+          skippedReasons.push(`${credTarget.model}[${cred.id}]: ${upstreamRes.status} (${durLabel}, ${windowNote}${codeNote})`);
+          recordEvent('rate_limit', `[${laneTag}] ${label} (${upstreamRes.status}, ${windowNote}${codeNote}) on ${credTarget.model} [${cred.id}] → cooldown ${durLabel}${promoted ? ' (all creds cooling)' : ''}`, { model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, lane: lane.id, ...(clientLabel ? { client: clientLabel } : {}), requestId, errorClass: cls.errorClass, ...(providerErrorCode ? { errorCode: providerErrorCode } : {}), quotaWindow: cls.quotaWindow });
           void maybeTriggerAsyncJudge(lane, credTarget, retryMs, hitAt, requestId);
           if (cIdx < activeCreds.usable.length - 1) continue;
           break;

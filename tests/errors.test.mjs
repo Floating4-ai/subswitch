@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyUpstreamError, ERROR_CLASSES, extractErrorCode, formatErrorDetail } from '../src/errors.mjs';
+import { classifyUpstreamError, ERROR_CLASSES, extractErrorCode, extractUpstreamErrorCode, formatErrorDetail } from '../src/errors.mjs';
 
 test('classifies HTTP 429 as RATE_LIMIT with cooldown and failover', () => {
   const res = classifyUpstreamError({ status: 429, bodyText: '{"error":{"message":"Too many requests"}}' });
@@ -229,4 +229,24 @@ test('classifyUpstreamError labels nested timeout cause codes as timeout', () =>
     cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }),
   });
   assert.equal(classifyUpstreamError({ status: 0, error: plainNetErr }).reason, 'network_error');
+});
+
+test('Cloudflare daily free allocation is a daily quota; out of capacity stays a rate limit', () => {
+  const body = (code, message) => JSON.stringify({ errors: [{ code, message }], success: false });
+  const daily = classifyUpstreamError({ status: 429, bodyText: body(3036, 'You have used up your daily free allocation of 10,000 neurons.') });
+  assert.equal(daily.errorClass, ERROR_CLASSES.QUOTA_EXHAUSTED);
+  assert.equal(daily.quotaWindow, 'daily');
+  assert.equal(daily.reason, 'daily_quota_exhausted');
+  const busy = classifyUpstreamError({ status: 429, bodyText: body(3040, 'Capacity temporarily exceeded, please try again.') });
+  assert.equal(busy.errorClass, ERROR_CLASSES.RATE_LIMIT);
+});
+
+test('extractUpstreamErrorCode extracts safe provider codes without leaking messages', () => {
+  assert.equal(extractUpstreamErrorCode(JSON.stringify({ errors: [{ code: 3036, message: 'Account 123456 used up daily free allocation' }], success: false })), '3036');
+  assert.equal(extractUpstreamErrorCode(JSON.stringify({ errors: [{ code: 3040, message: 'Capacity exceeded' }], success: false })), '3040');
+  assert.equal(extractUpstreamErrorCode(JSON.stringify({ error: { code: 'rate_limit_exceeded', type: 'tokens', message: 'secret detail' } })), 'rate_limit_exceeded');
+  assert.equal(extractUpstreamErrorCode(JSON.stringify([{ error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' } }])), 'RESOURCE_EXHAUSTED');
+  assert.equal(extractUpstreamErrorCode(JSON.stringify({ error: { code: 'bad code with spaces / account 999' } })), null);
+  assert.equal(extractUpstreamErrorCode('not json'), null);
+  assert.equal(extractUpstreamErrorCode(''), null);
 });
