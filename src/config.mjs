@@ -645,6 +645,7 @@ export function normalizeConfig(raw = {}) {
       ? Math.min(MAX_QUOTA_COOLDOWN_TTL_MS, Math.round(Number(raw.maxQuotaCooldownMs)))
       : MAX_QUOTA_COOLDOWN_TTL_MS,
     alignDailyQuotaToUtcReset: Boolean(raw.alignDailyQuotaToUtcReset),
+    countDailyQuotaAsStress: Boolean(raw.countDailyQuotaAsStress),
     cooldownOn503: raw.cooldownOn503 !== false,
     cooldown503Ms: Number.isFinite(Number(raw.cooldown503Ms)) && Number(raw.cooldown503Ms) >= 1000
       ? Math.min(3_600_000, Math.round(Number(raw.cooldown503Ms)))
@@ -693,6 +694,7 @@ export function buildDefaultConfig() {
     schemaVersion: 2,
     defaultCooldownMs: 60_000,
     cooldownOn503: true,
+    countDailyQuotaAsStress: false,
     cooldown503Ms: 30_000,
     maxEvents: 80,
     providers: BUILTIN_PROVIDERS,

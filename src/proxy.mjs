@@ -976,6 +976,7 @@ export function createSwitchProxy({
   const judgePenalties = new Map();
   const cooldownHistory = new Map();
   const stressRoundRobinLanes = new Set();
+  const dailyQuotaCooldownKeys = new Set();
   const rrCursors = new Map();
   const laneStats = new Map();
   const laneModelStats = new Map();
@@ -1039,6 +1040,48 @@ export function createSwitchProxy({
     const cur = promCostUsd.get(key) || { route: route || 'unknown', provider: provider || 'unknown', usd: 0 };
     cur.usd += val;
     promCostUsd.set(key, cur);
+  }
+  function adjustPromCostDelta(route, provider, delta) {
+    const val = Number(delta);
+    if (!Number.isFinite(val) || val === 0) return;
+    const key = JSON.stringify([route || 'unknown', provider || 'unknown']);
+    const cur = promCostUsd.get(key) || { route: route || 'unknown', provider: provider || 'unknown', usd: 0 };
+    cur.usd = Math.max(0, cur.usd + val);
+    promCostUsd.set(key, cur);
+  }
+  function adjustPromAttemptCostDelta(route, provider, model, outcome, delta) {
+    const val = Number(delta);
+    if (!Number.isFinite(val) || val === 0) return;
+    const key = JSON.stringify([route || 'unknown', provider || 'unknown', model || 'unknown', outcome || 'success']);
+    const cur = promAttemptCost.get(key) || { route: route || 'unknown', provider: provider || 'unknown', model: model || 'unknown', outcome: outcome || 'success', usd: 0 };
+    cur.usd = Math.max(0, cur.usd + val);
+    promAttemptCost.set(key, cur);
+  }
+  function reconcileActualCost(lane, target, promptTokens, completionTokens, costInfo, ev) {
+    if (!target || !lane) return;
+    const actual = estimateTargetCost(target, lane, promptTokens, completionTokens);
+    if (!actual || !actual.known) return;
+    const actualWinCost = Number(actual.estimatedCost) || 0;
+    const prevWinCost = Number(costInfo?.winCost) || 0;
+    const delta = actualWinCost - prevWinCost;
+    if (delta !== 0) {
+      adjustPromCostDelta(lane.id, target.provider, delta);
+      adjustPromAttemptCostDelta(lane.id, target.provider, target.model, 'success', delta);
+      const ls = getLaneStats(lane.id);
+      ls.attemptCostUsdTotal = Math.max(0, ls.attemptCostUsdTotal + delta);
+      ls.costPerSuccessUsd = ls.successfulRequests > 0 ? ls.attemptCostUsdTotal / ls.successfulRequests : 0;
+    }
+    if (costInfo) costInfo.winCost = actualWinCost;
+    if (ev) {
+      const abandonedCost = Number(costInfo?.abandonedCost) || 0;
+      const chainTotalCost = actualWinCost + abandonedCost;
+      ev.costBreakdown = {
+        attemptCostUsd: Number(actualWinCost.toFixed(6)),
+        chainTotalCostUsd: Number(chainTotalCost.toFixed(6)),
+        abandonedCostUsd: Number(abandonedCost.toFixed(6)),
+        basis: 'actual',
+      };
+    }
   }
   function pushRingSample(arr, valueSec) {
     const v = Number(valueSec);
@@ -1756,7 +1799,12 @@ export function createSwitchProxy({
       }
     }
     const targets = resolveLaneTargets(lane).filter((t) => !bypassedModels.has(t.model));
-    const anyCooling = targets.some((t) => (cooldownUntil.get(cooldownKey(t)) || 0) > currentTime);
+    const anyCooling = targets.some((t) => {
+      const k = cooldownKey(t);
+      if ((cooldownUntil.get(k) || 0) <= currentTime) return false;
+      if (!config.countDailyQuotaAsStress && dailyQuotaCooldownKeys.has(k)) return false;
+      return true;
+    });
     if (targets.length > 0 && !anyCooling && (stressRoundRobinLanes.has(lane.id) || judgePenalties.size > 0)) {
       stressRoundRobinLanes.delete(lane.id);
       rrCursors.delete(lane.id);
@@ -1787,8 +1835,10 @@ export function createSwitchProxy({
     let coolingCount = 0;
     let hasLong = false;
     for (const t of active) {
-      const until = cooldownUntil.get(cooldownKey(t)) || 0;
+      const k = cooldownKey(t);
+      const until = cooldownUntil.get(k) || 0;
       if (until > currentTime) {
+        if (!config.countDailyQuotaAsStress && dailyQuotaCooldownKeys.has(k)) continue;
         coolingCount += 1;
         if (until - currentTime >= 300_000) hasLong = true;
       }
@@ -1899,6 +1949,7 @@ export function createSwitchProxy({
       if (until <= currentTime) {
         if (until > 0) {
           cooldownUntil.delete(key);
+          dailyQuotaCooldownKeys.delete(key);
           expiredAny = true;
           recordEvent('recovery', `[${lane.label}] Cooldown expired for ${t.model}; restored to queue`, { model: t.model, lane: lane.id });
         }
@@ -2007,8 +2058,16 @@ export function createSwitchProxy({
       cooldownHistory.set(cooledTarget.model, hits);
 
       const laneTargets = resolveLaneTargets(lane);
-      const coolingCount = laneTargets.filter((t) => !bypassedModels.has(t.model) && (cooldownUntil.get(cooldownKey(t)) || 0) > currentTime).length;
-      if (retryMs < 300_000 && coolingCount < 2 && hits.length < 2) return;
+      const coolingCount = laneTargets.filter((t) => {
+        if (bypassedModels.has(t.model)) return false;
+        const k = cooldownKey(t);
+        if ((cooldownUntil.get(k) || 0) <= currentTime) return false;
+        if (!config.countDailyQuotaAsStress && dailyQuotaCooldownKeys.has(k)) return false;
+        return true;
+      }).length;
+      const cooledIsDaily = dailyQuotaCooldownKeys.has(cooldownKey(cooledTarget));
+      const effectiveRetryMs = (!config.countDailyQuotaAsStress && cooledIsDaily) ? 0 : retryMs;
+      if (effectiveRetryMs < 300_000 && coolingCount < 2 && hits.length < 2) return;
 
       if (lane.strategy === 'auto' && !stressRoundRobinLanes.has(lane.id)) {
         stressRoundRobinLanes.add(lane.id);
@@ -2938,6 +2997,8 @@ export function createSwitchProxy({
               };
             }
           }
+          dailyQuotaCooldownKeys.delete(credKey);
+          dailyQuotaCooldownKeys.delete(cooldownKey(credTarget));
           if (cooldownUntil.delete(credKey) || cooldownUntil.delete(cooldownKey(credTarget))) {
             persistCooldowns();
           }
@@ -2963,7 +3024,9 @@ export function createSwitchProxy({
             attemptCostUsd: Number(winCost.toFixed(6)),
             chainTotalCostUsd: Number(chainTotalCost.toFixed(6)),
             abandonedCostUsd: Number(abandonedCost.toFixed(6)),
+            basis: 'estimated',
           };
+          const costInfo = { winCost, abandonedCost };
           digestState.successes += 1;
           ls.lastActiveModel = credTarget.model;
           lastActiveModel = credTarget.model;
@@ -3287,6 +3350,7 @@ export function createSwitchProxy({
             requestId,
             matchedBy,
             attempts,
+            costInfo,
           };
         }
 
@@ -3345,6 +3409,10 @@ export function createSwitchProxy({
           cooldownUntil.set(credKey, hitAt + retryMs);
           credentialLastFailed.set(credKey, hitAt);
           const promoted = maybePromoteAggregateCooldown(credTarget, hitAt);
+          if (isQuota && cls.quotaWindow === 'daily') {
+            dailyQuotaCooldownKeys.add(credKey);
+            if (promoted) dailyQuotaCooldownKeys.add(cooldownKey(credTarget));
+          }
           persistCooldowns();
           const providerErrorCode = extractUpstreamErrorCode(errorText);
           const rlFailCost = targetCost && targetCost.known ? Number(targetCost.estimatedCost) || 0 : 0;
@@ -4275,7 +4343,7 @@ export function createSwitchProxy({
       return;
     }
 
-    const { upstreamRes, target, ev, ms, requestPreview, rawPayload, matchedBy } = result;
+    const { upstreamRes, target, ev, ms, requestPreview, rawPayload, matchedBy, costInfo } = result;
     const doStripThought = lane.features?.stripThoughtTags !== false;
     const doSpokenCleanup = Boolean(lane.features?.spokenCleanup);
 
@@ -4287,6 +4355,9 @@ export function createSwitchProxy({
       let inThought = pre ? pre.inThought : false;
       let sseAcc = '';
       let sseTokens = 0;
+      let ssePromptTokens = 0;
+      let sseCompletionTokens = 0;
+      let sseUsageSeen = false;
       const toolCallAcc = createToolCallAccumulator();
       let toolCallWindowExceeded = false;
       let headersFlushed = false;
@@ -4328,6 +4399,9 @@ export function createSwitchProxy({
         if (pre.initialChunkObj?.usage) {
           const tok = extractTokens(pre.initialChunkObj);
           sseTokens += tok;
+          ssePromptTokens = Math.max(ssePromptTokens, Number(pre.initialChunkObj.usage.prompt_tokens ?? pre.initialChunkObj.usage.input_tokens ?? 0) || 0);
+          sseCompletionTokens = Math.max(sseCompletionTokens, Number(pre.initialChunkObj.usage.completion_tokens ?? pre.initialChunkObj.usage.output_tokens ?? 0) || 0);
+          sseUsageSeen = true;
           recordModelTokens(lane.id, target.model, tok);
         }
         const initContent = pre.initialChunkObj?.choices?.[0]?.delta?.content;
@@ -4383,6 +4457,9 @@ export function createSwitchProxy({
                 if (chunkObj?.usage) {
                   const tok = extractTokens(chunkObj);
                   sseTokens += tok;
+                  ssePromptTokens = Math.max(ssePromptTokens, Number(chunkObj.usage.prompt_tokens ?? chunkObj.usage.input_tokens ?? 0) || 0);
+                  sseCompletionTokens = Math.max(sseCompletionTokens, Number(chunkObj.usage.completion_tokens ?? chunkObj.usage.output_tokens ?? 0) || 0);
+                  sseUsageSeen = true;
                   recordModelTokens(lane.id, target.model, tok);
                 }
                 const delta = chunkObj?.choices?.[0]?.delta;
@@ -4507,6 +4584,9 @@ export function createSwitchProxy({
           }
         }
         if (ev) {
+          if (sseUsageSeen && (ssePromptTokens > 0 || sseCompletionTokens > 0)) {
+            reconcileActualCost(lane, target, ssePromptTokens, sseCompletionTokens, costInfo, ev);
+          }
           ev.toolCallConformance = tcSummary.conformance;
           if (malformedToolCall) ev.malformedToolCall = true;
           if (ev.type === 'failover') {
@@ -4618,6 +4698,11 @@ export function createSwitchProxy({
       if (parsedObj?.usage) {
         msgTokens = extractTokens(parsedObj);
         recordModelTokens(lane.id, target.model, msgTokens);
+        const promptTok = Math.max(0, Number(parsedObj.usage.prompt_tokens ?? parsedObj.usage.input_tokens ?? 0) || 0);
+        const completionTok = Math.max(0, Number(parsedObj.usage.completion_tokens ?? parsedObj.usage.output_tokens ?? 0) || 0);
+        if (promptTok > 0 || completionTok > 0) {
+          reconcileActualCost(lane, target, promptTok, completionTok, costInfo, ev);
+        }
         const cachedTok = extractCachedTokens(parsedObj);
         if (cachedTok > 0 && ev) ev.cachedTokens = cachedTok;
       }
@@ -4728,6 +4813,7 @@ export function createSwitchProxy({
       defaultCooldownMs: body.defaultCooldownMs ?? wrapped.defaultCooldownMs ?? config.defaultCooldownMs,
       quotaCooldownMs: body.quotaCooldownMs ?? wrapped.quotaCooldownMs ?? config.quotaCooldownMs,
       maxQuotaCooldownMs: body.maxQuotaCooldownMs ?? wrapped.maxQuotaCooldownMs ?? config.maxQuotaCooldownMs,
+      countDailyQuotaAsStress: body.countDailyQuotaAsStress ?? wrapped.countDailyQuotaAsStress ?? config.countDailyQuotaAsStress,
       cooldownOn503: body.cooldownOn503 ?? wrapped.cooldownOn503 ?? config.cooldownOn503,
       cooldown503Ms: body.cooldown503Ms ?? wrapped.cooldown503Ms ?? config.cooldown503Ms,
       maxEvents: body.maxEvents ?? wrapped.maxEvents ?? config.maxEvents,
@@ -5445,6 +5531,7 @@ export function createSwitchProxy({
       cooldownHistory.clear();
       rrCursors.clear();
       stressRoundRobinLanes.clear();
+      dailyQuotaCooldownKeys.clear();
       persistCooldowns();
       auditLog.record({ actor: 'admin', action: 'cooldown_clear', target: 'all' });
       recordEvent('config', 'Manually cleared all model cooldowns and Judge penalties');
@@ -6545,6 +6632,9 @@ ${V3_MARKUP}
           <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);padding-bottom:8px;"><input id="def-cooldown-503-enabled" type="checkbox" style="width:auto;" /> Cool down on upstream 503 (overloaded)</label>
           <div><label>Upstream 503 Cooldown (seconds)</label><input id="def-cooldown-503-sec" type="number" min="1" max="3600" /></div>
         </div>
+        <div class="grid" style="border-top:1px solid var(--border);padding-top:10px;align-items:center;">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);"><input id="def-count-daily-quota-stress" type="checkbox" style="width:auto;" /> Count daily quota exhaustion as stress for Auto routing (switches to Round-Robin)</label>
+        </div>
         <div class="grid" style="border-top:1px solid var(--border);padding-top:10px;">
           <div><label>PROXY_API_KEY (optional Bearer for /v1/*) <span id="proxy-auth-badge" class="key-badge unset">Off</span></label><input id="proxy-api-key" type="password" placeholder="Leave blank to keep open" /></div>
           <div><label>ADMIN_PASSWORD (optional Basic Auth for UI) <span id="admin-auth-badge" class="key-badge unset">Off</span></label><input id="admin-password" type="password" placeholder="Leave blank to keep open" /></div>
@@ -7223,6 +7313,7 @@ ${V3_MARKUP}
       smtpBadge.textContent = lastHealth.config.alerts?.hasSmtpPass ? 'Configured' : 'Not set';
       document.getElementById('def-cooldown').value = Math.round((lastHealth.config.defaultCooldownMs || 60000) / 1000);
       document.getElementById('def-cooldown-503-enabled').checked = lastHealth.config.cooldownOn503 !== false;
+      document.getElementById('def-count-daily-quota-stress').checked = Boolean(lastHealth.config.countDailyQuotaAsStress);
       document.getElementById('def-cooldown-503-sec').value = Math.round((lastHealth.config.cooldown503Ms || 30000) / 1000);
       document.getElementById('def-max-events').value = lastHealth.config.maxEvents || 80;
       const pAuth = document.getElementById('proxy-auth-badge');
@@ -7469,6 +7560,7 @@ ${V3_MARKUP}
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({
           defaultCooldownMs: Number(document.getElementById('def-cooldown').value) * 1000,
+          countDailyQuotaAsStress: document.getElementById('def-count-daily-quota-stress').checked,
           cooldownOn503: document.getElementById('def-cooldown-503-enabled').checked,
           cooldown503Ms: Math.max(1, Number(document.getElementById('def-cooldown-503-sec').value || 30)) * 1000,
           maxEvents: Number(document.getElementById('def-max-events').value),
