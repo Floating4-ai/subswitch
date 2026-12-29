@@ -1217,6 +1217,15 @@ export const V3_SCRIPT = `
     if (qEl) qEl.textContent = 'In-flight global=' + adm.inFlight.global + ' (stream=' + adm.inFlight.stream + ', non-stream=' + adm.inFlight.nonStream + ') · queueDepth=' + adm.queueDepth + ' · shedCount=' + adm.shedCount;
     const cEl = document.getElementById('v3-sys-config');
     if (cEl) cEl.textContent = 'Version: v' + (d.system?.version || '4.0.2') + ' · Node: ' + (d.system?.nodeVersion || d.system?.node || '');
+        const bugLink = document.getElementById('v3-report-bug-link');
+    if (bugLink) {
+      const qs = new URLSearchParams({ template: 'bug_report.yml' });
+      const ver = 'subswitch v' + (d.system?.version || '4.1.1') + ', Node ' + (d.system?.nodeVersion || d.system?.node || '');
+      qs.set('version', ver);
+      const lastCode = (d.recentEvents || []).find((e) => e && e.errorCode)?.errorCode;
+      if (lastCode) qs.set('logs', 'errorCode: ' + String(lastCode));
+      bugLink.href = 'https://github.com/Floating4-ai/subswitch/issues/new?' + qs.toString();
+    }
     const lanesArr = Array.isArray(d.lanes) ? d.lanes : [];
     const asstLane = lanesArr.find((l) => String(l?.id || '').toLowerCase() === 'assistant') || null;
     const hasAssistant = Boolean(asstLane);
