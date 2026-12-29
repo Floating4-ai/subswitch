@@ -2,6 +2,11 @@
 
 All notable changes to **SUB/SWITCH** are documented here.
 
+## [4.2.1] — 2026-12-29
+
+### Fixed
+- The Docker image did not contain `docs/`, `examples/` or `README.md`, so the Assistant had no documentation to answer from there, and the document viewer and example presets did not work. Installations from the repository were not affected.
+
 ## [4.2.0] — 2026-12-29
 
 ### Changed

@@ -83,7 +83,7 @@ import {
   createChatToResponsesStreamTranslator,
 } from './responses_ir.mjs';
 
-const APP_VERSION = '4.2.0';
+const APP_VERSION = '4.2.1';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',

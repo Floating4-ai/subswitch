@@ -4,5 +4,9 @@ LABEL org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 COPY package.json ./
 COPY src ./src
+# Read at run time by the Assistant, the document viewer and the presets
+COPY README.md ./
+COPY docs ./docs
+COPY examples ./examples
 EXPOSE 8787
 CMD ["node", "src/server.mjs"]
