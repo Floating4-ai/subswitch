@@ -75,7 +75,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "d048aba6d4cc27132b73f646d8c2c07cee43eec1656b7b7e2ad37357084777b3"
+      "sha256": "41e711dbbfab366232bcf914f129404deae5dfffbf61ccbf94b82d53476101ec"
     }
   ],
   "chunks": [
@@ -3379,8 +3379,17 @@
       "heading": "SUB/SWITCH",
       "parentHeading": null,
       "kind": "heading",
-      "text": "**The only deterministic, replayable failover proxy.** Every other gateway asserts; SUB/SWITCH proves.\n\n**[▶ Try the live demo](https://subswitchdemo.floating4.com)** · no install, no login, simulated data\n\nPool your free-tier Gemini, Groq, OpenRouter, and Ollama keys behind one OpenAI-compatible endpoint. Survive `429`s without touching your client code.\n\nZero-dependency (**Node >= 20**, **Node >= 22 recommended** — Node 20 is EOL; **no `node_modules/`**), MIT-licensed LLM failover proxy and routing switchboard with zero database and zero telemetry.\n\n> **Note:** Not affiliated with the `subswitch` npm package by `dean0x` (subscription-routing proxy for Claude Code/Codex).\n\n[![SUB/SWITCH failover demo](docs/demo.gif)](https://subswitchdemo.floating4.com)",
-      "sha256": "db5308d3456697ccfab9e7d279d4f4b8f4871c0acb05bf20389c80fd6e68fa34"
+      "text": "**The only deterministic, replayable failover proxy.** Every other gateway asserts; SUB/SWITCH proves.",
+      "sha256": "1e78ecdfc7dae4bac86d3be8af5a8409a1e58043e32a896dd7fc1baf01c79552"
+    },
+    {
+      "chunkId": "README.md#try-the-live-demo-https-subswitchdemo-floating4-com",
+      "path": "README.md",
+      "heading": "[▶ Try the live demo](https://subswitchdemo.floating4.com)",
+      "parentHeading": "SUB/SWITCH",
+      "kind": "heading",
+      "text": "No install, no login, simulated data.\n\n[![SUB/SWITCH failover demo](docs/demo.gif)](https://subswitchdemo.floating4.com)\n\nPool your free-tier Gemini, Groq, OpenRouter, and Ollama keys behind one OpenAI-compatible endpoint. Survive `429`s without touching your client code.\n\nZero-dependency (**Node >= 20**, **Node >= 22 recommended** — Node 20 is EOL; **no `node_modules/`**), MIT-licensed LLM failover proxy and routing switchboard with zero database and zero telemetry.\n\n> **Note:** Not affiliated with the `subswitch` npm package by `dean0x` (subscription-routing proxy for Claude Code/Codex).",
+      "sha256": "86336f472e7d6df4670acd16048f5b1a268e3347bfcc4f2fd636e5a070d6efdf"
     },
     {
       "chunkId": "README.md#works-great-with",
