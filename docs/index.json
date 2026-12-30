@@ -75,7 +75,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "ef19dd0eb5a3f38a18bf1fba366a2f6943373f99799b53ea0427dfb179fb2ab8"
+      "sha256": "d048aba6d4cc27132b73f646d8c2c07cee43eec1656b7b7e2ad37357084777b3"
     }
   ],
   "chunks": [
@@ -3379,8 +3379,8 @@
       "heading": "SUB/SWITCH",
       "parentHeading": null,
       "kind": "heading",
-      "text": "**The only deterministic, replayable failover proxy.** Every other gateway asserts; SUB/SWITCH proves.\n\nPool your free-tier Gemini, Groq, OpenRouter, and Ollama keys behind one OpenAI-compatible endpoint. Survive `429`s without touching your client code.\n\nZero-dependency (**Node >= 20**, **Node >= 22 recommended** — Node 20 is EOL; **no `node_modules/`**), MIT-licensed LLM failover proxy and routing switchboard with zero database and zero telemetry.\n\n> **Note:** Not affiliated with the `subswitch` npm package by `dean0x` (subscription-routing proxy for Claude Code/Codex).\n\n![SUB/SWITCH failover demo](docs/demo.gif)",
-      "sha256": "b5515bc94b7bc7216040dd973b5827d1c70fe0f2c8e3123f4366ff37e54954c1"
+      "text": "**The only deterministic, replayable failover proxy.** Every other gateway asserts; SUB/SWITCH proves.\n\n**[▶ Try the live demo](https://subswitchdemo.floating4.com)** · no install, no login, simulated data\n\nPool your free-tier Gemini, Groq, OpenRouter, and Ollama keys behind one OpenAI-compatible endpoint. Survive `429`s without touching your client code.\n\nZero-dependency (**Node >= 20**, **Node >= 22 recommended** — Node 20 is EOL; **no `node_modules/`**), MIT-licensed LLM failover proxy and routing switchboard with zero database and zero telemetry.\n\n> **Note:** Not affiliated with the `subswitch` npm package by `dean0x` (subscription-routing proxy for Claude Code/Codex).\n\n[![SUB/SWITCH failover demo](docs/demo.gif)](https://subswitchdemo.floating4.com)",
+      "sha256": "db5308d3456697ccfab9e7d279d4f4b8f4871c0acb05bf20389c80fd6e68fa34"
     },
     {
       "chunkId": "README.md#works-great-with",

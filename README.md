@@ -2,13 +2,15 @@
 
 **The only deterministic, replayable failover proxy.** Every other gateway asserts; SUB/SWITCH proves.
 
+**[▶ Try the live demo](https://subswitchdemo.floating4.com)** · no install, no login, simulated data
+
 Pool your free-tier Gemini, Groq, OpenRouter, and Ollama keys behind one OpenAI-compatible endpoint. Survive `429`s without touching your client code.
 
 Zero-dependency (**Node >= 20**, **Node >= 22 recommended** — Node 20 is EOL; **no `node_modules/`**), MIT-licensed LLM failover proxy and routing switchboard with zero database and zero telemetry.
 
 > **Note:** Not affiliated with the `subswitch` npm package by `dean0x` (subscription-routing proxy for Claude Code/Codex).
 
-![SUB/SWITCH failover demo](docs/demo.gif)
+[![SUB/SWITCH failover demo](docs/demo.gif)](https://subswitchdemo.floating4.com)
 
 ### 30-Second Quickstart
 
