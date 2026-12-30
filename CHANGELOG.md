@@ -2,6 +2,25 @@
 
 All notable changes to **SUB/SWITCH** are documented here.
 
+## [4.2.3] — 2026-12-29
+
+### Fixed
+- **Saving from the dashboard removed settings.** Every save dropped `policy`, `features`, `modelCapabilities`, `statusMonitor` and `catalogProvenance`, and reset `alignDailyQuotaToUtcReset` and the tool ledger limits. A policy that blocked a provider stopped working without a warning. If you use any of these settings, check `data/config.json` after the update and add them again if they are missing.
+- `POST /api/config` also ignored these settings when they were sent. They are now saved, and `null` removes one.
+- The dashboard is always dark. On devices set to light mode, some buttons and labels could not be read.
+- Connect and System fit on a phone screen.
+- Gemini no longer drops out of a conversation in which another model made a tool call. The proxy retries once with the placeholder that Google documents for a missing `thought_signature`.
+- When a backup model refuses a request with `400`, the proxy tries the next model. Before, the request ended there. The first model of a lane still fails fast.
+- With an admin password, `GET /health?format=json` without a login shows only the status, name and version. Before, it showed lanes, models and recent errors. Health checks keep working. Monitoring that reads more needs the login.
+- In error lists of the Assistant, Gemini models no longer count as provider "unknown".
+
+### Added
+- **Weaker models.** In Full Config, mark the models of a lane that should answer only when the others cannot. They get no turn when an `auto` lane takes turns. The local Ollama fallback still comes after them.
+- **Readable provider names.** A provider that you add is called by its label, for example `ollama-qwen:` and not `custom-6:`. You can also change the short name of one that you added before. Lanes, patch rules and policies follow.
+
+### Changed
+- Forgejo runs the tests on every push, and pre-releases stay in Forgejo.
+
 ## [4.2.2] — 2026-12-29
 
 ### Fixed

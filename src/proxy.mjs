@@ -11,6 +11,7 @@ import {
   renderTestEmail,
 } from './alerts.mjs';
 import {
+  BUILTIN_PROVIDERS,
   normalizeConfig,
   normalizeLane,
   normalizeProvider,
@@ -84,7 +85,7 @@ import {
   createChatToResponsesStreamTranslator,
 } from './responses_ir.mjs';
 
-const APP_VERSION = '4.2.2';
+const APP_VERSION = '4.2.3';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -1750,7 +1751,7 @@ export function createSwitchProxy({
     return null;
   }
 
-  function sanitizePayloadForTarget(payload, target, lane) {
+  function sanitizePayloadForTarget(payload, target, lane, { placeholderSignatures = false } = {}) {
     const copy = { ...payload, model: target.upstreamModel || target.model };
     const isGemini = target.providerType === 'gemini' || (target.baseUrl || '').includes('generativelanguage.googleapis.com');
     const isCloudflare = target.providerType === 'cloudflare' || (target.baseUrl || '').includes('api.cloudflare.com');
@@ -1793,6 +1794,13 @@ export function createSwitchProxy({
             }
             return tc;
           });
+          // Gemini wants a signature on the first call of each step. Calls that another model made have none,
+          // and Google documents this placeholder for them.
+          if (placeholderSignatures && patchedCalls[0] && !patchedCalls.some((tc) => tc?.extra_content?.google?.thought_signature)) {
+            changed = true;
+            const extra = patchedCalls[0].extra_content || {};
+            patchedCalls[0] = { ...patchedCalls[0], extra_content: { ...extra, google: { ...extra.google, thought_signature: 'skip_thought_signature_validator' } } };
+          }
           if (changed) updated = { ...updated, tool_calls: patchedCalls };
         }
         return updated;
@@ -1978,6 +1986,7 @@ export function createSwitchProxy({
     cooling.sort((a, b) => a.until - b.until);
     if (expiredAny) persistCooldowns();
 
+    const isWeak = (t) => (lane.weakModels || []).includes(t.model);
     let ordered = available;
     if (eff === 'round_robin' && available.length > 0) {
       let pinned = null;
@@ -1986,10 +1995,13 @@ export function createSwitchProxy({
         if (pinnedModel && !pinned && t.model === pinnedModel) pinned = t;
         else pool.push(t);
       }
-      const healthy = pool.filter((t) => !judgePenalties.has(t.model));
-      const demoted = pool.filter((t) => judgePenalties.has(t.model));
-      const rotatePool = healthy.length >= 2 ? healthy : pool;
-      const tailPool = healthy.length >= 2 ? demoted : [];
+      // Weaker models get no turn while a normal model is ready.
+      const normal = pool.filter((t) => !isWeak(t));
+      const turnPool = normal.length > 0 ? normal : pool;
+      const healthy = turnPool.filter((t) => !judgePenalties.has(t.model));
+      const demoted = turnPool.filter((t) => judgePenalties.has(t.model));
+      const rotatePool = healthy.length >= 2 ? healthy : turnPool;
+      const tailPool = [...(healthy.length >= 2 ? demoted : []), ...(normal.length > 0 ? pool.filter(isWeak) : [])];
       let rotated = rotatePool;
       if (!pinned && rotatePool.length > 1) {
         const cursor = rrCursors.get(lane.id) || 0;
@@ -2042,6 +2054,11 @@ export function createSwitchProxy({
         }
         return best;
       });
+    }
+    if (eff !== 'round_robin' && eff !== 'cascade') {
+      // A tool conversation stays with the model that started it, also when that model is a weaker one.
+      const late = (t) => isWeak(t) && t.model !== preferred;
+      ordered = [...ordered.filter((t) => !late(t)), ...ordered.filter(late)];
     }
 
     if (lane.onExhausted === 'return_503') {
@@ -2430,7 +2447,7 @@ export function createSwitchProxy({
     return false;
   }
 
-  function checkAdminAuth(req, res) {
+  function isAdmin(req) {
     if (!activeAdminPass) return true;
     const auth = String(req.headers.authorization || '');
     if (auth.startsWith('Bearer ') && safeEqual(auth.slice(7).trim(), activeAdminPass)) return true;
@@ -2441,6 +2458,11 @@ export function createSwitchProxy({
         if (idx !== -1 && safeEqual(decoded.slice(idx + 1), activeAdminPass)) return true;
       } catch {}
     }
+    return false;
+  }
+
+  function checkAdminAuth(req, res) {
+    if (isAdmin(req)) return true;
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="SUB/SWITCH"', 'Content-Type': 'text/plain' });
     res.end('Authentication required');
     return false;
@@ -2527,6 +2549,7 @@ export function createSwitchProxy({
     const chainAttemptCosts = [];
     const skippedReasons = [];
     let skipGeminiForThoughtSig = false;
+    let placeholderSignatures = false;
     let lastDegradedReason = '';
     let attemptedCount = 0;
     const maxAttemptsCap = Number.isFinite(Number(lane.maxAttempts)) && Number(lane.maxAttempts) >= 1
@@ -2715,7 +2738,7 @@ export function createSwitchProxy({
           ? JSON.stringify({ ...meta.anthropicPassthroughPayload, model: credTarget.upstreamModel || credTarget.model })
           : useOpenAINativeResponses
             ? JSON.stringify({ ...meta.responsesPassthroughPayload, model: credTarget.upstreamModel || credTarget.model })
-            : JSON.stringify(sanitizePayloadForTarget(payload, credTarget, lane));
+            : JSON.stringify(sanitizePayloadForTarget(payload, credTarget, lane, { placeholderSignatures }));
         const headers = { 'Content-Type': 'application/json' };
         if (useAnthropicNative) {
           headers['anthropic-version'] = '2023-06-01';
@@ -2771,7 +2794,7 @@ export function createSwitchProxy({
               if (hedgeTarget.apiKey) hedgeHeaders.Authorization = `Bearer ${hedgeTarget.apiKey}`;
               else if (authHeaderFallback) hedgeHeaders.Authorization = authHeaderFallback;
               const hedgeUrl = `${hedgeTarget.baseUrl}/chat/completions`;
-              const hedgeBody = JSON.stringify(sanitizePayloadForTarget(payload, hedgeTarget, lane));
+              const hedgeBody = JSON.stringify(sanitizePayloadForTarget(payload, hedgeTarget, lane, { placeholderSignatures }));
               let hedgeTimer = null;
               let hedgeFired = false;
               let hedgeLossRecorded = false;
@@ -3377,6 +3400,15 @@ export function createSwitchProxy({
         lastErrorBody = errorText;
         lastContentType = upstreamRes.headers.get('content-type') || 'application/json';
 
+        if (upstreamRes.status === 400 && errorText.includes('thought_signature') && credTarget.providerType === 'gemini' && !placeholderSignatures) {
+          // Same model once more, with the placeholder. A second refusal skips Gemini, below.
+          placeholderSignatures = true;
+          attemptedCount -= 1;
+          recordEvent('config', `[${laneTag}] ${credTarget.model} needs a thought_signature that another model did not give → retrying with the placeholder from Google`, { model: credTarget.model, lane: lane.id, requestId });
+          cIdx -= 1;
+          continue;
+        }
+
         if (upstreamRes.status === 400 && errorText.includes('thought_signature') && i < candidates.length - 1) {
           skipGeminiForThoughtSig = true;
           lastDegradedReason = 'missing_thought_signature';
@@ -3465,6 +3497,17 @@ export function createSwitchProxy({
           recordEvent('error', `[${laneTag}] HTTP ${upstreamRes.status} on ${credTarget.model} [${cred.id}] → cooldown 1h, failing over`, { model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass });
           maybeSendCriticalAlert(`err_${upstreamRes.status}:${credTarget.model}:${cred.id}`, `HTTP ${upstreamRes.status} on ${credTarget.model}`, `Placed ${credTarget.model} (${cred.id}) in 1h cooldown.`, [`Lane: ${lane.label}`, errorText.replace(/\s+/g, ' ').slice(0, 220)]);
           if (isKeyScoped && cIdx < activeCreds.usable.length - 1) continue;
+          break;
+        }
+
+        // A backup model can refuse what the first model accepts, so its refusal does not end the request.
+        // The first model of the lane still fails fast: there the request itself is the likely problem.
+        const isBackupModel = i > 0 || (Array.isArray(lane.models) && lane.models.length > 0 && lane.models[0] !== credTarget.model);
+        if (cls.errorClass === ERROR_CLASSES.INVALID_REQUEST && isBackupModel && i < candidates.length - 1) {
+          recordModelError(lane.id, credTarget.model);
+          attempts.push({ provider: credTarget.provider, model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, errorClass: cls.errorClass, latencyMs: attemptMs, cooldownTriggered: false });
+          skippedReasons.push(`${credTarget.model}: HTTP ${upstreamRes.status} (request refused)`);
+          recordEvent('error', `[${laneTag}] INVALID_REQUEST (${upstreamRes.status}) from ${credTarget.model}: ${errorText.replace(/\s+/g, ' ').slice(0, 240)} → trying next`, { model: credTarget.model, credentialId: cred.id, status: upstreamRes.status, lane: lane.id, requestId, errorClass: cls.errorClass });
           break;
         }
 
@@ -4836,7 +4879,12 @@ export function createSwitchProxy({
       : Array.isArray(wrapped.lanes)
         ? wrapped.lanes
         : config.lanes;
+    // Settings without a field in the dashboard. Left out of a request, they stay as they are; null removes them.
+    const kept = Object.fromEntries(['alignDailyQuotaToUtcReset', 'toolLedgerMaxEntries', 'toolLedgerTtlMs', 'toolLedgerOrphanThresholdMs', 'modelCapabilities', 'catalogProvenance', 'statusMonitor', 'policy', 'features']
+      .map((k) => [k, body[k] !== undefined ? body[k] : (wrapped[k] !== undefined ? wrapped[k] : config[k])])
+      .filter(([, v]) => v !== undefined && v !== null));
     const rawCandidate = {
+      ...kept,
       schemaVersion: 2,
       defaultCooldownMs: body.defaultCooldownMs ?? wrapped.defaultCooldownMs ?? config.defaultCooldownMs,
       quotaCooldownMs: body.quotaCooldownMs ?? wrapped.quotaCooldownMs ?? config.quotaCooldownMs,
@@ -5362,6 +5410,13 @@ export function createSwitchProxy({
     }
 
     if (req.method === 'GET' && urlPath === '/health' && wantsJson) {
+      // Health checks need no login, but lanes, models and errors do.
+      if (!isAdmin(req)) {
+        const { ok, system } = buildHealthPayload();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok, system: { name: system.name, version: system.version } }));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(buildHealthPayload()));
       return;
@@ -6363,10 +6418,12 @@ const DASHBOARD_HTML = `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0f1115" />
   <title>SUB/SWITCH</title>
   <link rel="icon" type="image/png" href="/favicon.png" />
   <style>
-    :root { --bg:#0f1115; --card:#171a21; --border:#262b36; --text:#e6e9ef; --muted:#9aa4b2; --accent:#e04f44; --green:#34d399; --amber:#fbbf24; --red:#f87171; --blue:#60a5fa; }
+    :root { color-scheme:dark; --bg:#0f1115; --card:#171a21; --border:#262b36; --text:#e6e9ef; --muted:#9aa4b2; --accent:#e04f44; --green:#34d399; --amber:#fbbf24; --red:#f87171; --blue:#60a5fa; }
     * { box-sizing: border-box; }
     body { margin:0; font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:20px; line-height:1.45; }
     .container { max-width:1160px; margin:0 auto; display:grid; gap:14px; }
@@ -7339,7 +7396,7 @@ ${V3_MARKUP}
       if (!lastHealth) return;
       modalOpen = true;
       draftLanes = JSON.parse(JSON.stringify(lastHealth.config.lanes || []));
-      draftProviders = JSON.parse(JSON.stringify(lastHealth.providers || []));
+      draftProviders = JSON.parse(JSON.stringify(lastHealth.providers || [])).map(p => ({ ...p, savedId: p.id }));
       draftTaskRules = JSON.parse(JSON.stringify(lastHealth.config.taskRules || []));
       expandedLanes.clear();
       expandedRules.clear();
@@ -7383,6 +7440,18 @@ ${V3_MARKUP}
       document.getElementById('discover-target-lane').innerHTML = draftLanes.map((l,i) => '<option value="' + i + '">+ ' + esc(l.label) + '</option>').join('');
     }
 
+    function weakModelsHtml(i) {
+      const l = draftLanes[i];
+      return (l.models||[]).map((m, k) => '<label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" style="width:auto;" ' + ((l.weakModels||[]).includes(m)?'checked':'') + ' onchange="setWeakModel(' + i + ',' + k + ',this.checked)" /> ' + esc(m) + '</label>').join('') || '<span class="sub">Add models first.</span>';
+    }
+    function renderWeakModels(i) {
+      const box = document.getElementById('weak-models-' + i);
+      if (box) box.innerHTML = weakModelsHtml(i);
+    }
+    function setWeakModel(i, k, on) {
+      const l = draftLanes[i], m = l.models[k];
+      l.weakModels = (l.weakModels||[]).filter(x => x !== m).concat(on ? [m] : []);
+    }
     function updateLaneCsv(el) {
       const idx = Number(el.dataset.idx);
       const field = el.dataset.field;
@@ -7432,7 +7501,8 @@ ${V3_MARKUP}
             + '</select></div>'
             + '<div><label>Badge Color</label><div class="row" style="flex-wrap:nowrap;gap:6px;"><input type="color" value="' + esc(toPickerHex(l.color)) + '" oninput="setLaneColor(' + i + ',this.value,true)" style="width:36px;height:34px;padding:2px;flex:0 0 auto;cursor:pointer;" /><input type="text" aria-label="Custom hex color" value="' + esc(l.color) + '" oninput="setLaneColor(' + i + ',this.value,false)" /><button type="button" class="mini" aria-label="Auto color" onclick="autoColorLane(' + i + ')" style="flex:0 0 auto;">Auto</button></div></div>'
             + '</div>'
-            + '<div><label>Signal Chain (comma-separated models)</label><input value="' + esc((l.models||[]).join(',')) + '" data-idx="' + i + '" data-field="models" oninput="updateLaneCsv(this)" /></div>'
+            + '<div><label>Signal Chain (comma-separated models)</label><input value="' + esc((l.models||[]).join(',')) + '" data-idx="' + i + '" data-field="models" oninput="updateLaneCsv(this);renderWeakModels(' + i + ')" /></div>'
+            + '<div><label>Weaker models: use only when the others cannot answer</label><div class="row" id="weak-models-' + i + '" style="gap:6px 14px;">' + weakModelsHtml(i) + '</div></div>'
             + '<details><summary>Advanced options (timeout, exhausted behavior, aliases, features)</summary>'
             + '<div class="grid" style="margin-top:8px;">'
             + '<div><label>Timeout (seconds)</label><input type="number" min="1" value="' + Math.round((l.timeoutMs||120000)/1000) + '" oninput="draftLanes[' + i + '].timeoutMs=Math.max(1000,Number(this.value)*1000)" /></div>'
@@ -7523,11 +7593,12 @@ ${V3_MARKUP}
         const pc = (p.color && p.color !== '#9aa4b2') ? p.color : genProvColor(p.id);
         const swatch = toPickerHex(pc);
         return '<div class="lane-editor" style="border-left:3px solid ' + esc(pc) + ';">'
-          + '<div class="row" style="justify-content:space-between;"><strong>' + esc(p.label) + ' <code style="color:' + esc(pc) + ';border:1px solid ' + esc(pc) + '44;">' + esc(p.id) + ':</code></strong>'
+          + '<div class="row" style="justify-content:space-between;"><strong><span id="prov-title-' + i + '">' + esc(p.label) + '</span> <code id="prov-code-' + i + '" style="color:' + esc(pc) + ';border:1px solid ' + esc(pc) + '44;">' + esc(p.id) + ':</code></strong>'
           + '<div class="row" style="gap:8px;flex-wrap:nowrap;"><span class="key-badge ' + (p.hasApiKey?'set':'unset') + '">' + (p.hasApiKey?'Configured':'Not set') + '</span>'
           + '<button type="button" class="mini" onclick="removeProvider(' + i + ')" title="Remove provider">Delete</button></div></div>'
           + '<div class="grid">'
-          + '<div><label>Label</label><input value="' + esc(p.label) + '" oninput="draftProviders[' + i + '].label=this.value" /></div>'
+          + '<div><label>Label</label><input value="' + esc(p.label) + '" oninput="setProvLabel(' + i + ',this.value)" /></div>'
+          + (BUILTIN_PROVIDER_IDS.includes(p.id) ? '' : '<div><label>Short name (goes in front of its models)</label><input id="prov-id-' + i + '" value="' + esc(p.id) + '" onchange="setProvId(' + i + ',this.value,false)" /></div>')
           + '<div><label>Color</label><div class="row" style="flex-wrap:nowrap;gap:6px;"><input type="color" value="' + esc(swatch) + '" oninput="setProvColor(' + i + ',this.value,true)" style="width:36px;height:34px;padding:2px;flex:0 0 auto;cursor:pointer;" /><input type="text" aria-label="Custom hex color" value="' + esc(pc) + '" oninput="setProvColor(' + i + ',this.value,false)" /><button type="button" class="mini" aria-label="Auto color" onclick="autoColorProvider(' + i + ')" style="flex:0 0 auto;">Auto</button></div></div>'
           + (p.type === 'cloudflare'
             ? '<div><label>' + esc(p.accountIdEnv||'CLOUDFLARE_ACCOUNT_ID') + '</label><input value="' + esc(p.accountId||'') + '" oninput="draftProviders[' + i + '].accountId=this.value" /></div>'
@@ -7535,6 +7606,53 @@ ${V3_MARKUP}
           + '<div><label>API Key (' + esc(p.apiKeyEnv) + ')</label><input type="password" value="' + esc(p.maskedApiKey||'') + '" oninput="draftProviders[' + i + '].newApiKey=this.value" placeholder="Leave blank to keep" /></div>'
           + '</div></div>';
       }).join('');
+    }
+
+    const BUILTIN_PROVIDER_IDS = ${JSON.stringify(BUILTIN_PROVIDERS.map((b) => b.id))};
+    function setProvLabel(i, value) {
+      const p = draftProviders[i];
+      p.label = value;
+      document.getElementById('prov-title-' + i).textContent = value;
+      // A new provider is called by its label. Later the short name changes only on purpose.
+      if (p.followLabel && value.trim()) setProvId(i, value, true);
+    }
+    function setProvId(i, value, fromLabel) {
+      const p = draftProviders[i], old = p.id;
+      const taken = new Set(BUILTIN_PROVIDER_IDS.concat(draftProviders.filter(x => x !== p).map(x => x.id)));
+      const wanted = String(value).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+      let id = wanted || old;
+      for (let n = 2; taken.has(id); n += 1) id = wanted + '-' + n;
+      if (!fromLabel) p.followLabel = false;
+      p.id = id;
+      document.getElementById('prov-code-' + i).textContent = id + ':';
+      document.getElementById('prov-id-' + i).value = id;
+      if (id === old) return;
+      draftLanes = renameInModels(draftLanes, old, id);
+      draftTaskRules = renameInModels(draftTaskRules, old, id);
+      renderLanesEditor(); syncDiscoverSelects();
+    }
+    // Changes "old:model" to "new:model" in every value and key, so that no lane loses its models.
+    function renameInModels(x, old, id) {
+      const fix = v => v.toLowerCase().startsWith(old + ':') ? id + v.slice(old.length) : v;
+      if (typeof x === 'string') return fix(x);
+      if (Array.isArray(x)) return x.map(v => renameInModels(v, old, id));
+      if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, v]) => [fix(k), renameInModels(v, old, id)]));
+      return x;
+    }
+    // Settings without a field in this window can name a provider too.
+    function renamedSettings() {
+      const out = {};
+      draftProviders.filter(p => p.savedId && p.savedId !== p.id).forEach(p => {
+        ['policy', 'modelCapabilities'].forEach(k => {
+          const v = out[k] ?? lastHealth.config[k];
+          if (v !== undefined) out[k] = renameInModels(v, p.savedId, p.id);
+        });
+        ['allowedProviders', 'deniedProviders'].forEach(k => {
+          const list = out.policy?.rules?.[k];
+          if (Array.isArray(list)) out.policy.rules[k] = list.map(x => String(x).toLowerCase() === p.savedId ? p.id : x);
+        });
+      });
+      return out;
     }
 
     function removeProvider(idx) {
@@ -7555,7 +7673,7 @@ ${V3_MARKUP}
       let n = draftProviders.length + 1;
       while (existing.has('custom-' + n)) n += 1;
       const used = [...draftProviders.map(p => p.color), ...draftLanes.map(l => l.color)];
-      draftProviders.push({ id:'custom-'+n, label:'Custom '+n, type:'openai', baseUrl:'https://api.example.com/v1', apiKeyEnv:'CUSTOM_'+n+'_API_KEY', accountIdEnv:'', color:pickDistinctColor(used), quirks:{}, hasApiKey:false, maskedApiKey:'', newApiKey:'' });
+      draftProviders.push({ id:'custom-'+n, label:'Custom '+n, type:'openai', baseUrl:'https://api.example.com/v1', apiKeyEnv:'CUSTOM_'+n+'_API_KEY', accountIdEnv:'', color:pickDistinctColor(used), quirks:{}, hasApiKey:false, maskedApiKey:'', newApiKey:'', followLabel:true });
       renderProvidersEditor(); syncDiscoverSelects();
     }
 
@@ -7612,6 +7730,7 @@ ${V3_MARKUP}
           cooldownOn503: document.getElementById('def-cooldown-503-enabled').checked,
           cooldown503Ms: Math.max(1, Number(document.getElementById('def-cooldown-503-sec').value || 30)) * 1000,
           maxEvents: Number(document.getElementById('def-max-events').value),
+          ...renamedSettings(),
           providers: draftProviders,
           providerSecrets, providerAccounts,
           lanes: draftLanes,
@@ -7635,6 +7754,7 @@ ${V3_MARKUP}
       const data = await res.json();
       if (!res.ok || !data.ok) { msg.className = 'msg err'; msg.textContent = data.error || 'Failed'; return; }
       msg.textContent = data.message;
+      draftProviders.forEach(p => { p.savedId = p.id; p.followLabel = false; });
       render(data.health);
     }
 

@@ -1,0 +1,18 @@
+name: Tests
+
+# Forgejo ignores .github/workflows, so the tests need their own file here.
+on:
+  push:
+    branches:
+      - main
+      - "dev-**"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: docker
+    container:
+      image: node:22-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --test tests/*.test.mjs

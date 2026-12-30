@@ -32,6 +32,12 @@ export function makeLiveStateReceipt({ tool, filter = {}, count = 0, nowMs = Dat
   };
 }
 
+/** The provider of an event. A model without a provider in front of it is a Gemini model. */
+function eventProvider(ev) {
+  const model = String(ev.model || '');
+  return ev.provider || (model.includes(':') ? model.split(':')[0] : (model ? 'gemini' : null));
+}
+
 /**
  * Bounded, redacted reader for recent error/rate_limit/failover events.
  * Hard-capped to 1..50 rows; never emits headers, tokens, or request bodies.
@@ -55,7 +61,7 @@ export function getRecentErrors({ events = [], limit = 10, statusCode, lane, pro
     if (wantLane && String(ev.lane || '').trim().toLowerCase() !== wantLane) continue;
     if (wantProv) {
       const m = String(ev.model || '').toLowerCase();
-      const p = String(ev.provider || '').toLowerCase();
+      const p = String(eventProvider(ev) || '').toLowerCase();
       if (p !== wantProv && !m.startsWith(`${wantProv}:`)) continue;
     }
     if (Number.isFinite(sinceMs) && ev.timestamp) {
@@ -67,7 +73,7 @@ export function getRecentErrors({ events = [], limit = 10, statusCode, lane, pro
       type: ev.type || 'error',
       status: ev.status ?? null,
       lane: ev.lane || null,
-      provider: ev.provider || (String(ev.model || '').includes(':') ? String(ev.model).split(':')[0] : null),
+      provider: eventProvider(ev),
       model: ev.model || null,
       errorClass: ev.errorClass || null,
       message: scrubMessage(ev.message),
@@ -125,7 +131,7 @@ export function getErrorSummary({ events = [], statusCode, lane, provider, since
     if (!isErrType || ev.errorClass === 'OUTPUT_TRUNCATED') continue;
     if (wantStatus !== null && Number.isFinite(wantStatus) && Number(ev.status) !== wantStatus) continue;
     if (wantLane && String(ev.lane || '').trim().toLowerCase() !== wantLane) continue;
-    const prov = ev.provider || (String(ev.model || '').includes(':') ? String(ev.model).split(':')[0] : null);
+    const prov = eventProvider(ev);
     if (wantProv) {
       const m = String(ev.model || '').toLowerCase();
       const p = String(prov || '').toLowerCase();

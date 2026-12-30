@@ -150,6 +150,7 @@ At least one lane is required. Exactly one lane may set `isDefault: true`.
 | `aliases` | `[]` | Unique across all lanes; matched on `body.model` and `x-switch-lane` |
 | `models` | `[]` | Ordered candidate chain (`provider:model` or bare Gemini model) |
 | `strategy` | `"auto"` | `auto`, `priority`, `round_robin`, `cheapest_healthy`, `fastest_healthy`, `quota_headroom`, `cascade` |
+| `weakModels` | none | Models of this lane that are used only when none of its other models can answer. They get no turn in `round_robin`, or in `auto` under stress. After them comes the local fallback, if `onExhausted` is `fallback_local`. Does not apply to `cascade`. |
 | `onExhausted` | `"fallback_local"` | `fallback_local` or `return_503` |
 | `capabilityPolicy` | `"best-effort"` | `best-effort` or `strict` |
 | `modelCapabilities` | `{}` | Per-lane capability overrides merged over global `modelCapabilities` |

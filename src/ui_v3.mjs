@@ -198,10 +198,7 @@ export const V3_STYLES = `
 .v3-aff-broken { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.55); }
 .v3-qw-pill { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 7px; font-size: 0.71rem; margin-left: 6px; background: rgba(251, 191, 36, 0.14); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.4); }
 /* SUB/SWITCH v3.0 — Native Matte Charcoal + Coral-Red Theme */
-@media (prefers-color-scheme: light) {
-  body.v3-respect-scheme { --bg:#f6f7f9; --card:#ffffff; --border:#d8dde6; --text:#111827; --muted:#5b6472; }
-}
-.v3-wrap { max-width: 1160px; margin: 0 auto; width: 100%; }
+.v3-wrap { max-width: 1160px; margin: 0 auto; width: 100%; min-width: 0; }
 .v3-status-bar {
   position: sticky; top: 0; z-index: 40;
   margin: -20px -20px 12px -20px; padding: 8px 20px;
@@ -319,6 +316,14 @@ export const V3_STYLES = `
 .v3-err-detail { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.74rem; white-space: pre-wrap; word-break: break-word; }
 .v3-doc-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; background: rgba(0,0,0,0.2); }
 .v3-live-strip { border: 1px solid rgba(251,191,36,0.35); background: rgba(251,191,36,0.06); border-radius: 7px; padding: 6px 9px; margin-bottom: 6px; font-size: 0.77rem; color: var(--amber); }
+@media (max-width: 780px) {
+  .container { grid-template-columns: minmax(0, 1fr); }
+  .v3-nav, .v3-nav-row { flex-wrap: wrap; }
+  .v3-nav { flex: 0 1 auto; }
+  .v3-health-slot { flex-basis: 100%; }
+  .v3-panel { overflow-x: auto; overflow-wrap: anywhere; }
+  .v3-status-hint { display: none; }
+}
 `;
 
 export const V3_TOP_BAR = `
@@ -329,7 +334,7 @@ export const V3_TOP_BAR = `
       <button type="button" style="background:none;border:0;color:inherit;font:inherit;padding:0;cursor:pointer;" onclick="event.stopPropagation();v3GoToAssistant();">Assistant: not configured</button>
       <button type="button" aria-label="Dismiss Assistant notice" title="Dismiss" style="background:none;border:0;color:inherit;font:inherit;padding:0 2px;cursor:pointer;opacity:0.8;" onclick="event.stopPropagation();v3DismissAssistantPill();">&times;</button>
     </span>
-    <span class="v3-muted" style="margin:0;">Press <span class="v3-kbd">?</span> for shortcuts</span>
+    <span class="v3-muted v3-status-hint" style="margin:0;">Press <span class="v3-kbd">?</span> for shortcuts</span>
   </div>
 </div>
 <div id="v3-status-detail" class="v3-status-detail" style="display:none;"><div id="v3-status-detail-inner" class="v3-status-detail-inner"></div></div>
@@ -1465,7 +1470,8 @@ export const V3_SCRIPT = `
         v3PendingManageConfig = null;
         return;
       }
-      v3PendingManageConfig = v3AssistantPrevConfigSnapshot;
+      // null removes a setting that did not exist before the change.
+      v3PendingManageConfig = { policy: null, features: null, statusMonitor: null, catalogProvenance: null, ...v3AssistantPrevConfigSnapshot };
       stEl.textContent = 'Undo snapshot passed validateConfig() — confirm to restore via POST /api/config.';
       diffEl.textContent = valData.diff || JSON.stringify(v3AssistantPrevConfigSnapshot, null, 2);
       if (confirmBtn) confirmBtn.disabled = false;

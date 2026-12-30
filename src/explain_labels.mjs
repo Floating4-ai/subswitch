@@ -19,7 +19,7 @@ export const CAUSES = {
   continuity_blocked: { rank: 9, cls: null, action: 'review_continuity_policy', what: 'continuityPolicy "preserve" blocked cross-provider failover for a stateful request.' },
   capability_mismatch: { rank: 10, cls: null, action: 'add_capable_model', what: 'A strict capabilityPolicy skipped targets that lack a capability the request needs.' },
   context_window_exceeded: { rank: 11, cls: 'CONTEXT_LENGTH', action: 'shorten_prompt_or_add_larger_model', what: 'The prompt is larger than the target context window.' },
-  invalid_request: { rank: 12, cls: 'INVALID_REQUEST', action: 'fix_client_request', what: 'The provider rejected the request itself. Failover is off for this class.' },
+  invalid_request: { rank: 12, cls: 'INVALID_REQUEST', action: 'fix_client_request', what: 'The provider rejected the request itself. After the first model of a lane, subswitch stops. After a backup model, it tries the next one.' },
   content_filter: { rank: 13, cls: 'CONTENT_FILTER', action: 'fix_client_request', what: 'The provider refused the content. subswitch passes refusals through on purpose.' },
   response_schema_invalid: { rank: 14, cls: null, action: 'review_response_schema', what: 'The model output failed the lane responseSchema check.' },
   output_truncated: { rank: 15, cls: null, action: 'raise_client_max_tokens', what: 'The response stopped at the token limit (finish_reason "length").' },

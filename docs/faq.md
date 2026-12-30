@@ -138,7 +138,7 @@ Not sure = auto, the default. One favorite model with backups = priority. Severa
 
 ### Why does my lane take turns instead of using my order?
 
-The strategy is `auto`. It follows your order only while things are healthy. When two or more models are cooling down, or one is paused for more than 5 minutes, it takes turns through all ready models, also through your last resort. The dashboard shows "Auto · Stressed". A pause because the daily quota is used up does not count, unless you turn on `countDailyQuotaAsStress` under Full Config, Defaults. After a restart such a pause does count until it ends. To keep your order always, set the strategy to priority, and remove models that are almost always paused.
+The strategy is `auto`. It follows your order only while things are healthy. When two or more models are cooling down, or one is paused for more than 5 minutes, it takes turns through all ready models, except those marked as weaker under Full Config. Those answer only when none of the others can. The dashboard shows "Auto · Stressed". A pause because the daily quota is used up does not count, unless you turn on `countDailyQuotaAsStress` under Full Config, Defaults. After a restart such a pause does count until it ends. To keep your order always, set the strategy to priority, and remove models that are almost always paused.
 
 ### Which settings are for one lane and which for all lanes?
 

@@ -7,7 +7,7 @@
     },
     {
       "path": "docs/config-reference.md",
-      "sha256": "e1263bf1ff36c8634da893dfb652baa876210609d02f5cf96cd2254413a146fc"
+      "sha256": "6175cdf91c7b9b78e95f813bad05d133bcf48ed32265322842b2d0008478e67f"
     },
     {
       "path": "docs/continuity-heuristic.md",
@@ -23,7 +23,7 @@
     },
     {
       "path": "docs/faq.md",
-      "sha256": "339976a4d6dd44a2b87ed3fa935171add5dd122e24f0fc30b7129ba634b167f2"
+      "sha256": "d4078883371aaac86af3e1bf571865ab3f444fed45535aa176878d7e2b3f6a68"
     },
     {
       "path": "docs/glossary.md",
@@ -55,7 +55,7 @@
     },
     {
       "path": "docs/troubleshooting.md",
-      "sha256": "712fb5c2a3c89c595a619ed83d1a343d9cced083e3d0129facf32bde46a97a34"
+      "sha256": "c10dfcaae4d993cc4623bdc3c14049b0e594af43b176437d11e4aef720eaad15"
     },
     {
       "path": "docs/v381-regression-audit.md",
@@ -202,8 +202,8 @@
       "heading": "Lane Fields (lanes[])",
       "parentHeading": "Configuration Reference",
       "kind": "heading",
-      "text": "| Field | Default | Bounds / Notes |\n| --- | --- | --- |\n| `id` | required | Unique lowercase slug; must not collide with any alias |\n| `label` | `id` | Display name in UI and Monitor logs |\n| `bus` | `\"\"` | Optional grouping prefix shown as `<bus> / <label>` |\n| `color` | auto | Assigned from non-status distinct palette if omitted |\n| `isDefault` | `false` | Exactly one lane allowed (hard error if `> 1`) |\n| `aliases` | `[]` | Unique across all lanes; matched on `body.model` and `x-switch-lane` |\n| `models` | `[]` | Ordered candidate chain (`provider:model` or bare Gemini model) |\n| `strategy` | `\"auto\"` | `auto`, `priority`, `round_robin`, `cheapest_healthy`, `fastest_healthy`, `quota_headroom`, `cascade` |\n| `onExhausted` | `\"fallback_local\"` | `fallback_local` or `return_503` |\n| `capabilityPolicy` | `\"best-effort\"` | `best-effort` or `strict` |\n| `modelCapabilities` | `{}` | Per-lane capability overrides merged over global `modelCapabilities` |\n| `contextFloor` | computed | Optional explicit positive integer overriding `Math.min` window |\n| `modelPricing` | `{}` | Per-model `{ inputPer1M, outputPer1M, cacheReadPer1M?, cacheWritePer1M? }` |\n| `maxAttempts` | unset | Integer `>= 1` capping upstream attempts per request |\n| `maxChainSpend` | unset | Non-negative USD cap across attempts in one request chain |\n| `maxFallbackCostMultiple` | unset | Positive multiplier vs. primary candidate estimated cost |\n| `cascade` | unset | Cascade config object (`enabled: true`, `maxEscalations`, etc.) |\n| `hedgeAfterMs` | unset | Positive integer ms to fire hedged secondary on non-streaming stateless requests |\n| `sessionAffinity` | `false` | Enables sticky routing on `x-switch-session-id` / `prompt_cache_key` |\n| `continuityPolicy` | `\"best-effort\"` | `preserve`, `best-effort`, or `stateless-only` |\n| `toolPolicy` | `[]` | Array of `{ name, argsSchema?, replay?: \"cached\"|\"off\" }` |\n| `responseSchema` | unset | JSON Schema object validated locally before returning non-streaming",
-      "sha256": "c2d1dd28f01eaebda9838dd72bd54215025eaa848d6ccaf37fcca2c4b2c957d3"
+      "text": "| Field | Default | Bounds / Notes |\n| --- | --- | --- |\n| `id` | required | Unique lowercase slug; must not collide with any alias |\n| `label` | `id` | Display name in UI and Monitor logs |\n| `bus` | `\"\"` | Optional grouping prefix shown as `<bus> / <label>` |\n| `color` | auto | Assigned from non-status distinct palette if omitted |\n| `isDefault` | `false` | Exactly one lane allowed (hard error if `> 1`) |\n| `aliases` | `[]` | Unique across all lanes; matched on `body.model` and `x-switch-lane` |\n| `models` | `[]` | Ordered candidate chain (`provider:model` or bare Gemini model) |\n| `strategy` | `\"auto\"` | `auto`, `priority`, `round_robin`, `cheapest_healthy`, `fastest_healthy`, `quota_headroom`, `cascade` |\n| `weakModels` | none | Models of this lane that are used only when none of its other models can answer. They get no turn in `round_robin`, or in `auto` under stress. After them comes the local fallback, if `onExhausted` is `fallback_local`. Does not apply to `cascade`. |\n| `onExhausted` | `\"fallback_local\"` | `fallback_local` or `return_503` |\n| `capabilityPolicy` | `\"best-effort\"` | `best-effort` or `strict` |\n| `modelCapabilities` | `{}` | Per-lane capability overrides merged over global `modelCapabilities` |\n| `contextFloor` | computed | Optional explicit positive integer overriding `Math.min` window |\n| `modelPricing` | `{}` | Per-model `{ inputPer1M, outputPer1M, cacheReadPer1M?, cacheWritePer1M? }` |\n| `maxAttempts` | unset | Integer `>= 1` capping upstream attempts per request |\n| `maxChainSpend` | unset | Non-negative USD cap across attempts in one request chain |\n| `maxFallbackCostMultiple` | unset | Positive multiplier vs. primary candidate estimated cost |\n| `cascade` | unset | Cascade config object (`enabled: true`, `maxEscalations`, etc.) |\n| `hedgeAfterMs` | unset | Positive integer ms to fire hedged secondary on non-streaming stateless requests |\n| `sessionAffinity` | `false` | Enables sticky routing on `x-switch-session-id` / `prompt_cache_key`",
+      "sha256": "ba3205e73040834c06ee68e5bf0c4a590dc7b9d7568d0f40a8d4f599714d1211"
     },
     {
       "chunkId": "docs/config-reference.md#lane-fields-lanes#part-3",
@@ -211,8 +211,8 @@
       "heading": "Lane Fields (lanes[])",
       "parentHeading": "Configuration Reference",
       "kind": "heading",
-      "text": "JSON |\n| `timeoutMs` | `120000` | Must be `>= 1000` |\n| `judgeModel` | `\"\"` | Optional model used by async quality judge when enabled |\n| `features` | object | `stripThoughtTags` (`true`), `spokenCleanup` (`false`), `stripCloudflareResponseFormat` (`false`), `normalizeResponseModel` (`false`), `pinToolCallModel` (`false`), `enableAsyncJudge` (`false`) |\n| `taskOverrides` | `{}` | Map of `taskHint` → preferred model under `priority` routing |\n| `testPresets` | `[]` | Saved Patch Panel diagnostic payloads |",
-      "sha256": "2974a2503c54a0b34c93f3e35b134b5c2325400af291689c3805cd08ec919917"
+      "text": "|\n| `continuityPolicy` | `\"best-effort\"` | `preserve`, `best-effort`, or `stateless-only` |\n| `toolPolicy` | `[]` | Array of `{ name, argsSchema?, replay?: \"cached\"|\"off\" }` |\n| `responseSchema` | unset | JSON Schema object validated locally before returning non-streaming JSON |\n| `timeoutMs` | `120000` | Must be `>= 1000` |\n| `judgeModel` | `\"\"` | Optional model used by async quality judge when enabled |\n| `features` | object | `stripThoughtTags` (`true`), `spokenCleanup` (`false`), `stripCloudflareResponseFormat` (`false`), `normalizeResponseModel` (`false`), `pinToolCallModel` (`false`), `enableAsyncJudge` (`false`) |\n| `taskOverrides` | `{}` | Map of `taskHint` → preferred model under `priority` routing |\n| `testPresets` | `[]` | Saved Patch Panel diagnostic payloads |",
+      "sha256": "a8024e7165bdcf48f5b130058ad23b57d89dee27ce05091f88320fe04b9315c5"
     },
     {
       "chunkId": "docs/config-reference.md#localfallback",
@@ -2551,8 +2551,8 @@
       "heading": "Why does my lane take turns instead of using my order?",
       "parentHeading": "Routing",
       "kind": "heading",
-      "text": "The strategy is `auto`. It follows your order only while things are healthy. When two or more models are cooling down, or one is paused for more than 5 minutes, it takes turns through all ready models, also through your last resort. The dashboard shows \"Auto · Stressed\". A pause because the daily quota is used up does not count, unless you turn on `countDailyQuotaAsStress` under Full Config, Defaults. After a restart such a pause does count until it ends. To keep your order always, set the strategy to priority, and remove models that are almost always paused.",
-      "sha256": "8bba0c272f6f396b11c942d8dda45a4377c6f16d7289a0fb9fbe7e7be4d2ec3b"
+      "text": "The strategy is `auto`. It follows your order only while things are healthy. When two or more models are cooling down, or one is paused for more than 5 minutes, it takes turns through all ready models, except those marked as weaker under Full Config. Those answer only when none of the others can. The dashboard shows \"Auto · Stressed\". A pause because the daily quota is used up does not count, unless you turn on `countDailyQuotaAsStress` under Full Config, Defaults. After a restart such a pause does count until it ends. To keep your order always, set the strategy to priority, and remove models that are almost always paused.",
+      "sha256": "03776c7f63fffa6551dfcbab0e7b65406f97a2236196ca11b86c52cff5902034"
     },
     {
       "chunkId": "docs/faq.md#why-is-a-cooldown-24-hours",
@@ -3046,8 +3046,8 @@
       "heading": "Other Common x-switch-degraded-reason Values",
       "parentHeading": "Troubleshooting Matrix",
       "kind": "heading",
-      "text": "| `x-switch-degraded-reason` | Meaning & Fix |\n| --- | --- |\n| `all_cooling_down` | Every target in the lane is cooling or bypassed (`503`). Wait for `Retry-After` or reset cooldowns via `POST /api/reset-cooldowns`. |\n| `fallback_cost_limit_exceeded` | Candidate blocked by `maxChainSpend` or `maxFallbackCostMultiple`. Raise the cap or reorder cheaper targets first. |\n| `continuity_unportable` | Cross-provider failover blocked under `continuityPolicy: \"preserve\"` for a stateful request (`409`). Switch to `best-effort` or keep one provider for stateful calls. |\n| `ledger_persist_failed` | Durability latch tripped after a disk write error on the tool or idempotency ledger (`503`). Free disk / fix permissions and restart. |\n| `idempotency_state_unknown` | Connection dropped after sending an `Idempotency-Key` request (`502`); proxy refuses to blind-retry. Check upstream state before replaying. |\n| `zero_content_stream` | Upstream SSE ended with empty content and no `tool_calls` before commit. Proxy fails over automatically pre-commit. |\n| `stream_error_pre_chunk` | Upstream SSE emitted an error event before first content chunk. Proxy fails over automatically pre-commit. |\n| `missing_thought_signature` | Gemini `400` on non-Gemini tool history; proxy skips remaining Gemini targets for that request. |\n| `length` | Non-streaming response terminated with `finish_reason: \"length\"`. Increase `max_tokens` or enable cascade escalation. |\n| `response_invalid_json` / `response_schema_mismatch` | Output failed local `responseSchema` validation (`502`). Inspect prompt or use `cascade` to escalate. |",
-      "sha256": "775619b1b618c874fc63b2a2b713fb5f7cb5f2313d21a4f55822463b11789cb1"
+      "text": "| `x-switch-degraded-reason` | Meaning & Fix |\n| --- | --- |\n| `all_cooling_down` | Every target in the lane is cooling or bypassed (`503`). Wait for `Retry-After` or reset cooldowns via `POST /api/reset-cooldowns`. |\n| `fallback_cost_limit_exceeded` | Candidate blocked by `maxChainSpend` or `maxFallbackCostMultiple`. Raise the cap or reorder cheaper targets first. |\n| `continuity_unportable` | Cross-provider failover blocked under `continuityPolicy: \"preserve\"` for a stateful request (`409`). Switch to `best-effort` or keep one provider for stateful calls. |\n| `ledger_persist_failed` | Durability latch tripped after a disk write error on the tool or idempotency ledger (`503`). Free disk / fix permissions and restart. |\n| `idempotency_state_unknown` | Connection dropped after sending an `Idempotency-Key` request (`502`); proxy refuses to blind-retry. Check upstream state before replaying. |\n| `zero_content_stream` | Upstream SSE ended with empty content and no `tool_calls` before commit. Proxy fails over automatically pre-commit. |\n| `stream_error_pre_chunk` | Upstream SSE emitted an error event before first content chunk. Proxy fails over automatically pre-commit. |\n| `missing_thought_signature` | Gemini `400` because an earlier tool call came from another model. The proxy retries once with the placeholder that Google documents. If Gemini refuses again, it skips the remaining Gemini targets for that request. |\n| `length` | Non-streaming response terminated with `finish_reason: \"length\"`. Increase `max_tokens` or enable cascade escalation. |\n| `response_invalid_json` / `response_schema_mismatch` | Output failed local `responseSchema` validation (`502`). Inspect prompt or use `cascade` to escalate. |",
+      "sha256": "a49469b2d9ec6442a1d39cd62d7cd6fcb5e330db03015da4c886f9ae9e4d83d2"
     },
     {
       "chunkId": "docs/troubleshooting.md#quick-checks",
@@ -3073,8 +3073,8 @@
       "heading": "Upstream Error Class Matrix",
       "parentHeading": "Troubleshooting Matrix",
       "kind": "heading",
-      "text": "| Error Class | Typical Trigger | `cooldownKind` | Failover? | Alert? | `x-switch-degraded-reason` | Likely Cause & Fix |\n| --- | --- | --- | --- | --- | --- | --- |\n| `QUOTA_EXHAUSTED` | HTTP `402`, `insufficient_quota`, `free_quota`, `plan_limit_reached`, or daily quota signals on `429`/`403`/`503` | `credential` | Yes | No | `402`, `daily_quota_exhausted`, `quota_exhausted` | Account or daily key quota spent. Add a backup credential in `apiKeys`, enable `alignDailyQuotaToUtcReset: true`, or move the provider lower in the chain. |\n| `RATE_LIMIT` | HTTP `429` or `rate_limit` / `resource_exhausted` on `403`/`503`/body | `rate_limit` | Yes | No | `429`, `rate_limit` | Per-minute/second burst limit. Use `quota_headroom` or `round_robin`, add backup keys, or lower concurrency with `admission`. |\n| `TRANSIENT_UPSTREAM` | HTTP `5xx`, network error (`status: 0`), timeout / `AbortError` | `short` (on `503` if `cooldownOn503`) else `none` | Yes | No | `500`, `502`, `503`, `timeout`, `network_error` | Provider outage or slow TTFB. Raise `timeoutMs`, add a second provider host, or configure `localFallback`. |\n| `CONTEXT_LENGTH` | HTTP `400`/`413`/`422` with `context_length_exceeded` / too many tokens | `none` | Conditional (only if a larger-window target exists) | No | `context_window` | Prompt exceeds target window. Set accurate `modelCapabilities.*.contextWindow` so oversized targets are skipped pre-flight. |\n| `CONTENT_FILTER` | `finish_reason: \"content_filter\"` or safety/moderation block | `none` | No | No | `content_filter` | Upstream safety refusal passed through intentionally. Review prompt/input; failover will not retry refusals. |\n| `AUTH_CONFIG` | HTTP `401`, `403`, or `404` | `long` (1h) | Yes | Yes | `401`, `403`, `404` | Missing/invalid API key or removed model ID. Check `.env` secret, verify model ID with `GET /api/discover-models`, and remove dead targets from the lane chain. |\n| `INVALID_REQUEST` | Remaining `4xx` errors | `none` | No | No | HTTP status or `in",
-      "sha256": "2634dbf1a0fcf0244acafad4d95614a4b3935ed8d32c92770aeba95bf12012c7"
+      "text": "| Error Class | Typical Trigger | `cooldownKind` | Failover? | Alert? | `x-switch-degraded-reason` | Likely Cause & Fix |\n| --- | --- | --- | --- | --- | --- | --- |\n| `QUOTA_EXHAUSTED` | HTTP `402`, `insufficient_quota`, `free_quota`, `plan_limit_reached`, or daily quota signals on `429`/`403`/`503` | `credential` | Yes | No | `402`, `daily_quota_exhausted`, `quota_exhausted` | Account or daily key quota spent. Add a backup credential in `apiKeys`, enable `alignDailyQuotaToUtcReset: true`, or move the provider lower in the chain. |\n| `RATE_LIMIT` | HTTP `429` or `rate_limit` / `resource_exhausted` on `403`/`503`/body | `rate_limit` | Yes | No | `429`, `rate_limit` | Per-minute/second burst limit. Use `quota_headroom` or `round_robin`, add backup keys, or lower concurrency with `admission`. |\n| `TRANSIENT_UPSTREAM` | HTTP `5xx`, network error (`status: 0`), timeout / `AbortError` | `short` (on `503` if `cooldownOn503`) else `none` | Yes | No | `500`, `502`, `503`, `timeout`, `network_error` | Provider outage or slow TTFB. Raise `timeoutMs`, add a second provider host, or configure `localFallback`. |\n| `CONTEXT_LENGTH` | HTTP `400`/`413`/`422` with `context_length_exceeded` / too many tokens | `none` | Conditional (only if a larger-window target exists) | No | `context_window` | Prompt exceeds target window. Set accurate `modelCapabilities.*.contextWindow` so oversized targets are skipped pre-flight. |\n| `CONTENT_FILTER` | `finish_reason: \"content_filter\"` or safety/moderation block | `none` | No | No | `content_filter` | Upstream safety refusal passed through intentionally. Review prompt/input; failover will not retry refusals. |\n| `AUTH_CONFIG` | HTTP `401`, `403`, or `404` | `long` (1h) | Yes | Yes | `401`, `403`, `404` | Missing/invalid API key or removed model ID. Check `.env` secret, verify model ID with `GET /api/discover-models`, and remove dead targets from the lane chain. |\n| `INVALID_REQUEST` | Remaining `4xx` errors | `none` | Only after a backup model, n",
+      "sha256": "57d0543bc4106ad1c1ed329b99150626d2f5aac8acda0c558edf7dee511926c1"
     },
     {
       "chunkId": "docs/troubleshooting.md#upstream-error-class-matrix#part-2",
@@ -3082,8 +3082,8 @@
       "heading": "Upstream Error Class Matrix",
       "parentHeading": "Troubleshooting Matrix",
       "kind": "heading",
-      "text": "valid_request` | Malformed request payload or unsupported parameter. Inspect request JSON and dialect translation headers (`x-switch-inbound-dialect`, `x-switch-translated`). |",
-      "sha256": "879a93d262d8cd554d48297d907cf87f4c3a80966ad78f80eeb1355ef9b1574f"
+      "text": "ot after the first model of the lane | No | HTTP status or `invalid_request` | Malformed request payload or unsupported parameter. Inspect request JSON and dialect translation headers (`x-switch-inbound-dialect`, `x-switch-translated`). |",
+      "sha256": "e9b4069b6430777260d4e83db7efe3e9b0b2164bd2f560a21f334dae69eb0bed"
     },
     {
       "chunkId": "docs/v381-regression-audit.md#10-item-regression-audit-matrix#part-1",

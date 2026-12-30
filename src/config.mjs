@@ -535,6 +535,7 @@ export function normalizeLane(raw, idx = 0) {
     ...(raw.cascade && typeof raw.cascade === 'object' ? { cascade: normalizeCascadeConfig(raw.cascade) } : {}),
     ...(Number.isFinite(Number(raw.hedgeAfterMs)) && Number(raw.hedgeAfterMs) > 0 ? { hedgeAfterMs: Math.round(Number(raw.hedgeAfterMs)) } : {}),
     ...(raw.sessionAffinity === true ? { sessionAffinity: true } : {}),
+    ...(splitCsv(raw.weakModels).some((m) => models.includes(m)) ? { weakModels: splitCsv(raw.weakModels).filter((m) => models.includes(m)) } : {}),
     ...(typeof raw.continuityPolicy === 'string' && ['preserve', 'best-effort', 'stateless-only'].includes(raw.continuityPolicy.toLowerCase())
       ? { continuityPolicy: raw.continuityPolicy.toLowerCase() }
       : {}),
