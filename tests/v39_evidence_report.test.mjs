@@ -124,14 +124,14 @@ test('v3.9.0: CLI --replay --report supports --out, --json, and exit codes 0 / 1
 
     // Exit 2 on malformed JSONL
     const badPath = path.join(dir, 'bad.jsonl');
-    fs.writeFileSync(badPath, '{not valid json\n', 'utf8');
+    fs.writeFileSync(badPath, '\r\n{not valid json\r\n', 'utf8');
     const resBad = spawnSync(
       process.execPath,
       [serverPath, '--replay', badPath, '--report'],
       { env, encoding: 'utf8' }
     );
     assert.equal(resBad.status, 2, 'Expected exit 2 on malformed JSONL');
-    assert.match(resBad.stderr, /Malformed JSONL/);
+    assert.match(resBad.stderr, /Malformed JSONL at line 2\b/);
 
     // Exit 2 on invalid policy
     const badPolicyPath = path.join(dir, 'bad-policy.json');
@@ -168,4 +168,62 @@ test('v3.9.0: evidence report handles empty, single-entry, and sparse JSONL clea
   const sparseSummary = replayJsonlRecords(cfg, sparseLine);
   const sparseReport = generateEvidenceReport(sparseSummary, { jsonlText: sparseLine, config: cfg, version: '3.9.0', inputFile: 'sparse.jsonl' });
   assert.doesNotMatch(sparseReport, /\bundefined\b|\bNaN\b/);
+});
+
+test('v3.9.0: CLI evidence report is byte-identical across LF, CRLF, and trailing blank lines', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'subswitch-v39-'));
+  try {
+    const { cfg, cfgPath } = makeTempConfig(dir);
+    const ledgerPath = path.join(dir, 'ledger.jsonl');
+    const env = { ...process.env, CONFIG_FILE_PATH: cfgPath, ENV_FILE_PATH: path.join(dir, '.env') };
+    const lines = fs.readFileSync(sampleFixturePath, 'utf8').trimEnd().split(/\r?\n/);
+    const lf = lines.join('\n') + '\n';
+    const crlf = lines.join('\r\n') + '\r\n';
+    const variants = [lf, crlf, lf + '\n \t\n', crlf + '\r\n \t\r\n'];
+    const expectedSummary = replayJsonlRecords(cfg, lf);
+    let expectedReport;
+
+    for (const jsonlText of variants) {
+      fs.writeFileSync(ledgerPath, jsonlText, 'utf8');
+      const result = spawnSync(process.execPath, [serverPath, '--replay', ledgerPath, '--report'], { env });
+
+      assert.equal(result.status, 0, result.stderr.toString('utf8'));
+      assert.equal(result.stderr.length, 0);
+      assert.match(result.stdout.toString('utf8'), /Valid \/ Invalid Records \| 4 \/ 0/);
+      expectedReport ??= result.stdout;
+      assert.deepEqual(result.stdout, expectedReport);
+      assert.deepEqual(replayJsonlRecords(cfg, jsonlText), expectedSummary);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.9.0: CLI reports the physical line of malformed JSONL and replays surrounding records', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'subswitch-v39-'));
+  try {
+    const { cfg, cfgPath } = makeTempConfig(dir);
+    const ledgerPath = path.join(dir, 'ledger.jsonl');
+    const env = { ...process.env, CONFIG_FILE_PATH: cfgPath, ENV_FILE_PATH: path.join(dir, '.env') };
+    const [first, second] = fs.readFileSync(sampleFixturePath, 'utf8').split(/\r?\n/);
+    const jsonlText = [first, ' ', '{invalid json', second, ''].join('\r\n');
+
+    fs.writeFileSync(ledgerPath, jsonlText, 'utf8');
+    const result = spawnSync(
+      process.execPath,
+      [serverPath, '--replay', ledgerPath, '--report'],
+      { env, encoding: 'utf8' }
+    );
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Valid \/ Invalid Records \| 2 \/ 1/);
+    assert.match(result.stderr, /Malformed JSONL at line 3\b/i);
+    assert.doesNotMatch(result.stderr, /invalid json/);
+
+    const summary = replayJsonlRecords(cfg, jsonlText);
+    assert.equal(summary.skippedInvalid, 1);
+    assert.deepEqual(summary.results.map(({ line }) => line), [1, 4]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
