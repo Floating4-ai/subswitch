@@ -1398,6 +1398,7 @@ export const V3_SCRIPT = `
 
   function v3SanitizeSnapshot(cfg) {
     const clone = JSON.parse(JSON.stringify(cfg || {}));
+    delete clone.baseRevision; // An undo brings back old settings on purpose.
     if (clone.alerts && typeof clone.alerts === 'object') {
       delete clone.alerts.maskedSmtpPass;
       delete clone.alerts.smtpPass;
@@ -1699,13 +1700,17 @@ export const V3_SCRIPT = `
       + (last ? 'Latest error: ' + last : 'No recent errors.');
   }
 
+  function v3TimeZone() {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; }
+  }
+
   function v3RenderTurnHtml(turn) {
     const prov = turn.provenance || (turn.status === 'live_state' ? 'live_state' : 'docs');
     let bodyHtml = '';
     if (turn.liveStateStrip) {
       bodyHtml += '<div class="v3-live-strip">' + escHtml(v3LiveStripText(turn.liveStateStrip)) + '</div>';
     }
-    if (turn.summary && typeof turn.summary === 'object') {
+    if (turn.summary && typeof turn.summary === 'object' && !turn.summary.requests) {
       const s = turn.summary;
       const winLabel = s.windowHours ? (s.windowHours + 'h') : 'all time';
       bodyHtml += '<div style="margin-bottom:4px;font-size:0.84rem;"><strong>Total errors (' + escHtml(winLabel) + '): ' + Number(s.total || 0) + '</strong></div>';
@@ -1819,7 +1824,7 @@ export const V3_SCRIPT = `
       const r = await fetch('/api/assistant/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q, slots: v3PopoutSlots }),
+        body: JSON.stringify({ query: q, slots: v3PopoutSlots, timeZone: v3TimeZone() }),
       });
       const data = await r.json().catch(() => ({}));
       if (r.status === 404 && data.error === 'assistant_not_configured') {
@@ -1949,7 +1954,7 @@ export const V3_SCRIPT = `
       const r = await fetch('/api/assistant/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q }),
+        body: JSON.stringify({ query: q, timeZone: v3TimeZone() }),
       });
       const data = await r.json();
       if (!r.ok) {

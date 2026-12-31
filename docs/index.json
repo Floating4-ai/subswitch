@@ -23,7 +23,7 @@
     },
     {
       "path": "docs/faq.md",
-      "sha256": "d4078883371aaac86af3e1bf571865ab3f444fed45535aa176878d7e2b3f6a68"
+      "sha256": "edd12e0b00292541feff769d17e6971bb410c29b45a0c7e39cebcb4d7b5915b1"
     },
     {
       "path": "docs/glossary.md",
@@ -75,7 +75,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "41e711dbbfab366232bcf914f129404deae5dfffbf61ccbf94b82d53476101ec"
+      "sha256": "c91ffaf8217229eef50f91286c269b6c039305e374780d32b05bfd098ee731aa"
     }
   ],
   "chunks": [
@@ -616,8 +616,8 @@
       "heading": "Can I use single sign-on (SSO) for the dashboard?",
       "parentHeading": "What SUB/SWITCH does not do",
       "kind": "heading",
-      "text": "Not directly. The dashboard only has `ADMIN_PASSWORD`. For SSO, put a reverse proxy with login in front, such as Authelia, Authentik or oauth2-proxy.",
-      "sha256": "63a4da8c1be39f27ec8b0c1f141e7aea27581fc2b8ec2240b463297783968127"
+      "text": "Not directly. The dashboard has its own accounts. For SSO, put a reverse proxy with login in front, such as Authelia, Authentik or oauth2-proxy.",
+      "sha256": "751a03ca3da99263e62bb5975ecd85bf017d936a52baf3db95b13bc8f96d7c00"
     },
     {
       "chunkId": "docs/faq.md#can-it-rotate-or-renew-my-api-keys",
@@ -701,6 +701,15 @@
       "sha256": "4e1699e6ceba8f1e99723814e13a7c2f2525f3d986db5f31c33b7b705be2f5a5"
     },
     {
+      "chunkId": "docs/faq.md#do-my-apps-need-to-log-in",
+      "path": "docs/faq.md",
+      "heading": "Do my apps need to log in?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "No. Apps use the `/v1` addresses, which never ask for a user or a role. If `PROXY_API_KEY` is set, they send that key.",
+      "sha256": "7a85305a5ca73817bf339fff7e74b72cb54515ccd17adfc1763928733892fa3c"
+    },
+    {
       "chunkId": "docs/faq.md#does-a-timeout-or-a-connection-error-move-on-to-the-next-model",
       "path": "docs/faq.md",
       "heading": "Does a timeout or a connection error move on to the next model?",
@@ -760,8 +769,8 @@
       "heading": "Does it support users, roles or limits per user?",
       "parentHeading": "What SUB/SWITCH does not do",
       "kind": "heading",
-      "text": "No. There are no user accounts, no roles (RBAC) and no limits per user. There is one `PROXY_API_KEY` for apps and one `ADMIN_PASSWORD` for the dashboard. You can separate apps with their own lanes. For users and roles, put a gateway or reverse proxy in front of it.",
-      "sha256": "f674928e40a97edbd5a16872e7bb336cabe878846c6dec70f4c376c36adc67e8"
+      "text": "The dashboard has users with three roles: Viewer, Operator and Admin. There are no limits per user, and apps share one `PROXY_API_KEY`. You can separate apps with their own lanes. For keys or budgets per app or user, put a gateway in front of it.",
+      "sha256": "8ab49047885a633baaf156507e40d3b86093fd47690e04880e610e4fb436e84e"
     },
     {
       "chunkId": "docs/faq.md#does-it-work-behind-a-reverse-proxy-with-https",
@@ -769,8 +778,8 @@
       "heading": "Does it work behind a reverse proxy with HTTPS?",
       "parentHeading": "Operations and logs",
       "kind": "heading",
-      "text": "Yes, it works behind a reverse proxy. SUB/SWITCH itself speaks only plain HTTP on port 8787, so the reverse proxy (nginx, Caddy, Traefik) handles HTTPS and passes requests on. Turn off response buffering there, or streaming answers arrive all at once, and allow long timeouts. Set `PROXY_API_KEY` and `ADMIN_PASSWORD` if it can be reached from outside.",
-      "sha256": "de8e27884d6b9145ee5e56898d1689ad0a03abdfa7c57c3b0e91b682f47abb9c"
+      "text": "Yes, it works behind a reverse proxy. SUB/SWITCH itself speaks only plain HTTP on port 8787, so the reverse proxy (nginx, Caddy, Traefik) handles HTTPS and passes requests on. Turn off response buffering there, or streaming answers arrive all at once, and allow long timeouts. Set `PROXY_API_KEY` if it can be reached from outside. The proxy must pass on the `Host` header, or logging in is refused as a request from another website. It should also send `X-Forwarded-Proto`.",
+      "sha256": "f904ccfa07032a25b58bc43e63b401e99c1b345782a4e69c02afd29f0fc18736"
     },
     {
       "chunkId": "docs/faq.md#does-maxchainspend-include-failed-attempts",
@@ -953,6 +962,15 @@
       "sha256": "3073a913ed75f5f1cdcbf7543bd5286ae76344ef1b298265cb085a2ab1e6ae0f"
     },
     {
+      "chunkId": "docs/faq.md#how-do-i-add-a-user",
+      "path": "docs/faq.md",
+      "heading": "How do I add a user?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "Click your name at the top of the dashboard, then \"Users and roles\". Type a name and a first password, choose a role and click \"Add user\". Only an admin can do this. The new user can change the password from the menu with their name.",
+      "sha256": "20480fbc935bc73f32f1a934282c2d37f10b049ac61e074b0e2425e2ba23df71"
+    },
+    {
       "chunkId": "docs/faq.md#how-do-i-add-ollama-as-a-local-fallback",
       "path": "docs/faq.md",
       "heading": "How do I add Ollama as a local fallback?",
@@ -985,8 +1003,8 @@
       "heading": "How do I change the config file path?",
       "parentHeading": "Operations and logs",
       "kind": "heading",
-      "text": "Set `CONFIG_FILE_PATH` in `.env`, for example `CONFIG_FILE_PATH=/etc/subswitch/config.json`, and restart. The folder must exist and SUB/SWITCH must be allowed to write to it. `EVENTS_FILE_PATH`, `COOLDOWNS_FILE_PATH` and `CAPACITY_FILE_PATH` work the same way.",
-      "sha256": "649bfdfafd5e754339f70edad5a660b73eb6f034d0522df2ec4fc6ab88b94d18"
+      "text": "Set `CONFIG_FILE_PATH` in `.env`, for example `CONFIG_FILE_PATH=/etc/subswitch/config.json`, and restart. The folder must exist and SUB/SWITCH must be allowed to write to it. `EVENTS_FILE_PATH`, `ACCOUNTS_FILE_PATH`, `COOLDOWNS_FILE_PATH` and `CAPACITY_FILE_PATH` work the same way.",
+      "sha256": "7bf4a49403052b10af97c12ffdd809ae3723afe75e6ef8f7cf499ad2e2519958"
     },
     {
       "chunkId": "docs/faq.md#how-do-i-change-the-request-timeout-of-a-lane",
@@ -1088,6 +1106,15 @@
       "sha256": "36fd1333699832931cbde7c4399f9c9509e75c1c542c1892cedf4c57ceb016f7"
     },
     {
+      "chunkId": "docs/faq.md#how-do-i-log-in-for-the-first-time",
+      "path": "docs/faq.md",
+      "heading": "How do I log in for the first time?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "Open the dashboard. When there is no admin yet, it asks for a setup code, a name and a password of at least 10 characters. The setup code is in the log of SUB/SWITCH: with systemd use `journalctl -u subswitch | grep \"setup code\"`, with Docker use `docker logs`. The code works once. Did you already have `ADMIN_PASSWORD` in `.env`? Then log in with the name `admin` and that password.",
+      "sha256": "2b0dac11efa7df86de093425493cf63ee88e35476d1ed815ee49a20ba8138ba3"
+    },
+    {
       "chunkId": "docs/faq.md#how-do-i-make-the-judge-better",
       "path": "docs/faq.md",
       "heading": "How do I make the judge better?",
@@ -1147,8 +1174,8 @@
       "heading": "How do I set an admin password?",
       "parentHeading": "Security and privacy",
       "kind": "heading",
-      "text": "Set `ADMIN_PASSWORD` in `.env` and restart. The dashboard and `/api/` pages then ask for a login. The user name can be anything; the password is the value you set. It is off by default. `PROXY_API_KEY` is separate: it protects the `/v1` addresses that apps use.",
-      "sha256": "81f5050ca345aa2721695832c57a97d81a23b0ff782cad6d31336cddc360aea7"
+      "text": "Each person has an own account with a password. Click your name at the top of the dashboard, then \"Change my password\". `ADMIN_PASSWORD` in `.env` still works as a shared login with the name `admin`, and for scripts. You can remove it when you have an admin account of your own. `PROXY_API_KEY` is separate: it protects the `/v1` addresses that apps use.",
+      "sha256": "034e86aea8a3c19bd0dbc47a669fa3a2bd9473540e057406e403900e042e4cd6"
     },
     {
       "chunkId": "docs/faq.md#how-do-i-set-prices-for-a-model",
@@ -1277,6 +1304,15 @@
       "sha256": "f3fbb0cda30562461fe06c8c15f770a201714c6e337b7969c792368437ad7825"
     },
     {
+      "chunkId": "docs/faq.md#how-long-do-i-stay-logged-in",
+      "path": "docs/faq.md",
+      "heading": "How long do I stay logged in?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "7 days after you last used the dashboard, and 30 days at most. A restart or an update does not log you out. A new password, a closed account or \"Log out\" ends it at once.",
+      "sha256": "8963a59e5270ec2fe7b62c1b0be7a88e9d829311e75b11abe04f82d02d071b01"
+    },
+    {
       "chunkId": "docs/faq.md#how-many-tokens-or-how-much-quota-do-i-have-left",
       "path": "docs/faq.md",
       "heading": "How many tokens or how much quota do I have left?",
@@ -1295,6 +1331,15 @@
       "sha256": "1604ad878630d1acbd5a34cca5c90cd2a029eb8858117187081380ddf8dc1126"
     },
     {
+      "chunkId": "docs/faq.md#i-forgot-my-password-how-do-i-get-back-in",
+      "path": "docs/faq.md",
+      "heading": "I forgot my password. How do I get back in?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "Another admin can set a new one: click the name at the top, \"Users and roles\", then \"New password\". When nobody can log in, use the server itself. In the folder of SUB/SWITCH run `node src/server.mjs --reset-password \"Your Name\"` and type a new password. No restart is needed. If the name does not exist yet, this creates it as an admin.",
+      "sha256": "3f8bbe91cc0cb8e72038c52fa17b3c596823a764e60d24507d6c466f86c83a7d"
+    },
+    {
       "chunkId": "docs/faq.md#is-maxchainspend-per-attempt-per-request-or-per-day",
       "path": "docs/faq.md",
       "heading": "Is maxChainSpend per attempt, per request or per day?",
@@ -1309,8 +1354,8 @@
       "heading": "Is PROXY_API_KEY required?",
       "parentHeading": "Security and privacy",
       "kind": "heading",
-      "text": "No, it is optional. Without it, everyone on your network can use the `/v1` addresses. If you set it, every app must send that value as its API key. It is separate from `ADMIN_PASSWORD`, which protects the dashboard.",
-      "sha256": "342272cb0e82c9d427e84bd26eba1fa1a17fdcef6782b1d5dfd6d1177d53ff6a"
+      "text": "No, it is optional. Without it, everyone on your network can use the `/v1` addresses. If you set it, every app must send that value as its API key. It has nothing to do with the logins for the dashboard.",
+      "sha256": "ed604c1aa0242177caa897d8e77ffdb5f7cf883a9387f543479866fd54577894"
     },
     {
       "chunkId": "docs/faq.md#is-sub-switch-certified-for-example-soc-2",
@@ -1327,8 +1372,8 @@
       "heading": "Is subswitch secure?",
       "parentHeading": "Security and privacy",
       "kind": "heading",
-      "text": "SUB/SWITCH is made for a trusted home network. By default the dashboard and the API have no password and accept every computer on the network. Set `ADMIN_PASSWORD` and `PROXY_API_KEY` in `.env`, and do not open port 8787 to the internet. For access from outside use a reverse proxy with HTTPS or a VPN. Keys stay in `.env`, and there is no telemetry.",
-      "sha256": "2f2201087ce914cd33bce76c6a60aef6acfeebff15121ec995f68f487c72da91"
+      "text": "SUB/SWITCH is made for a trusted home network. The dashboard needs a login, and every person has a role. The `/v1` addresses for apps are open on your network until you set `PROXY_API_KEY` in `.env`. Do not open port 8787 to the internet. For access from outside use a reverse proxy with HTTPS or a VPN. Keys stay in `.env`, passwords are stored only as hashes, and there is no telemetry.",
+      "sha256": "a42604d297e338d701c7510eff3758ae431bb60d640e472e43ece7d23453795e"
     },
     {
       "chunkId": "docs/faq.md#is-the-cost-shown-estimated-or-real",
@@ -1390,8 +1435,8 @@
       "heading": "Is there a Prometheus endpoint?",
       "parentHeading": "Metrics and provider status",
       "kind": "heading",
-      "text": "Yes: `GET /metrics`. It needs no setting. If `ADMIN_PASSWORD` is set, Prometheus must log in with basic auth, with any user name and that password. There is also a link under System, Metrics.",
-      "sha256": "9b4a86f3e5feb34e3a25727cd92461438fbc5c8241bf3a5f8fbd5213249e3692"
+      "text": "Yes: `GET /metrics`. It needs no setting. Prometheus has to log in: set `ADMIN_PASSWORD` in `.env` and use basic auth with any user name and that password. There is also a link under System, Metrics.",
+      "sha256": "56f599e0f4a05770c557c235019e571099ec7266151d32806dcd7560b802f176"
     },
     {
       "chunkId": "docs/faq.md#is-there-any-telemetry",
@@ -1993,8 +2038,8 @@
       "heading": "What is the audit log?",
       "parentHeading": "Operations and logs",
       "kind": "heading",
-      "text": "A record of administrator changes in SUB/SWITCH, not of AI requests. It records settings being saved, API keys being changed (the names only, never the values), cooldowns being cleared and tool-ledger entries being resolved. Hash chain: each entry carries a fingerprint of the entry before it, so a later change or removal is detected. Check it with: `node src/server.mjs --verify-audit`. It is kept after a restart only if `AUDIT_LOG_PATH` is set.",
-      "sha256": "ee01e6623131f60d57387b979ab20517671d4af1ef2930683ea634d34b639571"
+      "text": "A record of administrator changes in SUB/SWITCH, not of AI requests. It records logins, wrong logins, changes to users, settings being saved, API keys being changed (the names only, never the values), cooldowns being cleared and tool-ledger entries being resolved. Hash chain: each entry carries a fingerprint of the entry before it, so a later change or removal is detected. Check it with: `node src/server.mjs --verify-audit`. It is kept after a restart only if `AUDIT_LOG_PATH` is set.",
+      "sha256": "1cef5f346a00358ab717e9f6cfba7af18e805adb98c5695764de68db348c3a01"
     },
     {
       "chunkId": "docs/faq.md#what-is-the-call-inspector",
@@ -2393,6 +2438,15 @@
       "sha256": "7b58ae4bfbf21f825d14d727c2fd9ec5dfc14b5bcdac8098ada9a8a032c5fcfe"
     },
     {
+      "chunkId": "docs/faq.md#which-roles-are-there",
+      "path": "docs/faq.md",
+      "heading": "Which roles are there?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "Three. Viewer: sees lanes, errors and costs and asks the Assistant, but does not see what apps asked or answered. Operator: also clears cooldowns, pauses and tests models and reads requests. Admin: everything, including settings, keys and users. The server checks the role on every request.",
+      "sha256": "b8d6a84cd01106812710a64179a90ef4a2748ab6ca533a26e0d611b193bf73ea"
+    },
+    {
       "chunkId": "docs/faq.md#which-settings-are-for-one-lane-and-which-for-all-lanes",
       "path": "docs/faq.md",
       "heading": "Which settings are for one lane and which for all lanes?",
@@ -2526,6 +2580,15 @@
       "kind": "heading",
       "text": "There is no lane with the id \"assistant\" yet. Open the Assistant in the dashboard and click Auto-configure, check the preview, then \"Confirm & Save\". Searching the docs works without that lane.",
       "sha256": "f943ec41240a8a2cd7c2e0addccc6b65e24140ef29aa49cbdf9c180a5a0c5b63"
+    },
+    {
+      "chunkId": "docs/faq.md#why-does-it-say-too-many-wrong-passwords",
+      "path": "docs/faq.md",
+      "heading": "Why does it say too many wrong passwords?",
+      "parentHeading": "Security and privacy",
+      "kind": "heading",
+      "text": "After 5 wrong passwords for a name you wait 30 seconds, and each further one doubles that, up to 15 minutes. Wait, then try again. The right password also has to wait. An hour without a wrong password clears the count.",
+      "sha256": "e39620f26c95ae12aab71254206b1dc2c02cc7f4d8ed5f697abd910bd46ad0bc"
     },
     {
       "chunkId": "docs/faq.md#why-does-my-image-request-fail",
@@ -3217,8 +3280,8 @@
       "heading": "Configuration & Auth",
       "parentHeading": "SUB/SWITCH",
       "kind": "heading",
-      "text": "- Secrets live in `.env` (see `.env.example`).\n- Lanes, providers, cooldowns, and alert settings live in `data/config.json` and can be edited live in the dashboard (**Configure**).\n- `PROXY_API_KEY` (optional Bearer token for `/v1/*`) and `ADMIN_PASSWORD` (optional Basic auth for the dashboard and `/api/*`) are off by default for trusted LANs or reverse proxies.",
-      "sha256": "271466e8efa17ff872ba7e4d411616eb6836e1e196be64fcb7d7f68df5f719b0"
+      "text": "- Secrets live in `.env` (see `.env.example`).\n- Lanes, providers, cooldowns, and alert settings live in `data/config.json` and can be edited live in the dashboard (**Configure**).\n- `PROXY_API_KEY` (optional Bearer token for `/v1/*`) is off by default for trusted LANs or reverse proxies.\n- The dashboard and `/api/*` need a login with a role: **Viewer**, **Operator** or **Admin**. On the first start, the log shows a setup code for the first admin. Accounts live in `data/accounts.json`, with hashed passwords. Lost password: `node src/server.mjs --reset-password \"Name\"`.\n- `ADMIN_PASSWORD` (optional) is a shared admin login with the name `admin`, and Basic or Bearer auth for scripts and Prometheus.",
+      "sha256": "fca4bb66664fc8554c6944513c6dfb9d0aa2ba7ba8f8d85604d8a6a7aa1274ac"
     },
     {
       "chunkId": "README.md#documentation-grounded-configuration-assistant-v4-1-1#part-1",

@@ -6,6 +6,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
+import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import {
   readEnvFile,
@@ -14,6 +16,7 @@ import {
   writeJsonFile,
   loadOrMigrateConfig,
 } from './config.mjs';
+import { accountsFile, createAccounts } from './accounts.mjs';
 import { createSwitchProxy } from './proxy.mjs';
 import { createUpdateChecker } from './updates.mjs';
 import { validateConfig } from './validate.mjs';
@@ -25,7 +28,7 @@ import { checkCatalogProvenance } from './catalog.mjs';
 import { validatePolicyConfig } from './policy.mjs';
 import { loadCanaryProbes, loadCanaryState, saveCanaryState, runCanarySuite } from './canary.mjs';
 
-const APP_VERSION = '4.2.3';
+const APP_VERSION = '4.3.0';
 
 const envFilePath = path.resolve(process.env.ENV_FILE_PATH || '.env');
 
@@ -34,6 +37,7 @@ const mergedEnv = { ...process.env, ...fileEnv };
 
 // ENV_FILE_PATH must come from the real environment; every other path may also be set in .env.
 const configFilePath = path.resolve(mergedEnv.CONFIG_FILE_PATH || './data/config.json');
+const accountsFilePath = path.resolve(mergedEnv.ACCOUNTS_FILE_PATH || path.join(path.dirname(configFilePath), 'accounts.json'));
 const eventsFilePath = path.resolve(mergedEnv.EVENTS_FILE_PATH || './data/events.json');
 const cooldownsFilePath = path.resolve(mergedEnv.COOLDOWNS_FILE_PATH || './data/cooldowns.json');
 const capacityFilePath = path.resolve(mergedEnv.CAPACITY_FILE_PATH || './data/capacity.json');
@@ -60,6 +64,32 @@ if (verifyAuditIdx !== -1) {
     console.error(`[verify-audit] ERROR: ${res.error || res.reason || 'unreadable audit file'}`);
   }
   process.exit(res.exitCode);
+}
+
+// --reset-password <name>: for the owner of the server, when nobody can log in any more.
+const resetIdx = process.argv.indexOf('--reset-password');
+if (resetIdx !== -1) {
+  const name = String(process.argv[resetIdx + 1] || '').trim();
+  if (!name || name.startsWith('--')) {
+    console.error('[accounts] Use: node src/server.mjs --reset-password <name>');
+    process.exit(1);
+  }
+  const ask = (label) => new Promise((resolve) => {
+    process.stdout.write(label);
+    if (!process.stdin.isTTY) { let all = ''; process.stdin.setEncoding('utf8').on('data', (d) => { all += d; }).on('end', () => resolve(all.split(/\r?\n/)[0])); return; }
+    const rl = readline.createInterface({ input: process.stdin, output: new Writable({ write: (_c, _e, done) => done() }), terminal: true });
+    rl.question('', (answer) => { rl.close(); process.stdout.write('\n'); resolve(answer); });
+  });
+  try {
+    const password = await ask(`New password for "${name}" (nothing shows while you type): `);
+    if (process.stdin.isTTY && password !== await ask('The same password again: ')) throw new Error('The two passwords are different. Nothing was changed.');
+    const done = await createAccounts({ store: accountsFile(accountsFilePath) }).rescue(name, password);
+    console.log(`[accounts] ${done === 'created' ? `Created the admin account "${name}".` : `"${name}" has a new password and is an admin. Older logins of this account are closed.`} No restart needed.`);
+    process.exit(0);
+  } catch (err) {
+    console.error(`[accounts] ${err.message}`);
+    process.exit(1);
+  }
 }
 
 // --init <preset> [--force]
@@ -433,6 +463,7 @@ const { server, gracefulShutdown } = createSwitchProxy({
     maxQueueWaitMs: mergedEnv.MAX_QUEUE_WAIT_MS,
   }).filter(([, v]) => v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v))).map(([k, v]) => [k, Number(v)])),
   ...(faultFetchImpl ? { fetchImpl: faultFetchImpl } : {}),
+  createAccountsFor: (envPassword) => createAccounts({ store: accountsFile(accountsFilePath), envPassword }),
   updateChecker,
   onSaveConfig: (nextConfig) => writeJsonFile(configFilePath, nextConfig),
   onSaveSecrets: (updates) => writeEnvFile(envFilePath, updates),

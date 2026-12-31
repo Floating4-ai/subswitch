@@ -1,7 +1,7 @@
 /**
  * Plain-language answers built only from live state. No model call, no network, no secrets.
  */
-import { getAdmissionStats, getConfigSummary, getCooldowns, getErrorSummary, getRecentErrors, formatCompactErrorRow } from './assistant_state.mjs';
+import { getAdmissionStats, getConfigSummary, getCooldowns, getErrorSummary, getRecentErrors, groupErrorsByRequest, formatCompactErrorRow } from './assistant_state.mjs';
 
 const EXPLAIN = {
   RATE_LIMIT: ['The provider refused the request because too many were sent in a short time.', 'It usually clears by itself. If it happens often, spread requests over more models (round_robin or quota_headroom) or send fewer at once.'],
@@ -38,11 +38,37 @@ export function explainErrorRow(row) {
   return hit ? { cause: hit[0], fix: hit[1] } : null;
 }
 
+/** Why one model did not answer, in a few words. */
+const SHORT = { RATE_LIMIT: 'too many requests', QUOTA_EXHAUSTED: 'quota used up', AUTH_CONFIG: 'key or model not accepted', TIMEOUT: 'too slow', NETWORK: 'not reachable', TRANSIENT_UPSTREAM: 'provider had a problem', CONTEXT_LENGTH: 'prompt too long', CONTENT_FILTER: 'refused for safety reasons', INVALID_REQUEST: 'did not accept the request' };
+export function shortReason(row) {
+  const msg = String(row?.message || '');
+  if (/thought_signature/.test(msg)) return 'would not continue the work of another model';
+  const hit = explainErrorRow(row);
+  const key = Object.keys(EXPLAIN).find((k) => EXPLAIN[k][0] === hit?.cause) || '';
+  return SHORT[key] || SHORT[key.replace(/_\d+$/, '')] || (row?.status ? `error ${row.status}` : 'error');
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function clock(iso, timeZone, nowMs) {
+  const at = new Date(iso || NaN);
+  if (Number.isNaN(at.getTime())) return '';
+  const opts = (zone) => ({ hour: 'numeric', minute: '2-digit', ...(nowMs - at.getTime() > 12 * 3600_000 ? { month: 'short', day: 'numeric' } : {}), timeZone: zone });
+  try { if (timeZone) return at.toLocaleString('en-US', opts(timeZone)); } catch { /* unknown time zone */ }
+  return `${at.toLocaleString('en-US', opts('UTC'))} UTC`;
+}
+
+function tellRequest(g, timeZone, nowMs) {
+  const chain = g.errors.map((e) => `\`${e.model || 'unknown model'}\` ${shortReason(e)}`).join(', then ');
+  const end = { answered: `**answered** by \`${g.answeredBy}\``, cut_off: `**cut-off answer** from \`${g.answeredBy}\``, no_answer: '**no answer**', open: '**not finished yet**', unknown: 'outcome not known' }[g.outcome];
+  return `- ${[clock(g.newest, timeZone, nowMs), g.lane].filter(Boolean).join(' · ')}: ${end}. ${chain}.`;
+}
+
 const ERROR_CHIPS = ['Count by lane', 'Filter to 503 only', 'Show raw rows'];
 const line = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${v}`).join(' · ') || 'none';
 const label = (id) => `**${id}**`;
 
-export function buildLiveAnswer({ plan, health = {}, events = [], config = {}, slots = {}, nowMs = Date.now() }) {
+export function buildLiveAnswer({ plan, health = {}, events = [], config = {}, slots = {}, timeZone = '', nowMs = Date.now() }) {
   const args = plan.args || {};
   const next = { ...slots };
   const lanes = Array.isArray(health.lanes) ? health.lanes : [];
@@ -95,10 +121,21 @@ export function buildLiveAnswer({ plan, health = {}, events = [], config = {}, s
     out.receipts = [r.receipt];
     const count = (f) => { const o = {}; for (const x of r.rows) { const k = String(f(x) ?? 'unknown'); o[k] = (o[k] || 0) + 1; } return o; };
     out.summary = { total: r.rows.length, windowLabel: 'recent', byStatus: count((x) => x.status ?? x.errorClass ?? 'other'), byLane: count((x) => x.lane), byProvider: count((x) => x.provider) };
-    out.answer = r.rows.length === 0
-      ? `No errors found${filterText ? ` for ${filterText}` : ''} in the events that subswitch still keeps.${coverage()}`
-      : `${filterText ? `Newest errors for ${filterText}:\n` : ''}${out.rows.map((x) => `- ${x.compact}`).join('\n')}`;
-    out.chips = ERROR_CHIPS;
+    const all = groupErrorsByRequest({ events, rows: r.rows, nowMs });
+    const lost = all.filter((g) => g.outcome === 'no_answer');
+    const ok = all.filter((g) => g.outcome === 'answered' || g.outcome === 'cut_off').length;
+    const shown = args.onlyLost ? lost : [...lost, ...all.filter((g) => g.outcome !== 'no_answer')];
+    if (args.onlyLost) out.rows = out.rows.filter((x) => lost.some((g) => g.requestId === x.requestId));
+    out.summary.requests = { total: all.length, answered: ok, noAnswer: lost.length };
+    const where = filterText ? ` for ${filterText}` : '';
+    if (r.rows.length === 0) out.answer = `No errors found${where} in the events that subswitch still keeps.${coverage()}`;
+    else if (args.onlyLost && lost.length === 0) out.answer = `Every request${where} got an answer, as far as the kept events show. ${plural(ok, 'request')} needed another model.${coverage()}`;
+    else {
+      const head = args.onlyLost ? `**${plural(lost.length, 'request')} got no answer${where}:**`
+        : `**${plural(r.rows.length, 'error')}${where}, in ${plural(all.length, 'request')}.** ${lost.length === 0 && ok === all.length ? 'Every one of them still got an answer.' : `${ok} still got an answer, ${lost.length} did not.`}`;
+      out.answer = `${head}\n\n${shown.slice(0, 10).map((g) => tellRequest(g, timeZone, nowMs)).join('\n')}${shown.length > 10 ? `\n- … and ${shown.length - 10} more` : ''}${coverage()}`;
+    }
+    out.chips = ['Which requests got no answer?', ...ERROR_CHIPS.slice(0, 2)];
     remember(r.rows);
   } else if (plan.tool === 'get_cooldowns') {
     const r = getCooldowns({ lanes, ...args, nowMs });

@@ -95,6 +95,30 @@ export function getRecentErrors({ events = [], limit = 10, statusCode, lane, pro
   };
 }
 
+/**
+ * Puts the errors of one request together and says how the request ended.
+ * One request can fail on several models and still be answered by the next one.
+ */
+export function groupErrorsByRequest({ events = [], rows = [], nowMs = Date.now(), openMs = 120_000 } = {}) {
+  const groups = new Map();
+  rows.forEach((row, i) => {
+    const key = row.requestId || `single-${i}`;
+    if (!groups.has(key)) groups.set(key, { requestId: row.requestId || null, lane: row.lane, newest: row.timestamp, errors: [] });
+    groups.get(key).errors.unshift(row); // Rows come newest first, a story is told oldest first.
+  });
+  for (const g of groups.values()) {
+    const own = g.requestId ? events.filter((e) => e?.requestId === g.requestId) : [];
+    const done = own.find((e) => e.type === 'success' || e.type === 'failover');
+    const truncated = own.some((e) => e.errorClass === 'OUTPUT_TRUNCATED');
+    const last = Date.parse(String(own[0]?.timestamp || g.newest || ''));
+    g.answeredBy = done?.model || null;
+    g.outcome = done ? (truncated ? 'cut_off' : 'answered')
+      : !g.requestId ? 'unknown'
+        : nowMs - last < openMs ? 'open' : 'no_answer';
+  }
+  return [...groups.values()];
+}
+
 export function formatCompactErrorRow(row) {
   if (!row || typeof row !== 'object') return '';
   const code = row.status ?? row.type ?? 'err';
@@ -408,6 +432,9 @@ export function classifyOperatorQuery(query, slots = {}, knownLaneIds = [], know
   if (IDENTIFIER_RE.test(q)) return null;
   if (/\bhow many\b.*\b(can|could|should|may|allowed|before|max(?:imum)?)\b/.test(lower)) return null;
   const whatIs = /^(?:so |ok |and )*(?:what (?:is|are)|whats)\b/.test(lower);
+
+  // "Which requests got no answer?"
+  if (/^(?:show |list |tell me )?(?:me )?(?:the )?(?:which |what |how many |any )?requests? (?:that |which )?(?:failed|got no answer|were not answered|had no answer)\b/.test(lower)) return laneOrAsk({ tool: 'get_recent_errors', args: { limit: 50, onlyLost: true, ...scope } });
 
   const errorWord = /\b(errors?|failures?|failed requests?|rate[- ]limits?|40[0134689]s?|413s?|422s?|429s?|50[0234]s?|529s?)\b/.test(lower);
   if (errorWord) {

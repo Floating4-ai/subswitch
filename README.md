@@ -165,7 +165,9 @@ SUB/SWITCH includes an **opt-in**, zero-dependency documentation assistant power
 ## Configuration & Auth
 - Secrets live in `.env` (see `.env.example`).
 - Lanes, providers, cooldowns, and alert settings live in `data/config.json` and can be edited live in the dashboard (**Configure**).
-- `PROXY_API_KEY` (optional Bearer token for `/v1/*`) and `ADMIN_PASSWORD` (optional Basic auth for the dashboard and `/api/*`) are off by default for trusted LANs or reverse proxies.
+- `PROXY_API_KEY` (optional Bearer token for `/v1/*`) is off by default for trusted LANs or reverse proxies.
+- The dashboard and `/api/*` need a login with a role: **Viewer**, **Operator** or **Admin**. On the first start, the log shows a setup code for the first admin. Accounts live in `data/accounts.json`, with hashed passwords. Lost password: `node src/server.mjs --reset-password "Name"`.
+- `ADMIN_PASSWORD` (optional) is a shared admin login with the name `admin`, and Basic or Bearer auth for scripts and Prometheus.
 
 ## Optional Update Checker
 Update checking is **off by default** and sends zero telemetry or instance IDs. When enabled, it polls once every 24 hours with a 5s timeout and fails silently when offline:

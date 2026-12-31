@@ -2,6 +2,27 @@
 
 All notable changes to **SUB/SWITCH** are documented here.
 
+## [4.3.0] — 2026-12-31
+
+### Before you update
+- **The dashboard now always needs a login.** With `ADMIN_PASSWORD` in `.env`, log in with the name `admin` and that password. Without it, the dashboard asks for a setup code that is in the log of subswitch. Apps on `/v1` are not affected.
+- Browsers always use the login page. The password in `ADMIN_PASSWORD` as Basic auth is for scripts and monitoring only.
+- Scripts and Prometheus that read `/api/` or `/metrics` without a password need `ADMIN_PASSWORD` now.
+
+### Added
+- **Users and three roles.** Viewer sees lanes, errors and costs and asks the Assistant. Operator also clears cooldowns, pauses and tests models. Admin can do everything. An admin manages users from the menu with their name.
+- Wrong passwords are slowed down. A login ends after 7 days without use.
+- `node src/server.mjs --reset-password "Name"` helps when nobody can log in.
+- The audit log shows who made a change.
+- Closing Full Config with unsaved changes asks first.
+- The Assistant tells errors per request: how many requests had errors, which still got an answer and which did not.
+- `--replay` with `--report` names the line of the first malformed record. Thanks to @sogav21 (#18).
+
+### Fixed
+- An older window can no longer overwrite newer settings. The save is refused with `409 config_changed`.
+- Another website can no longer send changes to subswitch through your browser.
+- A malformed address gets a `400` and no longer a server error.
+
 ## [4.2.3] — 2026-12-29
 
 ### Fixed

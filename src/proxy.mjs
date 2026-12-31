@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
+import { fromAnotherSite, loginCookie, neededRole, readCookie, roleAtLeast } from './accounts.mjs';
+import { LOGIN_PAGE, SETUP_PAGE } from './login_page.mjs';
 import {
   sendSmtpEmail,
   renderCriticalEmail,
@@ -85,7 +87,7 @@ import {
   createChatToResponsesStreamTranslator,
 } from './responses_ir.mjs';
 
-const APP_VERSION = '4.2.3';
+const APP_VERSION = '4.3.0';
 
 const ALLOWED_OPENAI_CHAT_FIELDS = new Set([
   'model',
@@ -830,6 +832,8 @@ export function createSwitchProxy({
   initialCanaryState = null,
   proxyApiKey = '',
   adminPassword = '',
+  // Accounts with roles. Without it, one shared password (or none) opens everything, as before 4.3.
+  createAccountsFor = null,
   port = 8787,
   updateChecker = null,
   onSaveConfig = null,
@@ -1010,9 +1014,11 @@ export function createSwitchProxy({
   };
   function broadcastSseEvent(eventName, payload) {
     if (sseEventClients.size === 0) return;
-    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const clientRes of Array.from(sseEventClients)) {
       try {
+        const user = userOf(clientRes.switchRequest);
+        if (!user) { clientRes.end(); sseEventClients.delete(clientRes); continue; }
+        const frame = `event: ${eventName}\ndata: ${JSON.stringify(eventFor(user, payload))}\n\n`;
         if (clientRes.writableEnded || clientRes.destroyed) {
           sseEventClients.delete(clientRes);
         } else {
@@ -2291,6 +2297,7 @@ export function createSwitchProxy({
       providers: providersOut,
       config: {
         ...config,
+        baseRevision: configRevision(),
         alerts: {
           ...config.alerts,
           hasSmtpPass: Boolean(secrets.SMTP_PASS),
@@ -2461,12 +2468,166 @@ export function createSwitchProxy({
     return false;
   }
 
-  function checkAdminAuth(req, res) {
-    if (isAdmin(req)) return true;
-    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="SUB/SWITCH"', 'Content-Type': 'text/plain' });
-    res.end('Authentication required');
-    return false;
+  const accounts = createAccountsFor ? createAccountsFor(() => activeAdminPass) : null;
+  let toldSetupCode = '';
+  /** Also when the last admin login disappears while subswitch runs, for example when ADMIN_PASSWORD is removed. */
+  function tellSetupCode() {
+    if (!accounts?.needsSetup() || toldSetupCode === accounts.setupCode()) return;
+    toldSetupCode = accounts.setupCode();
+    logger.log?.(`[subswitch] There is no admin yet. Open the dashboard and use this setup code: ${toldSetupCode}`);
   }
+  tellSetupCode();
+
+  /** Who sends this request, or null. */
+  function userOf(req) {
+    if (!accounts) return isAdmin(req) ? { id: 'legacy', name: 'admin', role: 'admin' } : null;
+    const user = accounts.userOf(readCookie(req));
+    if (user) return user;
+    // Scripts keep using the admin password from .env.
+    if (!activeAdminPass || !req.headers.authorization) return null;
+    // A browser keeps sending the password that it learned before 4.3, so nobody could log out. Browsers use the login page.
+    if (/^Basic /i.test(req.headers.authorization) && /^Mozilla\//.test(String(req.headers['user-agent'] || ''))) return null;
+    return accounts.script(() => isAdmin(req), String(req.socket?.remoteAddress || '')) ? { id: 'env:admin', name: 'admin', role: 'admin' } : null;
+  }
+
+  function sendJson(res, status, body, headers = {}) {
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
+    res.end(JSON.stringify(body));
+  }
+
+  /** Everything behind this check needs a login, the right role, and must not come from another website. */
+  function checkAccess(req, res, urlPath) {
+    const method = String(req.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD' && fromAnotherSite(req)) {
+      sendJson(res, 403, { ok: false, code: 'other_website', error: 'This request came from another website, so subswitch refused it.' });
+      return false;
+    }
+    const user = userOf(req);
+    if (!user) {
+      if (accounts && method === 'GET' && String(req.headers.accept || '').includes('text/html')) {
+        res.writeHead(302, { Location: '/login', 'Cache-Control': 'no-store' });
+        res.end();
+      } else if (accounts) sendJson(res, 401, { ok: false, code: 'login_needed', error: 'Log in first.' });
+      else {
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="SUB/SWITCH"', 'Content-Type': 'text/plain' });
+        res.end('Authentication required');
+      }
+      return false;
+    }
+    req.switchUser = user;
+    const role = neededRole(method, urlPath);
+    if (!roleAtLeast(user.role, role)) {
+      sendJson(res, 403, { ok: false, code: 'role', error: `This needs the role ${role[0].toUpperCase()}${role.slice(1)}. Your role is ${user.role[0].toUpperCase()}${user.role.slice(1)}.` });
+      return false;
+    }
+    return true;
+  }
+
+  /** Keys, mail settings and the text of requests go only to those who may see them. */
+  function eventFor(user, ev) {
+    if (user?.role !== 'viewer' || !ev?.inspect) return ev;
+    const { request: _q, response: _a, rawPayload: _p, ...inspect } = ev.inspect;
+    return { ...ev, inspect };
+  }
+  function healthFor(user) {
+    const health = buildHealthPayload();
+    if (user?.role === 'admin') return health;
+    const bare = (l) => ({ ...l, testPresets: [] });
+    return {
+      ...health,
+      providers: health.providers.map(({ maskedApiKey: _k, accountId: _i, ...p }) => p),
+      lanes: health.lanes.map(user?.role === 'viewer' ? bare : (l) => l),
+      config: { ...health.config, alerts: {}, ...(user?.role === 'viewer' ? { lanes: health.config.lanes.map(bare) } : {}) },
+      recentEvents: health.recentEvents.map((ev) => eventFor(user, ev)),
+    };
+  }
+
+  async function readSmallJson(req) {
+    let size = 0;
+    const parts = [];
+    for await (const part of req) {
+      size += part.length;
+      if (size > 4096) throw Object.assign(new Error('Too much text.'), { status: 413 });
+      parts.push(part);
+    }
+    try { return JSON.parse(Buffer.concat(parts).toString('utf8') || '{}') || {}; } catch { throw Object.assign(new Error('Invalid JSON.'), { status: 400 }); }
+  }
+
+  function dropClosedStreams() {
+    for (const c of Array.from(sseEventClients)) if (!userOf(c.switchRequest)) { c.end(); sseEventClients.delete(c); }
+  }
+
+  /** The pages and calls around logging in. Returns true when it has answered. */
+  async function handleAccounts(req, res, urlPath) {
+    if (!accounts) return false;
+    if (req.method === 'GET' && urlPath === '/login') {
+      const setup = accounts.needsSetup();
+      tellSetupCode();
+      if (!setup && userOf(req)) { res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' }); res.end(); return true; }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
+      res.end(setup ? SETUP_PAGE : LOGIN_PAGE);
+      return true;
+    }
+    const own = ['/api/login', '/api/setup', '/api/logout', '/api/me/password', '/api/users'];
+    if (!own.includes(urlPath)) return false;
+    const address = String(req.socket?.remoteAddress || '');
+    const audit = (actor, action, target = '', details) => auditLog.record({ actor, action, target, ...(details ? { details } : {}) });
+    try {
+      if (req.method === 'GET' && urlPath === '/api/users') {
+        if (checkAccess(req, res, urlPath)) sendJson(res, 200, { ok: true, users: accounts.list(), sharedPassword: Boolean(activeAdminPass) });
+        return true;
+      }
+      if (req.method !== 'POST') { sendJson(res, 405, { ok: false, error: 'Use POST.' }); return true; }
+      if (fromAnotherSite(req)) { sendJson(res, 403, { ok: false, code: 'other_website', error: 'This request came from another website, so subswitch refused it.' }); return true; }
+      if (urlPath === '/api/login' || urlPath === '/api/setup') {
+        const input = await readSmallJson(req);
+        const first = urlPath === '/api/setup';
+        try {
+          const { user, token } = await (first ? accounts.setup(input, address) : accounts.login(input, address));
+          audit(user.name, first ? 'first_admin' : 'login', user.name);
+          sendJson(res, 200, { ok: true, user }, { 'Set-Cookie': loginCookie(req, token) });
+        } catch (err) {
+          if (err.status === 401) audit('unknown', first ? 'setup_failed' : 'login_failed', first ? '' : accounts.knownName(input.name));
+          throw err;
+        }
+        return true;
+      }
+      const token = readCookie(req);
+      if (urlPath === '/api/logout') {
+        if (token) accounts.logout(token);
+        sendJson(res, 200, { ok: true }, { 'Set-Cookie': loginCookie(req, '') });
+        return true;
+      }
+      const user = userOf(req);
+      if (!user) { sendJson(res, 401, { ok: false, code: 'login_needed', error: 'Log in first.' }); return true; }
+      if (urlPath === '/api/me/password') {
+        await accounts.changeOwnPassword(user, await readSmallJson(req), token, address);
+        audit(user.name, 'password_changed', user.name);
+        sendJson(res, 200, { ok: true });
+        return true;
+      }
+      if (!checkAccess(req, res, urlPath)) return true;
+      const input = await readSmallJson(req);
+      const id = String(input.id || '');
+      const actions = {
+        create: () => accounts.create(input),
+        role: () => accounts.setRole(id, input.role),
+        password: () => accounts.setPassword(id, input.password),
+        close: () => accounts.close(id),
+        reopen: () => accounts.reopen(id),
+      };
+      if (!Object.hasOwn(actions, input.action)) { sendJson(res, 400, { ok: false, error: 'Unknown action.' }); return true; }
+      const changed = await actions[input.action]();
+      audit(user.name, `account_${input.action}`, changed.name, { role: changed.role });
+      dropClosedStreams();
+      sendJson(res, 200, { ok: true, users: accounts.list() });
+    } catch (err) {
+      if (!err.status) logger.error?.(`[subswitch] accounts: ${err.message}`);
+      sendJson(res, err.status || 500, { ok: false, error: err.status ? err.message : 'The accounts file could not be read or saved. See the log of subswitch.' });
+    }
+    return true;
+  }
+
 
   function detectStatefulRequest(payloadObj, { dialect = 'chat' } = {}) {
     if (!payloadObj || typeof payloadObj !== 'object') return { stateful: false, reason: '' };
@@ -4864,6 +5025,12 @@ export function createSwitchProxy({
     res.end(finalText);
   }
 
+  // Every copy of the settings that leaves the server carries this mark. A save that brings back an old mark
+  // comes from a window that has not seen the newest settings.
+  function configRevision() {
+    return crypto.createHash('sha256').update(JSON.stringify(config)).digest('hex').slice(0, 16);
+  }
+
   async function handleSaveConfig(req, res) {
     const rawBody = await readRequestBody(req);
     let body;
@@ -4874,6 +5041,12 @@ export function createSwitchProxy({
     }
 
     const wrapped = (body && typeof body.config === 'object' && body.config && !Array.isArray(body.config)) ? body.config : {};
+    const baseRevision = body.baseRevision ?? wrapped.baseRevision;
+    if (baseRevision && baseRevision !== configRevision()) {
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, code: 'config_changed', error: 'The settings were changed in another window. Nothing was saved, so that those changes are not lost. Reload the page and make your change again.' }));
+      return;
+    }
     const bodyLanes = Array.isArray(body.lanes)
       ? body.lanes
       : Array.isArray(wrapped.lanes)
@@ -4968,10 +5141,10 @@ export function createSwitchProxy({
     let note = 'Applied live';
     try {
       if (onSaveConfig) await onSaveConfig(config);
-      auditLog.record({ actor: 'admin', action: 'config_reload', target: 'config.json' });
+      auditLog.record({ actor: req.switchUser?.name || 'admin', action: 'config_reload', target: 'config.json' });
       if (onSaveSecrets && Object.keys(secretUpdates).length > 0) {
         await onSaveSecrets(secretUpdates);
-        auditLog.record({ actor: 'admin', action: 'secrets_update', target: '.env', details: { keys: Object.keys(secretUpdates) } });
+        auditLog.record({ actor: req.switchUser?.name || 'admin', action: 'secrets_update', target: '.env', details: { keys: Object.keys(secretUpdates) } });
       }
       note = Object.keys(secretUpdates).length > 0
         ? 'Saved config.json and updated .env secrets'
@@ -4982,7 +5155,7 @@ export function createSwitchProxy({
 
     recordEvent('config', `${note} (${config.lanes.length} lane(s), ${config.providers.length} provider(s))${validation.warnings.length ? ` · ${validation.warnings.length} warning(s)` : ''}`);
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, message: note, warnings: validation.warnings, health: buildHealthPayload() }));
+    res.end(JSON.stringify({ ok: true, message: note, warnings: validation.warnings, health: healthFor(req.switchUser) }));
   }
 
   async function handleSavePreset(req, res) {
@@ -5011,7 +5184,7 @@ export function createSwitchProxy({
     if (onSaveConfig) await onSaveConfig(config);
     recordEvent('config', `[${lane.label}] Saved test preset "${preset.label}"`, { lane: lane.id });
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, preset, health: buildHealthPayload() }));
+    res.end(JSON.stringify({ ok: true, preset, health: healthFor(req.switchUser) }));
   }
 
   async function handleDeletePreset(req, res) {
@@ -5039,7 +5212,7 @@ export function createSwitchProxy({
     if (onSaveConfig) await onSaveConfig(config);
     recordEvent('config', `[${lane.label}] Deleted test preset "${removed.label}"`, { lane: lane.id });
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, deletedId: removed.id, health: buildHealthPayload() }));
+    res.end(JSON.stringify({ ok: true, deletedId: removed.id, health: healthFor(req.switchUser) }));
   }
 
   async function handleTestModel(req, res) {
@@ -5066,7 +5239,7 @@ export function createSwitchProxy({
       res.end(JSON.stringify({
         ok: true,
         results: [{ model: `lane:${lane.id} (${result.headers['X-Proxy-Model'] || '-'})`, status: result.status, ok: result.status >= 200 && result.status < 300, ms, body: truncateText(bodyText, 4000) }],
-        health: buildHealthPayload(),
+        health: healthFor(req.switchUser),
       }));
       return;
     }
@@ -5092,7 +5265,7 @@ export function createSwitchProxy({
       }
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, results, health: buildHealthPayload() }));
+    res.end(JSON.stringify({ ok: true, results, health: healthFor(req.switchUser) }));
   }
 
   async function handleDiscoverModels(req, res) {
@@ -5411,22 +5584,25 @@ export function createSwitchProxy({
 
     if (req.method === 'GET' && urlPath === '/health' && wantsJson) {
       // Health checks need no login, but lanes, models and errors do.
-      if (!isAdmin(req)) {
+      const user = userOf(req);
+      if (!user) {
         const { ok, system } = buildHealthPayload();
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok, system: { name: system.name, version: system.version } }));
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(buildHealthPayload()));
+      res.end(JSON.stringify(healthFor(user)));
       return;
     }
 
-    if (!checkAdminAuth(req, res)) return;
+    if (await handleAccounts(req, res, urlPath)) return;
+    if (!checkAccess(req, res, urlPath)) return;
 
     if (req.method === 'GET' && (urlPath === '/' || (urlPath === '/health' && acceptsHtml))) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(DASHBOARD_HTML);
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...(accounts ? { 'Cache-Control': 'no-store', 'X-Frame-Options': 'SAMEORIGIN' } : {}) });
+      const me = accounts ? req.switchUser : { name: '', role: 'admin' };
+      res.end(DASHBOARD_HTML.replace('<body class="v3-respect-scheme">', () => `<body class="v3-respect-scheme" data-role="${me.role}" data-user="${me.name.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)}">`));
       return;
     }
     if (req.method === 'GET' && urlPath === '/api/explain') {
@@ -5480,7 +5656,7 @@ export function createSwitchProxy({
         const csv = toCsv(rows, ['group', 'key', 'requests', 'ok', 'rescued', 'errors', 'rateLimits', 'avgLatencyMs', 'totalTokens', 'estimatedCostUsd']);
         res.writeHead(200, {
           'Content-Type': 'text/csv; charset=utf-8',
-          'Content-Disposition': `attachment; filename="subswitch-explore-${groupBy}.csv"`,
+          'Content-Disposition': `attachment; filename="subswitch-explore-${groupBy.replace(/[^a-z_]/g, '')}.csv"`,
         });
         res.end(csv);
         return;
@@ -5496,7 +5672,8 @@ export function createSwitchProxy({
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
       });
-      res.write(`event: snapshot\ndata: ${JSON.stringify(buildHealthPayload())}\n\n`);
+      res.write(`event: snapshot\ndata: ${JSON.stringify(healthFor(req.switchUser))}\n\n`);
+      res.switchRequest = req;
       sseEventClients.add(res);
       const keepAlive = setInterval(() => {
         if (res.writableEnded || res.destroyed) {
@@ -5557,7 +5734,7 @@ export function createSwitchProxy({
     }
     if (req.method === 'GET' && (urlPath === '/api/health' || urlPath === '/health')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(buildHealthPayload()));
+      res.end(JSON.stringify(healthFor(req.switchUser)));
       return;
     }
     if (req.method === 'GET' && urlPath === '/api/config') {
@@ -5565,6 +5742,7 @@ export function createSwitchProxy({
       res.end(JSON.stringify({
         config: {
           ...config,
+          baseRevision: configRevision(),
           alerts: {
             ...config.alerts,
             hasSmtpPass: Boolean(secrets.SMTP_PASS),
@@ -5586,9 +5764,9 @@ export function createSwitchProxy({
         res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
         return;
       }
-      const candidate = (input && typeof input === 'object' && input.config && typeof input.config === 'object')
+      const { baseRevision: _mark, ...candidate } = (input && typeof input === 'object' && input.config && typeof input.config === 'object')
         ? input.config
-        : input;
+        : (input || {});
       const validation = validateConfig(candidate, { env: secrets });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
@@ -5616,10 +5794,10 @@ export function createSwitchProxy({
       stressRoundRobinLanes.clear();
       dailyQuotaCooldownKeys.clear();
       persistCooldowns();
-      auditLog.record({ actor: 'admin', action: 'cooldown_clear', target: 'all' });
+      auditLog.record({ actor: req.switchUser?.name || 'admin', action: 'cooldown_clear', target: 'all' });
       recordEvent('config', 'Manually cleared all model cooldowns and Judge penalties');
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, health: buildHealthPayload() }));
+      res.end(JSON.stringify({ ok: true, health: healthFor(req.switchUser) }));
       return;
     }
     const traceDebugMatch = urlPath.match(/^\/api\/debug\/trace\/([0-9a-f]{32})$/i);
@@ -5713,7 +5891,7 @@ export function createSwitchProxy({
         res.end(JSON.stringify({ ok: false, error: 'tool_call_id not found' }));
         return;
       }
-      auditLog.record({ actor: 'admin', action: 'ledger_resolve', target: resolved.tool_call_id, details: { resolution: resolved.resolution, note: resolved.resolutionNote } });
+      auditLog.record({ actor: req.switchUser?.name || 'admin', action: 'ledger_resolve', target: resolved.tool_call_id, details: { resolution: resolved.resolution, note: resolved.resolutionNote } });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, entry: toolLedger.getByToolCallId(resolved.tool_call_id, { lineage: resolved.lineage }) }));
       return;
@@ -5723,7 +5901,7 @@ export function createSwitchProxy({
       laneModelStats.clear();
       recordEvent('config', 'Manually reset request and model counters');
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, health: buildHealthPayload() }));
+      res.end(JSON.stringify({ ok: true, health: healthFor(req.switchUser) }));
       return;
     }
     if (req.method === 'POST' && urlPath === '/api/toggle-bypass') {
@@ -5744,7 +5922,7 @@ export function createSwitchProxy({
         recordEvent('config', `Bypassed ${model}`, { model });
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, health: buildHealthPayload() }));
+      res.end(JSON.stringify({ ok: true, health: healthFor(req.switchUser) }));
       return;
     }
     if (req.method === 'POST' && urlPath === '/api/test-model') {
@@ -5769,7 +5947,7 @@ export function createSwitchProxy({
         alertsSentCount += 1;
         recordEvent('config', `Test alert email sent to ${to}`);
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, message: `Test email sent to ${to}`, health: buildHealthPayload() }));
+        res.end(JSON.stringify({ ok: true, message: `Test email sent to ${to}`, health: healthFor(req.switchUser) }));
       } catch (err) {
         lastAlertError = err.message;
         res.writeHead(502, { 'Content-Type': 'application/json' });
@@ -6059,7 +6237,7 @@ export function createSwitchProxy({
       const knownProviderIds = (config.providers || []).map((p) => p.id).filter(Boolean);
       const fastPlan = classifyOperatorQuery(q, slots, knownLaneIds, knownProviderIds, { nowMs: now() });
       if (fastPlan) {
-        const live = buildLiveAnswer({ plan: fastPlan, health: buildHealthPayload(), events: recentEvents, config, slots, nowMs: now() });
+        const live = buildLiveAnswer({ plan: fastPlan, health: buildHealthPayload(), events: recentEvents, config, slots, timeZone: String(input.timeZone || '').slice(0, 64), nowMs: now() });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           status: 'live_state',
@@ -6368,6 +6546,11 @@ export function createSwitchProxy({
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: `Not found: ${req.method} ${urlPath}` } }));
     } catch (err) {
+      if (err instanceof URIError && !res.headersSent) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'This address is not valid.', type: 'invalid_request_error' } }));
+        return;
+      }
       const detail = formatErrorDetail(err);
       if (logger && typeof logger.error === 'function') {
         logger.error(`[subswitch] Unhandled request error (${req.method} ${req.url || '/'}): ${detail}`);
@@ -6440,6 +6623,42 @@ const DASHBOARD_HTML = `<!doctype html>
     button.action-btn.test-action { background:rgba(96,165,250,0.14); border-color:rgba(96,165,250,0.65); color:#dbeafe; }
     button.action-btn.warn-action { background:rgba(251,191,36,0.13); border-color:rgba(251,191,36,0.6); color:#fef3c7; }
     @media (max-width:780px) { header { flex-wrap:wrap; } .header-right { max-width:100%; align-items:flex-start; } .header-actions { justify-content:flex-start; } }
+    /* The server checks every role itself. This only hides what would be refused. */
+    body:not([data-role="admin"]) [onclick*="openConfigModal("],
+    body:not([data-role="admin"]) [onclick*="v3ApplyRouteDraft("],
+    body:not([data-role="admin"]) [onclick*="v3MoveTarget("],
+    body:not([data-role="admin"]) [onclick*="v3SaveAdvancedRoutes("],
+    body:not([data-role="admin"]) [onclick*="v3PreviewAutoConfigure("],
+    body:not([data-role="admin"]) [onclick*="v3ConfirmAutoConfigure("],
+    body:not([data-role="admin"]) [onclick*="v3PreviewUndoAssistant("],
+    body:not([data-role="admin"]) [onclick*="v3PreviewRemoveAssistant("],
+    body:not([data-role="admin"]) [onclick*="v3ConfirmManageAssistant("],
+    body:not([data-role="admin"]) [onclick*="v3AssistantApply("],
+    body:not([data-role="admin"]) [onclick*="v3CompactLedger("],
+    body:not([data-role="admin"]) [onclick*="v3ResolveEntry("],
+    body:not([data-role="admin"]) [onclick*="resetStats("],
+    body:not([data-role="admin"]) [onclick*="saveInspectedAsPreset("],
+    body:not([data-role="admin"]) [onclick*="deleteSelectedPreset("],
+    body:not([data-role="admin"]) [onclick*="sendTestEmail("],
+    body:not([data-role="admin"]) [onclick*="discoverModels("],
+    body:not([data-role="admin"]) .admin-only,
+    body[data-role="viewer"] [onclick*="toggleBypass("],
+    body[data-role="viewer"] [onclick*="resetCooldowns("],
+    body[data-role="viewer"] [onclick*="v3ClearCooldownsWithUndo("],
+    body[data-role="viewer"] [onclick*="openTestModal("],
+    body[data-role="viewer"] [onclick*="runTest("],
+    body[data-role="viewer"] [onclick*="v3TestTarget("],
+    body[data-role="viewer"] [onclick*="v3AssistantSuggest("],
+    body[data-role="viewer"] [onclick*="v3LoadLedger("],
+    body[data-role="viewer"] [onclick*="v3VerifyAudit("] { display:none !important; }
+    .account { position:relative; }
+    body[data-user=""] .account { display:none; }
+    .account summary { list-style:none; cursor:pointer; }
+    .account summary::-webkit-details-marker { display:none; }
+    .account-menu { position:absolute; right:0; top:calc(100% + 6px); z-index:60; min-width:180px; display:grid; gap:6px; padding:8px; background:var(--card); border:1px solid var(--border); border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.45); }
+    .account-menu button { text-align:left; }
+    .user-row { display:grid; grid-template-columns:minmax(120px,1fr) 130px auto; gap:8px; align-items:center; padding:9px 0; border-top:1px solid var(--border); }
+    @media (max-width:560px) { .user-row { grid-template-columns:1fr 1fr; } }
     .brand-link { display:inline-flex; align-items:center; gap:11px; text-decoration:none; color:inherit; }
     h1 { margin:0; font-size:1.3rem; letter-spacing:0.03em; }
     .sub { color:var(--muted); font-size:0.83rem; }
@@ -6546,6 +6765,14 @@ ${V3_TOP_BAR}
         <div class="row" style="justify-content:flex-end;">
           <span class="badge"><span class="dot"></span> <span id="uptime-text">Uptime: 0s</span></span>
           <span class="badge"><span class="dot"></span> <span id="active-model-badge">Running: -</span></span>
+          <details class="account">
+            <summary class="badge"><span id="account-name"></span></summary>
+            <div class="account-menu">
+              <button type="button" class="mini admin-only" onclick="openUsers()">Users and roles</button>
+              <button type="button" class="mini" onclick="openOwnPassword()">Change my password</button>
+              <button type="button" class="mini" onclick="logOut()">Log out</button>
+            </div>
+          </details>
         </div>
         <div class="header-actions">
           <button type="button" class="action-btn primary-action" onclick="openConfigModal()" title="Full settings modal: providers, API keys, SMTP alerts, rules &amp; defaults">&#9881; Full Config</button>
@@ -6623,6 +6850,17 @@ ${V3_MARKUP}
         </div>
         <div id="connect-body" class="form-grid"></div>
       </div>
+    </div>
+  </div>
+
+  <div id="users-backdrop" class="inspect-backdrop" onclick="if(event.target===this)closeUsers()">
+    <div class="inspect-modal" role="dialog" aria-labelledby="users-title">
+      <div class="row" style="justify-content:space-between;">
+        <strong id="users-title" style="font-size:0.95rem;"></strong>
+        <button type="button" class="mini" onclick="closeUsers()">Close (Esc)</button>
+      </div>
+      <div id="users-body"></div>
+      <div id="users-msg" class="msg" role="status"></div>
     </div>
   </div>
 
@@ -6742,7 +6980,7 @@ ${V3_MARKUP}
         </div>
         <div class="grid" style="border-top:1px solid var(--border);padding-top:10px;">
           <div><label>PROXY_API_KEY (optional Bearer for /v1/*) <span id="proxy-auth-badge" class="key-badge unset">Off</span></label><input id="proxy-api-key" type="password" placeholder="Leave blank to keep open" /></div>
-          <div><label>ADMIN_PASSWORD (optional Basic Auth for UI) <span id="admin-auth-badge" class="key-badge unset">Off</span></label><input id="admin-password" type="password" placeholder="Leave blank to keep open" /></div>
+          <div><label>ADMIN_PASSWORD (shared login with the name admin, and for scripts) <span id="admin-auth-badge" class="key-badge unset">Off</span></label><input id="admin-password" type="password" placeholder="Leave blank to keep open" /></div>
         </div>
       </div>
 
@@ -7392,8 +7630,84 @@ ${V3_MARKUP}
       if (btn) btn.classList.add('active');
     }
 
+    // --- People: account menu, users and roles. ---
+    const ME = { name: document.body.dataset.user || '', role: document.body.dataset.role || 'admin' };
+    const ROLE_NAMES = { viewer: 'Viewer', operator: 'Operator', admin: 'Admin' };
+    document.getElementById('account-name').textContent = ME.name + ' · ' + ROLE_NAMES[ME.role] + ' ▾';
+    // When the login has ended, every call would fail without a word. Go to the login page instead.
+    const plainFetch = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const r = await plainFetch(...args);
+      if (ME.name && r.status === 401 && String(args[0]).startsWith('/api/') && !String(args[0]).startsWith('/api/me/')) {
+        const d = await r.clone().json().catch(() => ({}));
+        if (d.code === 'login_needed') { modalOpen = false; location.href = '/login'; }
+      }
+      return r;
+    };
+    async function callUsers(path, body) {
+      const msg = document.getElementById('users-msg');
+      msg.className = 'msg'; msg.textContent = '';
+      const r = await fetch(path, body ? { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) } : undefined);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { msg.className = 'msg err'; msg.textContent = d.error || 'That did not work.'; return null; }
+      return d;
+    }
+    async function logOut() { await fetch('/api/logout', { method:'POST' }); location.href = '/login'; }
+    function closeUsers() { document.getElementById('users-backdrop').style.display = 'none'; }
+    function showUsers(title, html) {
+      document.querySelector('.account').open = false;
+      document.getElementById('users-title').textContent = title;
+      document.getElementById('users-msg').textContent = '';
+      document.getElementById('users-body').innerHTML = html;
+      document.getElementById('users-backdrop').style.display = 'flex';
+    }
+    function openOwnPassword() {
+      showUsers('Change my password', '<form class="form-grid" onsubmit="event.preventDefault();saveOwnPassword()"><label>Password now<input id="pw-now" type="password" autocomplete="current-password" required /></label><label>New password (at least 10 characters)<input id="pw-new" type="password" autocomplete="new-password" minlength="10" required /></label><label>The new password again<input id="pw-again" type="password" autocomplete="new-password" required /></label><div><button>Change password</button></div></form>');
+    }
+    async function saveOwnPassword() {
+      const v = id => document.getElementById(id).value, msg = document.getElementById('users-msg');
+      if (v('pw-new') !== v('pw-again')) { msg.className = 'msg err'; msg.textContent = 'The two new passwords are different.'; return; }
+      if (await callUsers('/api/me/password', { current: v('pw-now'), next: v('pw-new') })) { document.getElementById('users-body').innerHTML = ''; msg.textContent = 'Your password is changed. Your other devices are logged out.'; }
+    }
+    let users = [], sharedPassword = false;
+    async function openUsers() {
+      showUsers('Users and roles', '<div class="sub">Loading...</div>');
+      const d = await callUsers('/api/users');
+      if (d) { users = d.users; sharedPassword = d.sharedPassword; renderUsers(); }
+    }
+    function roleSelect(attrs, role) {
+      return '<select ' + attrs + '>' + Object.keys(ROLE_NAMES).map(r => '<option value="' + r + '"' + (r === role ? ' selected' : '') + '>' + ROLE_NAMES[r] + '</option>').join('') + '</select>';
+    }
+    function renderUsers() {
+      document.getElementById('users-body').innerHTML =
+        '<p class="sub" style="margin:0 0 10px;"><strong>Viewer</strong> sees lanes, errors and costs, and asks the Assistant. <strong>Operator</strong> also clears cooldowns, pauses and tests models. <strong>Admin</strong> can do everything.</p>'
+        + (sharedPassword ? '<p class="sub" style="margin:0 0 10px;">The shared password from <code>ADMIN_PASSWORD</code> still works, with the name <strong>admin</strong>. To turn it off, make an admin account of your own, remove that line from <code>.env</code> and restart.</p>' : '')
+        + users.map((u, i) => '<div class="user-row"><div><strong>' + esc(u.name) + '</strong><div class="sub">' + (u.closedAt ? 'Closed' : u.lastSeen ? 'Last here ' + esc(new Date(u.lastSeen).toLocaleString()) : 'Not logged in') + '</div></div>'
+          + (u.closedAt ? '<span class="sub">' + ROLE_NAMES[u.role] + '</span>' : roleSelect('aria-label="Role of ' + esc(u.name) + '" onchange="changeUser(' + i + ',&quot;role&quot;,{role:this.value})"', u.role))
+          + '<div class="row" style="gap:6px;">' + (u.closedAt ? '<button type="button" class="mini" onclick="changeUser(' + i + ',&quot;reopen&quot;)">Open again</button>'
+            : '<button type="button" class="mini" onclick="newPasswordFor(' + i + ')">New password</button><button type="button" class="mini" onclick="closeAccount(' + i + ')">Close account</button>') + '</div></div>').join('')
+        + '<form class="grid" style="border-top:1px solid var(--border);padding-top:12px;margin-top:6px;align-items:end;" onsubmit="event.preventDefault();addUser()"><label>Name<input id="nu-name" autocomplete="off" required /></label><label>First password<input id="nu-pw" type="password" autocomplete="new-password" minlength="10" required /></label><label>Role' + roleSelect('id="nu-role"', 'viewer') + '</label><div><button>Add user</button></div></form>';
+    }
+    async function changeUser(i, action, more) {
+      const d = await callUsers('/api/users', { action, id: users[i].id, ...more });
+      if (d) users = d.users;
+      const text = document.getElementById('users-msg').textContent;
+      renderUsers();
+      if (d) document.getElementById('users-msg').textContent = 'Saved.'; else document.getElementById('users-msg').textContent = text;
+    }
+    function closeAccount(i) { if (window.confirm('Close the account of ' + users[i].name + '? They are logged out at once. You can open it again later.')) changeUser(i, 'close'); }
+    function newPasswordFor(i) {
+      const u = users[i];
+      showUsers('New password for ' + u.name, '<form class="form-grid" onsubmit="event.preventDefault();changeUser(' + i + ',&quot;password&quot;,{password:document.getElementById(&quot;np&quot;).value})"><label>New password (at least 10 characters)<input id="np" type="password" autocomplete="new-password" minlength="10" required /></label><div class="row"><button>Save</button><button type="button" class="secondary" onclick="openUsers()">Back</button></div></form>');
+    }
+    async function addUser() {
+      const v = id => document.getElementById(id).value;
+      const d = await callUsers('/api/users', { action:'create', name: v('nu-name'), password: v('nu-pw'), role: v('nu-role') });
+      if (d) { users = d.users; renderUsers(); document.getElementById('users-msg').textContent = 'Added. Give them the password in person. They can change it from the menu with their name.'; }
+    }
+
     function openConfigModal() {
-      if (!lastHealth) return;
+      if (!lastHealth || ME.role !== 'admin') return;
       modalOpen = true;
       draftLanes = JSON.parse(JSON.stringify(lastHealth.config.lanes || []));
       draftProviders = JSON.parse(JSON.stringify(lastHealth.providers || [])).map(p => ({ ...p, savedId: p.id }));
@@ -7432,8 +7746,13 @@ ${V3_MARKUP}
       renderTaskRulesEditor();
       syncDiscoverSelects();
       document.getElementById('config-backdrop').style.display = 'flex';
+      openedDraft = JSON.stringify(configDraft());
+      openedRevision = lastHealth.config.baseRevision;
     }
-    function closeConfigModal() { modalOpen = false; document.getElementById('config-backdrop').style.display = 'none'; }
+    function closeConfigModal() {
+      if (configIsDirty() && !window.confirm('You have unsaved changes. Close without saving them?')) return;
+      modalOpen = false; document.getElementById('config-backdrop').style.display = 'none';
+    }
 
     function syncDiscoverSelects() {
       document.getElementById('discover-provider').innerHTML = draftProviders.map(p => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('');
@@ -7714,48 +8033,59 @@ ${V3_MARKUP}
       renderLanesEditor();
     }
 
-    async function saveConfig() {
-      const msg = document.getElementById('save-msg');
-      msg.className = 'msg'; msg.textContent = 'Saving...';
+    // Everything in this window that a save would send.
+    function configDraft() {
       const providerSecrets = {}, providerAccounts = {};
       draftProviders.forEach(p => {
         if (p.newApiKey && !p.newApiKey.includes('••••')) providerSecrets[p.apiKeyEnv] = p.newApiKey;
         if (p.type === 'cloudflare' && p.accountId !== undefined) providerAccounts[p.accountIdEnv || 'CLOUDFLARE_ACCOUNT_ID'] = p.accountId;
       });
+      return {
+      defaultCooldownMs: Number(document.getElementById('def-cooldown').value) * 1000,
+      countDailyQuotaAsStress: document.getElementById('def-count-daily-quota-stress').checked,
+      cooldownOn503: document.getElementById('def-cooldown-503-enabled').checked,
+      cooldown503Ms: Math.max(1, Number(document.getElementById('def-cooldown-503-sec').value || 30)) * 1000,
+      maxEvents: Number(document.getElementById('def-max-events').value),
+      ...renamedSettings(),
+      providers: draftProviders,
+      providerSecrets, providerAccounts,
+      lanes: draftLanes,
+      taskRules: draftTaskRules,
+      localFallback: { enabled: document.getElementById('lf-enabled').checked, baseUrl: document.getElementById('lf-url').value, model: document.getElementById('lf-model').value },
+      alerts: {
+        enabled: document.getElementById('alerts-enabled').checked,
+        smtpHost: document.getElementById('smtp-host').value,
+        smtpPort: Number(document.getElementById('smtp-port').value),
+        smtpUser: document.getElementById('smtp-user').value,
+        from: document.getElementById('alert-from').value,
+        to: document.getElementById('alert-to').value,
+        dailyHour: Number(document.getElementById('alert-hour').value),
+        criticalDebounceMin: Number(document.getElementById('alert-debounce').value),
+      },
+      smtpPass: document.getElementById('smtp-pass').value,
+      proxyApiKey: document.getElementById('proxy-api-key').value || undefined,
+      adminPassword: document.getElementById('admin-password').value || undefined,
+      };
+    }
+    let openedDraft = '';
+    let openedRevision = '';
+    function configIsDirty() { return modalOpen && JSON.stringify(configDraft()) !== openedDraft; }
+    window.addEventListener('beforeunload', e => { if (configIsDirty()) { e.preventDefault(); e.returnValue = ''; } });
+
+    async function saveConfig() {
+      const msg = document.getElementById('save-msg');
+      msg.className = 'msg'; msg.textContent = 'Saving...';
       const res = await fetch('/api/config', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({
-          defaultCooldownMs: Number(document.getElementById('def-cooldown').value) * 1000,
-          countDailyQuotaAsStress: document.getElementById('def-count-daily-quota-stress').checked,
-          cooldownOn503: document.getElementById('def-cooldown-503-enabled').checked,
-          cooldown503Ms: Math.max(1, Number(document.getElementById('def-cooldown-503-sec').value || 30)) * 1000,
-          maxEvents: Number(document.getElementById('def-max-events').value),
-          ...renamedSettings(),
-          providers: draftProviders,
-          providerSecrets, providerAccounts,
-          lanes: draftLanes,
-          taskRules: draftTaskRules,
-          localFallback: { enabled: document.getElementById('lf-enabled').checked, baseUrl: document.getElementById('lf-url').value, model: document.getElementById('lf-model').value },
-          alerts: {
-            enabled: document.getElementById('alerts-enabled').checked,
-            smtpHost: document.getElementById('smtp-host').value,
-            smtpPort: Number(document.getElementById('smtp-port').value),
-            smtpUser: document.getElementById('smtp-user').value,
-            from: document.getElementById('alert-from').value,
-            to: document.getElementById('alert-to').value,
-            dailyHour: Number(document.getElementById('alert-hour').value),
-            criticalDebounceMin: Number(document.getElementById('alert-debounce').value),
-          },
-          smtpPass: document.getElementById('smtp-pass').value,
-          proxyApiKey: document.getElementById('proxy-api-key').value || undefined,
-          adminPassword: document.getElementById('admin-password').value || undefined,
-        }),
+        body: JSON.stringify({ ...configDraft(), baseRevision: openedRevision }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) { msg.className = 'msg err'; msg.textContent = data.error || 'Failed'; return; }
       msg.textContent = data.message;
       draftProviders.forEach(p => { p.savedId = p.id; p.followLabel = false; });
       render(data.health);
+      openedDraft = JSON.stringify(configDraft());
+      openedRevision = data.health.config.baseRevision;
     }
 
     function openTestModal() {
@@ -7842,7 +8172,7 @@ ${V3_MARKUP}
     async function resetStats() { const d = await (await fetch('/api/reset-stats',{method:'POST'})).json(); if (d.ok) render(d.health); }
     async function toggleBypass(model) { const d = await (await fetch('/api/toggle-bypass',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model})})).json(); if (d.ok) render(d.health); }
 
-    document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeInspect(); closeConfigModal(); closeTestModal(); } });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeInspect(); closeConfigModal(); closeTestModal(); closeUsers(); } });
     async function refresh() { if (modalOpen) return; try { const d = await (await fetch('/api/health')).json(); render(d); } catch {} }
     let livePollTimer = null;
     function startFallbackPolling() {

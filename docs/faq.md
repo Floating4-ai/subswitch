@@ -334,15 +334,43 @@ Provenance tags in the Assistant say where an answer came from. "Live state · 0
 
 ### Is subswitch secure?
 
-SUB/SWITCH is made for a trusted home network. By default the dashboard and the API have no password and accept every computer on the network. Set `ADMIN_PASSWORD` and `PROXY_API_KEY` in `.env`, and do not open port 8787 to the internet. For access from outside use a reverse proxy with HTTPS or a VPN. Keys stay in `.env`, and there is no telemetry.
+SUB/SWITCH is made for a trusted home network. The dashboard needs a login, and every person has a role. The `/v1` addresses for apps are open on your network until you set `PROXY_API_KEY` in `.env`. Do not open port 8787 to the internet. For access from outside use a reverse proxy with HTTPS or a VPN. Keys stay in `.env`, passwords are stored only as hashes, and there is no telemetry.
+
+### How do I log in for the first time?
+
+Open the dashboard. When there is no admin yet, it asks for a setup code, a name and a password of at least 10 characters. The setup code is in the log of SUB/SWITCH: with systemd use `journalctl -u subswitch | grep "setup code"`, with Docker use `docker logs`. The code works once. Did you already have `ADMIN_PASSWORD` in `.env`? Then log in with the name `admin` and that password.
 
 ### How do I set an admin password?
 
-Set `ADMIN_PASSWORD` in `.env` and restart. The dashboard and `/api/` pages then ask for a login. The user name can be anything; the password is the value you set. It is off by default. `PROXY_API_KEY` is separate: it protects the `/v1` addresses that apps use.
+Each person has an own account with a password. Click your name at the top of the dashboard, then "Change my password". `ADMIN_PASSWORD` in `.env` still works as a shared login with the name `admin`, and for scripts. You can remove it when you have an admin account of your own. `PROXY_API_KEY` is separate: it protects the `/v1` addresses that apps use.
+
+### I forgot my password. How do I get back in?
+
+Another admin can set a new one: click the name at the top, "Users and roles", then "New password". When nobody can log in, use the server itself. In the folder of SUB/SWITCH run `node src/server.mjs --reset-password "Your Name"` and type a new password. No restart is needed. If the name does not exist yet, this creates it as an admin.
+
+### How do I add a user?
+
+Click your name at the top of the dashboard, then "Users and roles". Type a name and a first password, choose a role and click "Add user". Only an admin can do this. The new user can change the password from the menu with their name.
+
+### Which roles are there?
+
+Three. Viewer: sees lanes, errors and costs and asks the Assistant, but does not see what apps asked or answered. Operator: also clears cooldowns, pauses and tests models and reads requests. Admin: everything, including settings, keys and users. The server checks the role on every request.
+
+### Why does it say too many wrong passwords?
+
+After 5 wrong passwords for a name you wait 30 seconds, and each further one doubles that, up to 15 minutes. Wait, then try again. The right password also has to wait. An hour without a wrong password clears the count.
+
+### How long do I stay logged in?
+
+7 days after you last used the dashboard, and 30 days at most. A restart or an update does not log you out. A new password, a closed account or "Log out" ends it at once.
+
+### Do my apps need to log in?
+
+No. Apps use the `/v1` addresses, which never ask for a user or a role. If `PROXY_API_KEY` is set, they send that key.
 
 ### Is PROXY_API_KEY required?
 
-No, it is optional. Without it, everyone on your network can use the `/v1` addresses. If you set it, every app must send that value as its API key. It is separate from `ADMIN_PASSWORD`, which protects the dashboard.
+No, it is optional. Without it, everyone on your network can use the `/v1` addresses. If you set it, every app must send that value as its API key. It has nothing to do with the logins for the dashboard.
 
 ### Are my API keys logged or shown to the Assistant?
 
@@ -368,7 +396,7 @@ In the data folder inside the SUB/SWITCH folder (/app/data in Docker, /opt/subsw
 
 ### How do I change the config file path?
 
-Set `CONFIG_FILE_PATH` in `.env`, for example `CONFIG_FILE_PATH=/etc/subswitch/config.json`, and restart. The folder must exist and SUB/SWITCH must be allowed to write to it. `EVENTS_FILE_PATH`, `COOLDOWNS_FILE_PATH` and `CAPACITY_FILE_PATH` work the same way.
+Set `CONFIG_FILE_PATH` in `.env`, for example `CONFIG_FILE_PATH=/etc/subswitch/config.json`, and restart. The folder must exist and SUB/SWITCH must be allowed to write to it. `EVENTS_FILE_PATH`, `ACCOUNTS_FILE_PATH`, `COOLDOWNS_FILE_PATH` and `CAPACITY_FILE_PATH` work the same way.
 
 ### How do I upgrade without losing my config?
 
@@ -376,7 +404,7 @@ Settings are in data/ and `.env`, and an update does not touch them. Copy both f
 
 ### Does it work behind a reverse proxy with HTTPS?
 
-Yes, it works behind a reverse proxy. SUB/SWITCH itself speaks only plain HTTP on port 8787, so the reverse proxy (nginx, Caddy, Traefik) handles HTTPS and passes requests on. Turn off response buffering there, or streaming answers arrive all at once, and allow long timeouts. Set `PROXY_API_KEY` and `ADMIN_PASSWORD` if it can be reached from outside.
+Yes, it works behind a reverse proxy. SUB/SWITCH itself speaks only plain HTTP on port 8787, so the reverse proxy (nginx, Caddy, Traefik) handles HTTPS and passes requests on. Turn off response buffering there, or streaming answers arrive all at once, and allow long timeouts. Set `PROXY_API_KEY` if it can be reached from outside. The proxy must pass on the `Host` header, or logging in is refused as a request from another website. It should also send `X-Forwarded-Proto`.
 
 ### What happens on shutdown?
 
@@ -404,7 +432,7 @@ Set `OTEL_EXPORTER_OTLP_ENDPOINT` in `.env` to the address of your collector, fo
 
 ### What is the audit log?
 
-A record of administrator changes in SUB/SWITCH, not of AI requests. It records settings being saved, API keys being changed (the names only, never the values), cooldowns being cleared and tool-ledger entries being resolved. Hash chain: each entry carries a fingerprint of the entry before it, so a later change or removal is detected. Check it with: `node src/server.mjs --verify-audit`. It is kept after a restart only if `AUDIT_LOG_PATH` is set.
+A record of administrator changes in SUB/SWITCH, not of AI requests. It records logins, wrong logins, changes to users, settings being saved, API keys being changed (the names only, never the values), cooldowns being cleared and tool-ledger entries being resolved. Hash chain: each entry carries a fingerprint of the entry before it, so a later change or removal is detected. Check it with: `node src/server.mjs --verify-audit`. It is kept after a restart only if `AUDIT_LOG_PATH` is set.
 
 ### What does --verify-audit do?
 
@@ -798,7 +826,7 @@ No. It is only information. Routing reacts to real errors and cooldowns.
 
 ### Is there a Prometheus endpoint?
 
-Yes: `GET /metrics`. It needs no setting. If `ADMIN_PASSWORD` is set, Prometheus must log in with basic auth, with any user name and that password. There is also a link under System, Metrics.
+Yes: `GET /metrics`. It needs no setting. Prometheus has to log in: set `ADMIN_PASSWORD` in `.env` and use basic auth with any user name and that password. There is also a link under System, Metrics.
 
 ### Can I export metrics to OTLP?
 
@@ -936,11 +964,11 @@ A JSON schema for the arguments of one tool: `"toolPolicy": [{ "name": "play_son
 
 ### Does it support users, roles or limits per user?
 
-No. There are no user accounts, no roles (RBAC) and no limits per user. There is one `PROXY_API_KEY` for apps and one `ADMIN_PASSWORD` for the dashboard. You can separate apps with their own lanes. For users and roles, put a gateway or reverse proxy in front of it.
+The dashboard has users with three roles: Viewer, Operator and Admin. There are no limits per user, and apps share one `PROXY_API_KEY`. You can separate apps with their own lanes. For keys or budgets per app or user, put a gateway in front of it.
 
 ### Can I use single sign-on (SSO) for the dashboard?
 
-Not directly. The dashboard only has `ADMIN_PASSWORD`. For SSO, put a reverse proxy with login in front, such as Authelia, Authentik or oauth2-proxy.
+Not directly. The dashboard has its own accounts. For SSO, put a reverse proxy with login in front, such as Authelia, Authentik or oauth2-proxy.
 
 ### Can it rotate or renew my API keys?
 
