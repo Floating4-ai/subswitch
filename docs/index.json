@@ -46,6 +46,10 @@
       "sha256": "c4b28d49c5fb4f6ae188d5a8b59c0b84ab61473cf317fac0145309c60c4ac38f"
     },
     {
+      "path": "docs/recipes/n8n.md",
+      "sha256": "0677deaf65663c6c37521bf7c39d668abf963e0c01d810898e54f34f3794d3d3"
+    },
+    {
       "path": "docs/responses-deviations.md",
       "sha256": "a22f04785c43aabc40bcc20c380dda563f555beb90880ee3fd372b77b74acb1b"
     },
@@ -75,7 +79,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "c91ffaf8217229eef50f91286c269b6c039305e374780d32b05bfd098ee731aa"
+      "sha256": "23ae0df9826982cc42c5aefab3d4ffd4267ff1bc89350a0b076dbfe363a2bb65"
     }
   ],
   "chunks": [
@@ -3014,6 +3018,69 @@
       "sha256": "21f740127641e60dc93551290049685ff136580a6e20e7972f27357200cdef88"
     },
     {
+      "chunkId": "docs/recipes/n8n.md#n8n-recipe",
+      "path": "docs/recipes/n8n.md",
+      "heading": "n8n Recipe",
+      "parentHeading": null,
+      "kind": "heading",
+      "text": "Connect an n8n workflow to SUB/SWITCH through its OpenAI-compatible `/v1` endpoint.\n\nReplace `<subswitch-host>`, `<lane-id>`, and `<PROXY_API_KEY>` with your own values. If `PROXY_API_KEY` is unset on SUB/SWITCH, any placeholder key works in the credential field.",
+      "sha256": "f6237588e35d758c61f41487f62c549884090724c86828d15e0984bf7063256b"
+    },
+    {
+      "chunkId": "docs/recipes/n8n.md#option-1-openai-chat-model-node",
+      "path": "docs/recipes/n8n.md",
+      "heading": "Option 1: OpenAI Chat Model node",
+      "parentHeading": "n8n Recipe",
+      "kind": "heading",
+      "text": "Use n8n's built-in **OpenAI Chat Model** node when you want the standard LangChain chat model interface.\n\n1. Add an **OpenAI Chat Model** node to the workflow.\n2. Create an **OpenAI** credential and set:\n   - **API Key:** `<PROXY_API_KEY>` (or any placeholder when SUB/SWITCH auth is disabled)\n   - **Base URL:** `http://<subswitch-host>:8787/v1` (keep the `/v1` suffix)\n3. Set **Model** to `<lane-id>` (a lane ID or alias configured in SUB/SWITCH).\n4. Turn **Use Responses API** OFF so requests use Chat Completions.\n5. Optional: assign a lane alias to the model if you want to change routes without editing the node.",
+      "sha256": "6bc28e99313293d5c3ddc132b11b85069bbad173e5ef5b0f4488d11c04d93f83"
+    },
+    {
+      "chunkId": "docs/recipes/n8n.md#option-2-http-request-node-explicit-lane-route",
+      "path": "docs/recipes/n8n.md",
+      "heading": "Option 2: HTTP Request node (explicit lane route)",
+      "parentHeading": "n8n Recipe",
+      "kind": "heading",
+      "text": "Use the **HTTP Request** node when you need an explicit lane path or the `x-switch-client` attribution header.\n\n- **Method:** `POST`\n- **URL:** `http://<subswitch-host>:8787/v1/lanes/<lane-id>/chat/completions`\n- **Headers:**\n  - `Content-Type: application/json`\n  - `Authorization: Bearer <PROXY_API_KEY>` when SUB/SWITCH auth is enabled\n  - `x-switch-client: n8n` (optional)\n- **Body (JSON):**",
+      "sha256": "b4fe8438161432d35e89635da38885d3f78694d9bd193313694dff76d99a2b00"
+    },
+    {
+      "chunkId": "docs/recipes/n8n.md#option-2-http-request-node-explicit-lane-route#code-1",
+      "path": "docs/recipes/n8n.md",
+      "heading": "Option 2: HTTP Request node (explicit lane route) (json)",
+      "parentHeading": "Option 2: HTTP Request node (explicit lane route)",
+      "kind": "code",
+      "text": "```json\n{\n  \"model\": \"<lane-id>\",\n  \"messages\": [\n    { \"role\": \"user\", \"content\": \"<prompt>\" }\n  ]\n}\n```",
+      "sha256": "859e0de1c4634a863ab517c70c7c39b1e1f0dfc954e0123ff9b3815ae61cce7e"
+    },
+    {
+      "chunkId": "docs/recipes/n8n.md#option-2-http-request-node-explicit-lane-route#code-2",
+      "path": "docs/recipes/n8n.md",
+      "heading": "Option 2: HTTP Request node (explicit lane route) (json)",
+      "parentHeading": "Option 2: HTTP Request node (explicit lane route)",
+      "kind": "code",
+      "text": "```json\n{\n  \"nodes\": [\n    {\n      \"parameters\": {\n        \"method\": \"POST\",\n        \"url\": \"http://<subswitch-host>:8787/v1/lanes/<lane-id>/chat/completions\",\n        \"sendHeaders\": true,\n        \"headerParameters\": {\n          \"parameters\": [\n            { \"name\": \"Content-Type\", \"value\": \"application/json\" },\n            { \"name\": \"x-switch-client\", \"value\": \"n8n\" }\n          ]\n        },\n        \"sendBody\": true,\n        \"specifyBody\": \"json\",\n        \"jsonBody\": \"={\\\"model\\\":\\\"<lane-id>\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"<prompt>\\\"}]}\",\n        \"options\": {}\n      },\n      \"id\": \"subswitch-chat\",\n      \"name\": \"SUB/SWITCH Chat\",\n      \"type\": \"n8n-nodes-base.httpRequest\",\n      \"typeVersion\": 4.2,\n      \"position\": [0, 0]\n    }\n  ],\n  \"connections\": {}\n}\n```",
+      "sha256": "932aa857a193114098c9d5903bb3f127bbaa7ca483b90fb389cca3c91e01a155"
+    },
+    {
+      "chunkId": "docs/recipes/n8n.md#verify-the-connection",
+      "path": "docs/recipes/n8n.md",
+      "heading": "Verify the connection",
+      "parentHeading": "n8n Recipe",
+      "kind": "heading",
+      "text": "A successful response returns an OpenAI-compatible `choices` array and `x-switch-*` headers identifying the lane and upstream provider. If you get `401`, check that the credential matches `PROXY_API_KEY` (or leave auth disabled on a trusted network). If you get `404`, confirm the lane ID exists and that the OpenAI node Base URL does not include `/chat/completions`.\n\nSee [`docs/kb/integrations.md`](../kb/integrations.md) for other clients and [`docs/routing-guide.md`](../routing-guide.md) for lane configuration.",
+      "sha256": "0d148ade41e3504c972133927bda600de2e243d15abd6ec85d0b7be337dc8c46"
+    },
+    {
+      "chunkId": "docs/recipes/n8n.md#verify-the-connection#code-3",
+      "path": "docs/recipes/n8n.md",
+      "heading": "Verify the connection (bash)",
+      "parentHeading": "Verify the connection",
+      "kind": "code",
+      "text": "```bash\ncurl -sS http://<subswitch-host>:8787/v1/lanes/<lane-id>/chat/completions \\\n  -H 'Content-Type: application/json' \\\n  -H 'x-switch-client: n8n' \\\n  -d '{\"model\":\"<lane-id>\",\"messages\":[{\"role\":\"user\",\"content\":\"<prompt>\"}]}'\n```",
+      "sha256": "1d73a2cc101f9ec2a26557febefaaf8373dc3f1fafe0b8c1f76e3c7597055505"
+    },
+    {
       "chunkId": "docs/responses-deviations.md#intentional-deviations",
       "path": "docs/responses-deviations.md",
       "heading": "Intentional Deviations",
@@ -3298,8 +3365,8 @@
       "heading": "Documentation-Grounded Configuration Assistant (v4.1.1)",
       "parentHeading": "SUB/SWITCH",
       "kind": "heading",
-      "text": "- **Offline search (always available when indexed):** `GET /api/assistant/search?q=<query>` (admin-authenticated) searches `README.md`, `docs/**/*.md` (including `docs/kb/`), and `examples/**/*.json` with zero LLM calls and synonym expansion (`expandQueryForSearch()`). Results render as cards with clickable doc links and one-click **Ask about this** triggers.\n- **0-token live-state fast path (`POST /api/assistant/state`, `POST /api/assistant/ask`):** Read-only redacted tools (`get_recent_errors`, `get_error_summary`, `get_cooldowns`, `get_config_summary`, `get_admission_stats`, `search_docs`) answer queries like `\"last 5 errors\"`, `\"total number of errors in last 24 hours\"`, `\"how many 503s\"`, `\"active cooldowns\"`, and `\"how many routes do I have configured?\"` with **0 LLM tokens**—even if the `assistant` lane is cooling, over `maxChainSpend`, or unconfigured. Raw error rows stay collapsed behind expandable `<details>`.\n- **Opt-in Q&A & config suggestions:** Add a lane with `id: \"assistant\"` (grouped under `bus: \"AI Assistant\"` when created via the dashboard's **Auto-configure** button) to unlock grounded doc synthesis (`POST /api/assistant/ask`) and patch suggestions (`POST /api/assistant/suggest-config`). Without that lane, generation endpoints return `404 assistant_not_configured`.\n- **Safe Markdown, clickable citations & doc viewer:** Responses render via a zero-dep XSS-safe Markdown renderer (`renderSafeMarkdown()` — HTML-escaped first, then fenced code blocks, inline code, **bold**, bullet lists, and clickable `[file.md#section]` chips). Clicking any chip opens the in-app doc viewer (`GET /api/assistant/doc?path=...`, allowlisted to `README.md`, `docs/*.md`, and `docs/kb/*.md`).\n- **Turn-based thread, hybrid provenance & follow-ups:** The **Assistant** popout keeps a scrollable 16-turn per-tab thread (`sessionStorage`) with per-turn provenance tags (`Live state · 0 tokens`, `Grounded docs`, `Hybrid (live + docs)`), live-state strips on troubleshooting doc quer",
-      "sha256": "c1baa9ec848022f01becafac70421bff090c5bca089be0d0b40b4ae61f489aaa"
+      "text": "- **Offline search (always available when indexed):** `GET /api/assistant/search?q=<query>` (admin-authenticated) searches `README.md`, `docs/**/*.md` (including `docs/kb/`), and `examples/**/*.json` with zero LLM calls and synonym expansion (`expandQueryForSearch()`). Results render as cards with clickable doc links and one-click **Ask about this** triggers.\n- **0-token live-state fast path (`POST /api/assistant/state`, `POST /api/assistant/ask`):** Read-only redacted tools (`get_recent_errors`, `get_error_summary`, `get_cooldowns`, `get_config_summary`, `get_admission_stats`, `search_docs`) answer queries like `\"last 5 errors\"`, `\"total number of errors in last 24 hours\"`, `\"how many 503s\"`, `\"active cooldowns\"`, and `\"how many routes do I have configured?\"` with **0 LLM tokens**—even if the `assistant` lane is cooling, over `maxChainSpend`, or unconfigured. Raw error rows stay collapsed behind expandable `<details>`.\n- **Opt-in Q&A & config suggestions:** Add a lane with `id: \"assistant\"` (grouped under `bus: \"AI Assistant\"` when created via the dashboard's **Auto-configure** button) to unlock grounded doc synthesis (`POST /api/assistant/ask`) and patch suggestions (`POST /api/assistant/suggest-config`). Without that lane, generation endpoints return `404 assistant_not_configured`.\n- **Safe Markdown, clickable citations & doc viewer:** Responses render via a zero-dep XSS-safe Markdown renderer (`renderSafeMarkdown()` — HTML-escaped first, then fenced code blocks, inline code, **bold**, bullet lists, and clickable `[file.md#section]` chips). Clicking any chip opens the in-app doc viewer (`GET /api/assistant/doc?path=...`, allowlisted to `README.md`, `docs/*.md`, `docs/kb/*.md`, and `docs/recipes/*.md`).\n- **Turn-based thread, hybrid provenance & follow-ups:** The **Assistant** popout keeps a scrollable 16-turn per-tab thread (`sessionStorage`) with per-turn provenance tags (`Live state · 0 tokens`, `Grounded docs`, `Hybrid (live + docs)`), live-state strips on tro",
+      "sha256": "9d2da9fe5ff22eb1eb66802d987f1fe8c11cf44fb889af047947b3d024acb376"
     },
     {
       "chunkId": "README.md#documentation-grounded-configuration-assistant-v4-1-1#part-3",
@@ -3307,8 +3374,8 @@
       "heading": "Documentation-Grounded Configuration Assistant (v4.1.1)",
       "parentHeading": "SUB/SWITCH",
       "kind": "heading",
-      "text": "ies, and contextual follow-up chips (`Open troubleshooting.md`, `Count by lane`, `Filter to 503 only`, `Show raw rows`).\n- **Citation verification & graceful degradation:** Every bracketed `[chunkId]` is checked against the retrieved chunk set via `src/citation_check.mjs` (with canonical ID matching and `#part-N` prefix resolution). Unverified answers expose a specific `unverifiedReason` tooltip/note; upstream failures degrade cleanly to `search_only` and disable **Apply**.\n- **Safe config mutations:** Auto-configure, **Suggest Config**, **Undo**, and **Remove Assistant lane** all dry-run through `POST /api/config/validate` (with an LCS diff) and save strictly via `POST /api/config` (`validateConfig()`-gated).\n- **Header popout & pre-populated KB:** Open the **Assistant** drawer from the top header (next to **Full Config** and **Test Models**) or from degraded status banners. Pre-populated guides live under `docs/kb/` (`internal-tools.md`, `edge-case-tooling.md`, and `integrations.md` covering Ollama, n8n, Node-RED, Dify, Cline, Open WebUI, Home Assistant, and more).\n- **Rebuild the index:** Run `node scripts/build-docs-index.mjs` after editing docs; outputs omit timestamps and normalize LF line endings for byte-identical SHA-256 verification.",
-      "sha256": "544b9d833c88b63452c338cb7d8555852d6293d59e99a67a9b6e8f7371ab2231"
+      "text": "ubleshooting doc queries, and contextual follow-up chips (`Open troubleshooting.md`, `Count by lane`, `Filter to 503 only`, `Show raw rows`).\n- **Citation verification & graceful degradation:** Every bracketed `[chunkId]` is checked against the retrieved chunk set via `src/citation_check.mjs` (with canonical ID matching and `#part-N` prefix resolution). Unverified answers expose a specific `unverifiedReason` tooltip/note; upstream failures degrade cleanly to `search_only` and disable **Apply**.\n- **Safe config mutations:** Auto-configure, **Suggest Config**, **Undo**, and **Remove Assistant lane** all dry-run through `POST /api/config/validate` (with an LCS diff) and save strictly via `POST /api/config` (`validateConfig()`-gated).\n- **Header popout & pre-populated KB:** Open the **Assistant** drawer from the top header (next to **Full Config** and **Test Models**) or from degraded status banners. Pre-populated guides live under `docs/kb/` (`internal-tools.md`, `edge-case-tooling.md`, and `integrations.md` covering Ollama, n8n, Node-RED, Dify, Cline, Open WebUI, Home Assistant, and more).\n- **Rebuild the index:** Run `node scripts/build-docs-index.mjs` after editing docs; outputs omit timestamps and normalize LF line endings for byte-identical SHA-256 verification.",
+      "sha256": "408a41a116da969ac1647d8680534626335abf022563abc807d22707338ed61d"
     },
     {
       "chunkId": "README.md#how-it-compares",

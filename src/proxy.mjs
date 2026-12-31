@@ -6148,11 +6148,11 @@ export function createSwitchProxy({
     if (req.method === 'GET' && urlPath === '/api/assistant/doc') {
       const docUrl = new URL(req.url || '/api/assistant/doc', 'http://localhost');
       const rawRel = String(docUrl.searchParams.get('path') || '').trim().replace(/\\/g, '/');
-      const isAllowed = /^(README\.md|docs\/[A-Za-z0-9_.-]+\.md|docs\/kb\/[A-Za-z0-9_.-]+\.md)$/.test(rawRel)
+      const isAllowed = /^(README\.md|docs\/[A-Za-z0-9_.-]+\.md|docs\/kb\/[A-Za-z0-9_.-]+\.md|docs\/recipes\/[A-Za-z0-9_.-]+\.md)$/.test(rawRel)
         && !rawRel.includes('..');
       if (!isAllowed) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'disallowed_doc_path', message: 'Only README.md, docs/*.md, and docs/kb/*.md are readable.' }));
+        res.end(JSON.stringify({ error: 'disallowed_doc_path', message: 'Only README.md, docs/*.md, docs/kb/*.md, and docs/recipes/*.md are readable.' }));
         return;
       }
       const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
