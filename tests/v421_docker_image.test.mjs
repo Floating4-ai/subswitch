@@ -26,7 +26,7 @@ test('the Assistant finds its documentation with only the files that the Dockerf
       const body = await ask.text();
       assert.equal(ask.status, 200, body);
       assert.match(body, /docs\/faq\.md/);
-      for (const doc of ['README.md', 'docs/faq.md']) {
+      for (const doc of ['README.md', 'docs/faq.md', 'docs/recipes/n8n.md']) {
         const res = await fetch(`${base}/api/assistant/doc?path=${encodeURIComponent(doc)}`);
         await res.text();
         assert.equal(res.status, 200, doc);
